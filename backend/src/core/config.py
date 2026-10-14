@@ -1262,6 +1262,16 @@ class Settings(BaseSettings):
     active_scan_max_capture_bytes: int = 4 * 1024 * 1024
     # OWASP-004 — VA active scan phase (dalfox/ffuf/sqlmap); sqlmap off by default
     sqlmap_va_enabled: bool = False
+    # sqlmap depth for the VA active-injection pass. 1/1 is conservative (fast,
+    # finds trivial injections); raise toward 5/3 for a thorough "maximum
+    # pentest" sweep on an authorized lab target (more params/places/techniques,
+    # slower). Env: SQLMAP_VA_LEVEL (1..5) / SQLMAP_VA_RISK (1..3).
+    sqlmap_va_level: int = Field(
+        default=1, ge=1, le=5, validation_alias=AliasChoices("SQLMAP_VA_LEVEL", "sqlmap_va_level")
+    )
+    sqlmap_va_risk: int = Field(
+        default=1, ge=1, le=3, validation_alias=AliasChoices("SQLMAP_VA_RISK", "sqlmap_va_risk")
+    )
     # Block 1.2/1.3 — gate evidence-less placeholder findings ("unknown finding",
     # fingerprint-only hits) and collapse duplicates before reporting. Env:
     # FINDING_EVIDENCE_GATE_ENABLED. Disable only to debug raw producer output.
@@ -1331,6 +1341,22 @@ class Settings(BaseSettings):
     va_exploit_aggressive_enabled: bool = False
     # VA-002 — append LLM-suggested active-scan argv after deterministic plan (requires LLM keys)
     va_ai_plan_enabled: bool = False
+    # Char caps for VA-pipeline LLM prompts (src/recon/vulnerability_analysis/
+    # pipeline.py): ``va_prompt_truncate_chars`` trims the per-task bundle JSON,
+    # ``va_prompt_max_chars`` the larger full-model JSON. Previously referenced
+    # but NOT declared here → AttributeError whenever that staged-prompt path ran
+    # (a latent crash). Declared fail-safe; the WRB adapter still trims the final
+    # prompt to the real context window. Env: VA_PROMPT_TRUNCATE_CHARS / VA_PROMPT_MAX_CHARS.
+    va_prompt_truncate_chars: int = Field(
+        default=24000,
+        ge=1000,
+        validation_alias=AliasChoices("VA_PROMPT_TRUNCATE_CHARS", "va_prompt_truncate_chars"),
+    )
+    va_prompt_max_chars: int = Field(
+        default=48000,
+        ge=1000,
+        validation_alias=AliasChoices("VA_PROMPT_MAX_CHARS", "va_prompt_max_chars"),
+    )
     va_active_scan_tool_timeout_sec: float = 120.0
     # Slow-CPU headroom: a single global multiplier applied to every active-scan
     # tool timeout (and the MCP runner's default injection timeout). On CPU-only
