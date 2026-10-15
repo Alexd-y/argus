@@ -258,6 +258,15 @@ class ReportFinding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     finding_id: str
+    #: Cross-cutting observation identity (Wave 4 / Stage 4, R-6.2.1): a stable id that
+    #: ties the same observed thing across phases (recon → analysis → exploitation →
+    #: report). Sourced from the finding's content fingerprint; unlike ``finding_id``
+    #: (per-report) it survives re-runs, so a reader can follow one observation end to end.
+    observation_id: str | None = None
+    #: First-contact provenance of the observation (e.g. ``recon:httpx``, ``tool_output``).
+    #: ``first_contact_undefined`` when an observation id exists but its first contact was
+    #: not recorded — the prompt-sanctioned flag for partial chain coverage (R-6.2.1).
+    provenance: str | None = None
     title: str
     # ``unknown`` is a first-class band (finding whose severity could not be
     # determined) — it is NEVER folded into ``info`` or ``low``. ``info`` is a
@@ -306,6 +315,17 @@ class ReportFinding(BaseModel):
     acceptance_criteria: list[str] = Field(default_factory=list)
     retest_plan: list[str] = Field(default_factory=list)
     priority_rationale: str | None = None
+    # ---- Wave 4 / Stage 7 (R-6.4): forensic data that used to stop at the DB ----
+    #: Content fingerprint (dedup identity) carried through from the finding; the
+    #: observation_id is derived from it (Stage 4) but the raw key is surfaced too so a
+    #: reader can correlate duplicate observations directly.
+    fingerprint_key: str | None = None
+    #: Ordered source→sink taint steps for a data-flow (SAST) finding.
+    taint_path: list[str] = Field(default_factory=list)
+    #: Payload that was attempted / that succeeded, sanitised for publication
+    #: (secrets, destructive flags and the real target are redacted).
+    payload_attempted: str | None = None
+    payload_successful: str | None = None
 
 
 class ReportToolRun(BaseModel):

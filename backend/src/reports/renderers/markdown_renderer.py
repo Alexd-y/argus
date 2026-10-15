@@ -8,6 +8,7 @@ JSON/XML (parity test asserts this).
 from __future__ import annotations
 
 from src.reports.report_document import ReportDocumentV1
+from src.reports.section_registry import iter_sections
 
 
 def _na(value: object) -> str:
@@ -97,6 +98,11 @@ def _render_finding_md(lines: list[str], f, index: int) -> None:  # noqa: ANN001
         f"### {index:02d} · {f.severity.upper()} · {f.verification_status} — {_esc_md(f.title)}"
     )
     lines.append(f"`{f.finding_id}`")
+    # Cross-cutting observation identity + first-contact provenance (R-6.2.1).
+    if f.observation_id:
+        lines.append(f"- Observation: `{_esc_md(f.observation_id)}`")
+    if f.provenance:
+        lines.append(f"- Provenance: `{_esc_md(f.provenance)}`")
     lines.append("")
     # Metrics table — only rows that carry a value.
     lines.append("| | |")
@@ -136,6 +142,12 @@ def _render_finding_md(lines: list[str], f, index: int) -> None:  # noqa: ANN001
         )
     _mrow(lines, "Валидатор", f.validator_id)
     _mrow(lines, "Сырой артефакт", f.raw_artifact_ref)
+    # Forensic data (R-6.4): fingerprint, taint path, sanitised payloads.
+    _mrow(lines, "Fingerprint", f.fingerprint_key)
+    if f.taint_path:
+        lines.append("| Taint path | " + _esc_md(" → ".join(f.taint_path)) + " |")
+    _mrow(lines, "Payload (попытка)", f.payload_attempted)
+    _mrow(lines, "Payload (успех)", f.payload_successful)
     if f.wstg_test_ids:
         lines.append("| WSTG | " + ", ".join(f"`{w}`" for w in f.wstg_test_ids) + " |")
     if f.evidence_ids:
@@ -681,7 +693,26 @@ def render_markdown(doc: ReportDocumentV1) -> str:
             lines.append(f"- `{ve.code}` {ve.finding_id or ''}: {ve.message}")
         lines.append("")
 
+    _render_section_coverage_md(lines, doc)
+
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_section_coverage_md(lines: list[str], doc: ReportDocumentV1) -> None:
+    """Section Coverage (Wave 4 / Stage 2) — the canonical section registry, walked.
+
+    Every registry section is listed with an explicit status: ``present`` when it holds
+    data, else its declared ``empty_status`` (``no_findings`` / ``llm_not_generated`` …).
+    A section with no data is *reported*, never silently omitted — the machine-checkable
+    four-format completeness guarantee the registry exists to provide.
+    """
+    lines.append("## Section Coverage")
+    lines.append("")
+    lines.append("| Section | Status |")
+    lines.append("|---|---|")
+    for st in iter_sections(doc):
+        lines.append(f"| {_esc_md(st.title)} | `{'present' if st.present else st.status}` |")
+    lines.append("")
 
 
 __all__ = ["render_markdown"]

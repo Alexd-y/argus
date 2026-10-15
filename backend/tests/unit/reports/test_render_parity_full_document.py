@@ -44,6 +44,8 @@ def _full_finding() -> ReportFinding:
     # production) so the value is present via the PoC rendering.
     return ReportFinding(
         finding_id="F-1",
+        observation_id="zzObservationId",
+        provenance="zzProvenanceFirstContact",
         title="zzFindTitle",
         severity="high",
         category="zzCategory",
@@ -81,6 +83,10 @@ def _full_finding() -> ReportFinding:
         acceptance_criteria=["zzAccCrit"],
         retest_plan=["zzRetestStep"],
         priority_rationale="zzPrioRationaleFinding",
+        fingerprint_key="zzFingerprintKey",
+        taint_path=["zzTaintSource", "zzTaintSink"],
+        payload_attempted="zzPayloadAttempted",
+        payload_successful="zzPayloadSuccessful",
         poc=ReportPoC(
             tool="zzPocTool",
             payload="zzPayload",

@@ -170,8 +170,51 @@ def _map_poc(finding: Any) -> ReportPoC | None:
     return ReportPoC(**{k: v for k, v in fields.items() if v})
 
 
+def _sanitize_payload(value: Any, target: str) -> str | None:
+    """Sanitise a stored payload (list[str] / str) for publication (R-6.4).
+
+    Payloads reach the report only through ``sanitize_replay_command`` so secrets,
+    destructive flags and the real target are redacted. Returns a single display string
+    (space-joined argv), or ``None`` when there is nothing to show.
+    """
+    if value in (None, "", [], {}):
+        return None
+    from src.reports.replay_command_sanitizer import SanitizeContext, sanitize_replay_command
+
+    argv = [str(x) for x in value] if isinstance(value, (list, tuple)) else [str(value)]
+    try:
+        cleaned = sanitize_replay_command(argv, SanitizeContext(target=target or ""))
+    except (TypeError, ValueError):
+        return None
+    joined = " ".join(c for c in cleaned if c).strip()
+    return joined or None
+
+
+#: Caps on the taint path surfaced to a client report (defence-in-depth, R-6.4): taint
+#: steps are code locations, but a bound keeps an over-long / accidentally value-bearing
+#: step from dumping raw data into the published report.
+_MAX_TAINT_STEPS = 64
+_MAX_TAINT_STEP_LEN = 512
+
+
+def _taint_path(finding: Any) -> list[str]:
+    raw = getattr(finding, "taint_path", None) if not isinstance(finding, dict) else finding.get(
+        "taint_path"
+    )
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    for step in raw:
+        s = str(step).strip()
+        if s:
+            out.append(s[:_MAX_TAINT_STEP_LEN])
+        if len(out) >= _MAX_TAINT_STEPS:
+            break
+    return out
+
+
 def _map_finding(
-    finding: Any, index: int, *, evidence_keys: list[str] | None = None
+    finding: Any, index: int, *, evidence_keys: list[str] | None = None, target: str = ""
 ) -> ReportFinding:
     finding_id = str(getattr(finding, "finding_id", None) or f"F-{index + 1}")
     evidence_refs = list(getattr(finding, "evidence_refs", None) or [])
@@ -274,8 +317,18 @@ def _map_finding(
         return None
 
     port_val = _fget("port")
+    observation_id, provenance = _observation_identity(finding)
+    fingerprint_key = _str_or_none(_fget("fingerprint_key"))
+    payload_attempted = _sanitize_payload(_fget("payload_attempted"), target)
+    payload_successful = _sanitize_payload(_fget("payload_successful"), target)
     return ReportFinding(
         finding_id=finding_id,
+        observation_id=observation_id,
+        provenance=provenance,
+        fingerprint_key=fingerprint_key,
+        taint_path=_taint_path(finding),
+        payload_attempted=payload_attempted,
+        payload_successful=payload_successful,
         title=title,
         severity=_severity(getattr(finding, "severity", "info")),
         category=getattr(finding, "category", None),
@@ -316,6 +369,50 @@ def _map_finding(
 
 def _str_or_none(value: Any) -> str | None:
     return str(value) if value not in (None, "") else None
+
+
+#: Provenance keys, in priority order, that name an observation's first contact.
+_FIRST_CONTACT_KEYS: tuple[str, ...] = (
+    "first_contact",
+    "first_seen_by",
+    "source",
+    "origin",
+    "detector",
+    "method",
+)
+
+
+def _observation_identity(finding: Any) -> tuple[str | None, str | None]:
+    """Resolve the cross-cutting observation id + first-contact provenance (R-6.2.1).
+
+    ``observation_id`` is the finding's content fingerprint (``fingerprint_key`` /
+    ``observation_id``) — stable across re-runs, unlike the per-report ``finding_id``.
+    ``provenance`` is a short string naming where the observation was first seen; it is
+    read from the finding's ``provenance`` (a dict's first-contact key, or a plain
+    string). When an observation id exists but no first contact is recorded, provenance
+    is set to the ``first_contact_undefined`` flag so the report states the chain is
+    partial rather than implying a full first-contact→report trace.
+    """
+    fp = None
+    for name in ("fingerprint_key", "observation_id"):
+        val = getattr(finding, name, None) if not isinstance(finding, dict) else finding.get(name)
+        if val not in (None, ""):
+            fp = str(val)
+            break
+
+    raw_prov = getattr(finding, "provenance", None) if not isinstance(finding, dict) else finding.get("provenance")
+    provenance: str | None = None
+    if isinstance(raw_prov, dict):
+        for key in _FIRST_CONTACT_KEYS:
+            if raw_prov.get(key) not in (None, ""):
+                provenance = str(raw_prov[key])
+                break
+    elif isinstance(raw_prov, str) and raw_prov.strip():
+        provenance = raw_prov.strip()
+
+    if fp and not provenance:
+        provenance = "first_contact_undefined"
+    return fp, provenance
 
 
 def _map_tool_runs(scan_report_data: Any) -> list[ReportToolRun]:
@@ -593,6 +690,7 @@ def build_snapshot_from_report_data(
         return None
 
     evidence_by_finding = _evidence_keys_by_finding(report_data)
+    _finding_target = str(getattr(report_data, "target", "") or "")
     findings = [
         _map_finding(
             f,
@@ -600,6 +698,7 @@ def build_snapshot_from_report_data(
             evidence_keys=evidence_by_finding.get(
                 str(getattr(f, "finding_id", None) or f"F-{i + 1}")
             ),
+            target=_finding_target,
         )
         for i, f in enumerate(getattr(report_data, "findings", None) or [])
     ]

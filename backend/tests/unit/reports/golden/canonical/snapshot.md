@@ -8,7 +8,7 @@
 - nuclei_profile: `vuln_default`
 - completed_at: `2026-01-01T00:10:00Z`
 - schema_version: `v2`
-- snapshot_hash: `8b31b3d4fbcc12b0a138815e2e26ef13a95350f571be04819c9f6afba6da9cc5`
+- snapshot_hash: `dee338072a11c6f2496b9b48398141dd4a4f0d3b7a5f9c0553ed3a3e183e09b4`
 - generated_at: `2026-01-01T00:00:00+00:00`
 
 ## Report Passport
@@ -108,3 +108,36 @@ _none_
 ## Validation errors
 
 - `insufficient_evidence` F-2: Finding 'F-2' claimed 'confirmed' without a verifiable evidence chain (evidence→run/session); downgraded.
+
+## Section Coverage
+
+| Section | Status |
+|---|---|
+| Report Passport | `present` |
+| Executive Summary | `llm_not_generated` |
+| Engagement Parameters | `not_recorded` |
+| Methodology | `not_recorded` |
+| Attack Surface Inventory | `present` |
+| Priority Findings | `present` |
+| Findings by Asset | `present` |
+| Findings | `present` |
+| Unconfirmed Observations | `none` |
+| Executed Checks Without Findings | `not_recorded` |
+| Attack Narrative | `present` |
+| Impact Chains | `none_proven` |
+| Business Risk | `llm_not_generated` |
+| Prioritised Remediation Plan | `llm_not_generated` |
+| Retest & Closure | `not_retested` |
+| Evidence Inventory | `present` |
+| Coverage | `present` |
+| WSTG v4.2 Coverage | `present` |
+| Execution Log | `present` |
+| Impact on Client Environment | `nothing_created` |
+| Limitations | `none` |
+| Claims Ledger | `none` |
+| Appendix A — All Findings | `present` |
+| Appendix B — Assets & Subdomains | `present` |
+| Appendix C — Tool Runs & Artifacts | `present` |
+| Appendix D — Independent Verification Kit | `not_generated` |
+| Validation Notes | `present` |
+| Methodology, Limits of Conclusions & Disclaimer | `present` |

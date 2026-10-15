@@ -44,7 +44,11 @@ from src.reports.section_registry import iter_sections
 from src.reports.snapshot_builder import build_snapshot_from_report_data
 from src.reports.snapshot_completeness_gate import snapshot_release_blockers
 from src.reports.tenant_pdf_format import resolve_tenant_pdf_archival_format
-from src.reports.valhalla_completeness import valhalla_release_blockers
+from src.reports.valhalla_completeness import (
+    REQUIRED_SOURCE_TO_REGISTRY_SECTIONS,
+    VALHALLA_REQUIRED_SOURCES,
+    valhalla_release_blockers,
+)
 from src.reports.valhalla_llm_merge import merge_llm_into_document
 from src.reports.valhalla_severity_review_gate import severity_review_blockers
 from src.reports.verification_kit import build_verification_kit
@@ -206,10 +210,10 @@ def _vp04_inputs(doc: ReportDocumentV1) -> tuple[dict[str, Any], dict[str, Any]]
 
     ``validate_valhalla_completeness`` pairs ``snapshot[src.key]`` with
     ``sections[src.section]`` over ``VALHALLA_REQUIRED_SOURCES`` — whose key/section
-    names differ from the section-registry ids. Passing ``iter_sections`` verbatim would
-    false-positive on every report that has findings; this builds both maps in the
-    table's own vocabulary: the snap-map from the collected data, the sections-map from
-    the registry's per-section presence.
+    names differ from the section-registry ids. The snap-map is built from the collected
+    data; the sections-map is derived from the registry's per-section presence through the
+    declarative ``REQUIRED_SOURCE_TO_REGISTRY_SECTIONS`` bridge (Wave 4 / Stage 2) — no
+    inline transition map, so the mapping is single-sourced and drift-tested.
     """
     present = {st.section_id: st.present for st in iter_sections(doc)}
     snap: dict[str, Any] = {
@@ -223,16 +227,14 @@ def _vp04_inputs(doc: ReportDocumentV1) -> tuple[dict[str, Any], dict[str, Any]]
         "wstg_coverage": doc.wstg or {},
         "exploitation": list(doc.exploit_chains),
     }
-    sections: dict[str, Any] = {
-        "findings_registry": present.get("findings"),
-        "finding_cards": present.get("findings"),
-        "execution_log": present.get("tool_runs"),
-        "appendix_grouped": present.get("appendix_tool_runs")
-        or present.get("appendix_all_findings"),
-        "surface_inventory": present.get("surface_inventory"),
-        "methodology_completeness": present.get("wstg") or present.get("methodology"),
-        "confirmed_chains": present.get("exploit_chains"),
-    }
+    sections: dict[str, Any] = {}
+    for src in VALHALLA_REQUIRED_SOURCES:
+        reg_ids = REQUIRED_SOURCE_TO_REGISTRY_SECTIONS.get(src.section)
+        if not reg_ids:
+            # Unmapped (passport-only / limits / optional graph) or deliberately empty:
+            # not subject to the VP-04 section rule → leave the section slot absent.
+            continue
+        sections[src.section] = any(present.get(r) for r in reg_ids)
     return snap, sections
 
 
@@ -267,6 +269,7 @@ def _compute_valhalla_release_blockers(
     llm_merge_failed: bool = False,
     ai_section_failed: bool = False,
     pdf_missing: bool = False,
+    ledger_blockers: list[str] | None = None,
 ) -> list[str]:
     """Evaluate the Valhalla release blockers fail-closed (Phase G, RC-01…RC-04).
 
@@ -371,12 +374,23 @@ def _compute_valhalla_release_blockers(
         if report_text is not None:
 
             def _output_consistency() -> list[str]:
+                from src.reports.evidence_references import build_evidence_reference_index
+
                 known_ids = {f.finding_id for f in snapshot.findings if f.finding_id}
                 has_proven = any(c.kind == "proven" for c in snapshot.exploit_chains)
                 wstg_pct = None
                 if isinstance(snapshot.wstg, dict):
                     raw_pct = snapshot.wstg.get("coverage_pct")
                     wstg_pct = float(raw_pct) if isinstance(raw_pct, (int, float)) else None
+                # R-6.2.2/3 — reference resolvability: a [CL-…]/[E-…] marker in prose must
+                # name a label minted from this report's findings/evidence; a dangling
+                # reference is a release blocker.
+                ref_index = build_evidence_reference_index(
+                    [
+                        {"finding_id": f.finding_id, "evidence_ids": list(f.evidence_ids)}
+                        for f in snapshot.findings
+                    ]
+                )
                 return [
                     f"OUTPUT: {cv.rule}: {cv.detail}"
                     for cv in blocking_prose_violations(
@@ -385,6 +399,7 @@ def _compute_valhalla_release_blockers(
                             known_finding_ids=known_ids,
                             has_proven_chains=has_proven,
                             wstg_coverage_pct=wstg_pct,
+                            known_reference_labels=ref_index.known_labels(),
                         )
                     )
                 ]
@@ -400,14 +415,32 @@ def _compute_valhalla_release_blockers(
         def _content_parity() -> list[str]:
             from src.reports.renderers import render_html, render_json, render_markdown, render_xml
             from src.reports.report_content_parity import content_parity_blockers
+            from src.reports.report_parity import (
+                finding_id_set_parity,
+                finding_ids_in_canonical_json,
+            )
 
+            canon_json = render_json(snapshot)
             canon = {
-                "json": render_json(snapshot).encode("utf-8"),
+                "json": canon_json.encode("utf-8"),
                 "md": render_markdown(snapshot).encode("utf-8"),
                 "xml": render_xml(snapshot).encode("utf-8"),
                 "html": render_html(snapshot).encode("utf-8"),
             }
-            return [f"PARITY: {pb}" for pb in content_parity_blockers(canon, doc=snapshot)]
+            out = [f"PARITY: {pb}" for pb in content_parity_blockers(canon, doc=snapshot)]
+            # R-6.2.4 — finding-ID *set* parity (not counts): the rendered registry must
+            # expose exactly the snapshot's finding ids — no phantom, none dropped.
+            json_ids = finding_ids_in_canonical_json(canon_json)
+            if json_ids is not None:
+                snap_ids = {f.finding_id for f in snapshot.findings if f.finding_id}
+                out += [
+                    f"PARITY: {pb}"
+                    for pb in finding_id_set_parity(
+                        {"snapshot": snap_ids, "canonical_json": json_ids},
+                        reference="snapshot",
+                    )
+                ]
+            return out
 
         _guarded("content_parity", _content_parity, blockers)
 
@@ -436,7 +469,57 @@ def _compute_valhalla_release_blockers(
     if pdf_missing:
         blockers.append("GATE-ERROR: no PDF in the Valhalla bundle; deliverable is incomplete")
 
+    # --- Wave 4 / R-6.1.2 — a stored artifact the report neither presented nor explicitly
+    #     excluded (the ledger's ``unprocessed`` state) is a completeness blocker. Computed
+    #     in the async pipeline scope (DB-backed) and threaded in here.
+    if ledger_blockers:
+        blockers.extend(ledger_blockers)
+
     return blockers
+
+
+async def _build_artifact_ledger_blockers(
+    session: AsyncSession,
+    *,
+    built: Any,
+    report_data: Any,
+    report_id: str,
+    scan_id: str,
+    tenant_id: str,
+) -> list[str]:
+    """Build + persist the per-artifact accounting ledger and return its blockers.
+
+    Fail-closed (Wave 4 / R-6.1.2): any error building the ledger is itself a blocker,
+    never a silent clean pass. The ledger is always persisted + logged; the caller
+    decides whether the blockers are *enforced* (``artifact_ledger_enforced``).
+    """
+    try:
+        from src.reports.artifact_ledger import ledger_release_blockers
+        from src.reports.artifact_ledger_builder import build_and_persist_ledger
+
+        snapshot = build_snapshot_from_report_data(
+            report_data,
+            scan_meta=_scan_meta_for_snapshot(built, report_data, scan_id, tenant_id),
+            scan_report_data=getattr(built, "scan_report_data", None),
+        )
+        entries = await build_and_persist_ledger(
+            session,
+            tenant_id=tenant_id,
+            scan_id=scan_id,
+            report_id=report_id,
+            doc=snapshot,
+        )
+        return ledger_release_blockers(entries)
+    except Exception as exc:  # noqa: BLE001 — fail-closed: an errored ledger blocks release
+        logger.warning(
+            "artifact_ledger_errored",
+            extra={
+                "event": "artifact_ledger_errored",
+                "report_id": report_id,
+                "error_type": type(exc).__name__,
+            },
+        )
+        return [f"GATE-ERROR: artifact_ledger failed: {type(exc).__name__}"]
 
 
 async def resolve_scan_id_for_report(
@@ -1262,6 +1345,19 @@ async def run_generate_report_pipeline(
             # RC-17 — the client Valhalla bundle must carry a PDF (canonical or legacy);
             # its absence is an honest-draft blocker, not a silent omission.
             pdf_missing = not any(k in generated for k in ("pdf", "canonical_pdf"))
+            # Wave 4 / R-6.1.2 — per-artifact accounting ledger. Reconcile every stored
+            # artifact against the canonical snapshot's references, persist the ledger, and
+            # surface any ``unprocessed`` artifact as a release blocker. Always built +
+            # persisted + logged; only *enforced* (folded into the honest-draft gate) when
+            # ``artifact_ledger_enforced`` is set. Fail-closed on its own errors.
+            ledger_blockers = await _build_artifact_ledger_blockers(
+                session,
+                built=built,
+                report_data=report_data,
+                report_id=report_id,
+                scan_id=scan_id,
+                tenant_id=tenant_id,
+            )
             blockers = _compute_valhalla_release_blockers(
                 report_data=report_data,
                 template_context=built.template_context,
@@ -1271,6 +1367,9 @@ async def run_generate_report_pipeline(
                 llm_merge_failed=llm_merge_failed,
                 ai_section_failed=ai_section_failed,
                 pdf_missing=pdf_missing,
+                ledger_blockers=(
+                    ledger_blockers if settings.artifact_ledger_enforced else None
+                ),
             )
             if blockers:
                 logger.warning(

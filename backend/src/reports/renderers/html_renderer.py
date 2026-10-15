@@ -12,6 +12,7 @@ from html import escape
 
 from src.reports.renderers.markdown_renderer import severity_distribution
 from src.reports.report_document import ReportDocumentV1
+from src.reports.section_registry import iter_sections
 
 
 def _na(value: object) -> str:
@@ -48,6 +49,9 @@ def _render_finding_html(parts: list[str], f) -> None:  # noqa: ANN001 - ReportF
     parts.append(f"<li>severity: <code>{escape(f.severity)}</code></li>")
     parts.append(f"<li>verification_status: <code>{escape(f.verification_status)}</code></li>")
     parts.append(f"<li>confidence: <code>{f.confidence:.4f}</code></li>")
+    # Cross-cutting observation identity + first-contact provenance (R-6.2.1).
+    _li(parts, "observation_id", f.observation_id)
+    _li(parts, "provenance", f.provenance)
     parts.append(f"<li>cwe: <code>{_na(f.cwe)}</code></li>")
     _li(parts, "category", f.category)
     _li(parts, "owasp_category", f.owasp_category)
@@ -80,6 +84,12 @@ def _render_finding_html(parts: list[str], f) -> None:  # noqa: ANN001 - ReportF
     parts.append(f"<li>tool_run_id: <code>{_na(f.tool_run_id)}</code></li>")
     parts.append(f"<li>validator_id: <code>{_na(f.validator_id)}</code></li>")
     parts.append(f"<li>raw_artifact_ref: <code>{_na(f.raw_artifact_ref)}</code></li>")
+    # Forensic data (R-6.4): fingerprint, taint path, sanitised payloads.
+    _li(parts, "fingerprint_key", f.fingerprint_key)
+    if f.taint_path:
+        parts.append(f"<li>taint_path: {escape(' → '.join(f.taint_path))}</li>")
+    _li(parts, "payload_attempted", f.payload_attempted)
+    _li(parts, "payload_successful", f.payload_successful)
     ev = ", ".join(f"<code>{escape(e)}</code>" for e in f.evidence_ids) or "<em>none</em>"
     parts.append(f"<li>evidence_ids: {ev}</li>")
     parts.append("</ul>")
@@ -691,6 +701,15 @@ def render_html(doc: ReportDocumentV1) -> str:
                 f"{escape(ve.message)}</li>"
             )
         parts.append("</ul>")
+
+    # Section Coverage (Wave 4 / Stage 2) — the canonical registry walked; every section
+    # carries an explicit status, so an empty section is reported, never omitted.
+    parts.append("<h2>Section Coverage</h2>")
+    parts.append("<table><tr><th>Section</th><th>Status</th></tr>")
+    for st in iter_sections(doc):
+        status = "present" if st.present else st.status
+        parts.append(f"<tr><td>{escape(st.title)}</td><td><code>{escape(status)}</code></td></tr>")
+    parts.append("</table>")
 
     parts.append("</main>")
     parts.append("</body></html>")
