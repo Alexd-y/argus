@@ -2174,7 +2174,7 @@ def generate_json(
             )
 
     output = {
-        "format": "jsoc",
+        "format": "json",
         "format_version": "1.0",
         "brand": {
             "name": brand.name,
