@@ -127,6 +127,12 @@ def _project_midgard(
     ctx = sanitize_context or SanitizeContext(target=data.target or "")
     top = _top_n_findings(list(data.findings), MIDGARD_TOP_FINDINGS)
     sanitised = [_sanitise_finding(f, sanitize_ctx=ctx) for f in top]
+    # NB: exploit_demonstrated/exploit_summary are deliberately LEFT INTACT here.
+    # The free-payload teaser gate (_is_safe_teaser_candidate in midgard_free)
+    # reads exploit_demonstrated to exclude proven-exploit findings from the free
+    # sample — clearing it here would blind that gate (fail-open). The paid-tier
+    # exploit detail is instead stripped where the full finding set is actually
+    # rendered for free: the canonical snapshot (report_pipeline._rgp_canonical_snapshot).
     return replace(
         data,
         findings=sanitised,
