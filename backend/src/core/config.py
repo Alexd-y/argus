@@ -87,6 +87,12 @@ class Settings(BaseSettings):
         default=True,
         validation_alias=AliasChoices("SCAN_SCOPE_ENFORCEMENT", "scan_scope_enforcement"),
     )
+    # GC prior report rows + MinIO objects when a new generate-all bundle is enqueued,
+    # so a scan keeps only its latest bundle (no N× report_id/object accumulation).
+    report_gc_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("REPORT_GC_ENABLED", "report_gc_enabled"),
+    )
     # Hard cap for the report-generation LLM path (cloud reasoner). Report workers
     # have no scan ledger (the registry is process-local to the scan worker), so a
     # bounded, isolated in-memory ledger is registered per report run under these
@@ -1546,15 +1552,18 @@ class Settings(BaseSettings):
     # When true, forces passive mode regardless of recon_mode.
     recon_passive_only: bool = False
     recon_active_depth: int = 1
-    recon_enable_content_discovery: bool = False
-    recon_deep_port_scan: bool = False
+    # Recon extras default ON ("run everything"): a declared scope confines targets,
+    # but which recon STEPS run is no longer reduced by config. Operators can still
+    # turn an individual extra off via its env var.
+    recon_enable_content_discovery: bool = True
+    recon_deep_port_scan: bool = True
     # RECON-005 — optional naabu + nmap -sV deep scan (full mode + RECON_DEEP_PORT_SCAN only)
     recon_deep_naabu_enabled: bool = True
     recon_deep_naabu_top_ports: int = 500
     recon_deep_max_hosts: int = 5
     recon_deep_max_ports_per_host: int = 40
     recon_deep_timeout_sec: int | None = None
-    recon_js_analysis: bool = False
+    recon_js_analysis: bool = True
     # RECON-007 — JS / query-param harvest (caps + optional linkfinder / unfurl CLI)
     recon_js_max_merged_urls: int = 20000
     recon_js_max_js_urls: int = 200
@@ -1563,7 +1572,7 @@ class Settings(BaseSettings):
     recon_js_linkfinder_enabled: bool = True
     recon_js_unfurl_enabled: bool = False
     recon_js_unfurl_max_urls: int = 10
-    recon_screenshots: bool = False
+    recon_screenshots: bool = True
     # RECON-008 — asnmap (apex) + gowitness caps (full mode + flags; passive has no optional steps)
     recon_asnmap_enabled: bool = True
     # asnmap requires a ProjectDiscovery Cloud (PDCP) API key; without it the tool
@@ -1608,6 +1617,41 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices(
             "ARGUS_DARK_WEB_MONITORING_ENABLED", "dark_web_monitoring_enabled"
         ),
+    )
+    # Free, keyless DWM sources (§6). Each runs ONLY inside an already triple-gated
+    # sweep; these flags let an operator disable that source's network egress without
+    # turning off DWM entirely. Default on — they are free CT-log / Shodan-InternetDB
+    # queries that feed subdomain + exposed-service observations.
+    dwm_ct_logs_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("DWM_CT_LOGS_ENABLED", "dwm_ct_logs_enabled"),
+    )
+    dwm_shodan_internetdb_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "DWM_SHODAN_INTERNETDB_ENABLED", "dwm_shodan_internetdb_enabled"
+        ),
+    )
+    # Scheduled DWM re-sweep (§6). OFF by default — when on, a beat task re-enqueues a
+    # sweep for each recently-monitored (tenant, target) so exposures are tracked over
+    # time. Every re-enqueued sweep still re-checks all three authoritative gates.
+    dwm_scheduled_resweep_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "DWM_SCHEDULED_RESWEEP_ENABLED", "dwm_scheduled_resweep_enabled"
+        ),
+    )
+    dwm_resweep_lookback_days: int = Field(
+        default=7,
+        validation_alias=AliasChoices("DWM_RESWEEP_LOOKBACK_DAYS", "dwm_resweep_lookback_days"),
+    )
+    dwm_resweep_max_targets: int = Field(
+        default=50,
+        validation_alias=AliasChoices("DWM_RESWEEP_MAX_TARGETS", "dwm_resweep_max_targets"),
+    )
+    dwm_resweep_interval_hours: int = Field(
+        default=24,
+        validation_alias=AliasChoices("DWM_RESWEEP_INTERVAL_HOURS", "dwm_resweep_interval_hours"),
     )
     perplexity_intel_enabled: bool = Field(
         default=True,
