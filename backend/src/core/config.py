@@ -2085,6 +2085,9 @@ class Settings(BaseSettings):
     # S5 — dual-stream (SAST trivy + DAST) finding reconciliation into the exploitation
     # queue (dual-stream priority boost + no-exploit-no-report). Env: RECONCILIATION_ENABLED
     reconciliation_enabled: bool = True
+    # S4 — Claude-BugHunter knowledge (vuln-class playbooks + 7-Question Gate) in the
+    # prompt-registry / RAG + pre-submit gate over the arbiter. Env: KNOWLEDGE_BUGHUNTER_ENABLED
+    knowledge_bughunter_enabled: bool = True
 
     # KAL-006 — Pwned Passwords k-anonymity API during reporting only; requires explicit opt-in.
     # Never log plaintext passwords. Env: HIBP_PASSWORD_CHECK_OPT_IN
