@@ -61,6 +61,9 @@ class ReportFormat(StrEnum):
     # Full structured XML export (distinct from JUnit) — the Valhalla LLM
     # deliverable projects its typed document tree into this format.
     XML = "xml"
+    # CycloneDX v1.5 SBOM + vulnerability BOM (S2) — machine-readable supply-chain
+    # export for CI clients and the S5 reconciliation step.
+    CYCLONEDX = "cyclonedx"
 
 
 # Canonical MIME types. Kept here (not in the router) so the bundle is the
@@ -75,6 +78,7 @@ _MIME_TYPES: dict[ReportFormat, str] = {
     ReportFormat.SARIF: "application/sarif+json",
     ReportFormat.JUNIT: "application/xml; charset=utf-8",
     ReportFormat.XML: "application/xml; charset=utf-8",
+    ReportFormat.CYCLONEDX: "application/vnd.cyclonedx+json; charset=utf-8",
 }
 
 
@@ -90,6 +94,9 @@ _FILE_EXTENSIONS: dict[ReportFormat, str] = {
     ReportFormat.SARIF: "sarif",
     ReportFormat.JUNIT: "xml",
     ReportFormat.XML: "xml",
+    # CycloneDX stays ``.cdx.json`` so consumers distinguish it from a plain
+    # report JSON at a glance (recognised by dependency-track / grype).
+    ReportFormat.CYCLONEDX: "cdx.json",
 }
 
 
@@ -122,6 +129,7 @@ _LOGICAL_FORMAT_EXTENSIONS: dict[str, str] = {
     "xml": "xml",
     "sarif": "sarif",
     "junit": "xml",
+    "cyclonedx": "cdx.json",
     # Valhalla sections CSV constant (``valhalla_sections.csv``).
     "valhalla_sections.csv": "csv",
     # Companion CSVs + export validation report.
@@ -153,6 +161,7 @@ _LOGICAL_FORMAT_MIME: dict[str, str] = {
     "pdf": "application/pdf",
     "csv": "text/csv; charset=utf-8",
     "sarif": "application/sarif+json",
+    "cdx.json": "application/vnd.cyclonedx+json",
     "zip": "application/zip",
 }
 
