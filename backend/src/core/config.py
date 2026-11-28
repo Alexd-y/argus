@@ -2082,6 +2082,9 @@ class Settings(BaseSettings):
     # refutation pass before CONFIRMED) + cloudflare pre-flight validators.
     # Env: AUDIT_COVERAGE_LEDGER_ENABLED
     audit_coverage_ledger_enabled: bool = True
+    # S5 — dual-stream (SAST trivy + DAST) finding reconciliation into the exploitation
+    # queue (dual-stream priority boost + no-exploit-no-report). Env: RECONCILIATION_ENABLED
+    reconciliation_enabled: bool = True
 
     # KAL-006 — Pwned Passwords k-anonymity API during reporting only; requires explicit opt-in.
     # Never log plaintext passwords. Env: HIBP_PASSWORD_CHECK_OPT_IN
