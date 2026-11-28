@@ -2088,6 +2088,17 @@ class Settings(BaseSettings):
     # S4 — Claude-BugHunter knowledge (vuln-class playbooks + 7-Question Gate) in the
     # prompt-registry / RAG + pre-submit gate over the arbiter. Env: KNOWLEDGE_BUGHUNTER_ENABLED
     knowledge_bughunter_enabled: bool = True
+    # S6a — sherlock username OSINT -> recon + DWM (evidence_tier cap SUSPECTED, not in
+    # Midgard). Env: OSINT_SHERLOCK_ENABLED
+    osint_sherlock_enabled: bool = True
+    # S6b — Caido HTTP-intercept proxy as a DAST tool (req/resp evidence binding).
+    # Env: DAST_CAIDO_PROXY_ENABLED
+    dast_caido_proxy_enabled: bool = True
+    # S6c — OpenAPI/Swagger/Postman ingest -> recon endpoint map. Env: RECON_OPENAPI_INGEST_ENABLED
+    recon_openapi_ingest_enabled: bool = True
+    # S6d — codex-security SAST line; LLM strictly on the local gateway (WRB-001).
+    # Env: SAST_CODEX_ENABLED
+    sast_codex_enabled: bool = True
 
     # KAL-006 — Pwned Passwords k-anonymity API during reporting only; requires explicit opt-in.
     # Never log plaintext passwords. Env: HIBP_PASSWORD_CHECK_OPT_IN
