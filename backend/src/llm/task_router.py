@@ -59,6 +59,9 @@ class LLMTask(Enum):
     CAIRN_EXPLORE = "cairn_explore"
     CAIRN_CONCLUDE = "cairn_conclude"
     CAIRN_DIRECTIVE = "cairn_directive"
+    # S3 — disprove-verifier: adversarial refutation of a candidate finding.
+    # Pentest analysis -> WRB-only, never cloud (WRB-001).
+    DISPROVE_VERIFICATION = "disprove_verification"
 
 
 #: Cairn blackboard tasks are pentest analysis: WhiteRabbitNeo-only, never cloud
@@ -72,6 +75,7 @@ WRB_ONLY_TASKS: frozenset[LLMTask] = frozenset(
         LLMTask.CAIRN_EXPLORE,
         LLMTask.CAIRN_CONCLUDE,
         LLMTask.CAIRN_DIRECTIVE,
+        LLMTask.DISPROVE_VERIFICATION,
     }
 )
 
@@ -101,6 +105,7 @@ _TASK_TO_ROLE: dict[LLMTask, str] = {
     LLMTask.CAIRN_EXPLORE: "planner",
     LLMTask.CAIRN_CONCLUDE: "planner",
     LLMTask.CAIRN_DIRECTIVE: "planner",
+    LLMTask.DISPROVE_VERIFICATION: "planner",
 }
 
 

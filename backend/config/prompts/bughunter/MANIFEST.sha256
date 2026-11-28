@@ -1,0 +1,13 @@
+# ARGUS BugHunter playbook integrity manifest (sha256)
+# vendored from elementalsouls/Claude-BugHunter (MIT + CC BY 4.0, Sachin Sharma)
+# format: <sha256_hex>  <relative_path>
+00e0e9e866db6729eaf67361d3194be684b2712ea6f74b9701042beff4677f57  hunt-cors.md
+d311dce06a0715587abb25f7a28d946111b55d8439697d75e047f8a5a3cd3e79  hunt-csrf.md
+c264f8d251a21c88b127bfa831acd819e7363ec1b138bcecbf226dc98b74ed3e  hunt-idor.md
+ccc93c6c750c37d941af16556ec3fa6d29ee5e71fa9ccf96aa29ab9f8be1251c  hunt-lfi.md
+eda49dc99c2775bf034a5f7d3b4b187061bc8a38d76e92ca3a598592fe1ad5ad  hunt-open-redirect.md
+fc5627c37b1028172413285c322c76d1105ebffbbb5af4e0ca0eaa81811fd7c0  hunt-sqli.md
+e9723e4a78a3a2113efd88b0d49df02f9dded113569964d5b1b6aa2f592df058  hunt-ssrf.md
+edab65afe43abcd2d0d19f7dde29c91f54fbd8720f66e9161a58a4552f1092af  hunt-ssti.md
+fad790ac05164299eff8f2206160d23b79d2508ac930721e3d8835d746443714  hunt-xss.md
+a74b466dfb2220787cd61c65860fa50c914b77c30151f04e63284a565c269069  hunt-xxe.md

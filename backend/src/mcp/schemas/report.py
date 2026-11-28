@@ -38,6 +38,8 @@ class ReportFormat(StrEnum):
     # Full structured XML export for the Valhalla LLM deliverable (distinct
     # from JUnit's test-result XML).
     XML = "xml"
+    # CycloneDX v1.5 SBOM + vulnerability BOM (S2) — machine-readable export.
+    CYCLONEDX = "cyclonedx"
     # Valhalla mandatory LLM remediation/closure deliverable artifacts +
     # release manifest (download-only; produced by the report pipeline).
     VALHALLA_LLM_JSON = "valhalla_llm_json"

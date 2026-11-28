@@ -1,0 +1,52 @@
+ARGUS — Automated Reconnaissance & Guided Unified Security
+Copyright (c) 2025-2026 Svalbard Security Inc.
+
+This product integrates and/or consults the following third-party works.
+Full license texts and the provenance matrix are in THIRD_PARTY_LICENSES.md.
+
+--------------------------------------------------------------------------------
+Attribution required by license (reproduced here as required):
+--------------------------------------------------------------------------------
+
+Claude-BugHunter
+  Author: Sachin Sharma — https://github.com/elementalsouls/Claude-BugHunter
+  Code:    MIT License, Copyright (c) 2026 Sachin Sharma
+  Content: Creative Commons Attribution 4.0 International (CC BY 4.0)
+           (skill methodology, wordlists, regex catalogs, severity rubrics, docs)
+  Vendored skill knowledge in third_party/Claude-BugHunter/ and, when enabled,
+  indexed into the ARGUS prompt-registry / RAG. Attribution preserved per CC BY 4.0.
+
+cloudflare/security-audit-skill
+  MIT License, Copyright (c) 2025-2026 Cloudflare, Inc.
+  Vendored: report-schema.json, validate-findings.cjs, validate-coverage-ledger.cjs
+  (findings / coverage-ledger pre-flight validation; disprove-verifier model).
+
+sherlock-project/sherlock
+  MIT License, Copyright (c) 2019 Sherlock Project. Installed as a sandbox binary.
+
+aquasecurity/trivy
+  Apache License 2.0. Installed as a pinned sandbox binary.
+
+usestrix/strix
+  Apache License 2.0. Concepts cherry-picked (Caido proxy, OpenAPI ingest).
+
+openai/codex-security
+  Apache License 2.0. Optional SAST line; LLM routed to the local gateway only.
+
+shirudo-dev/shirudo
+  BSD 2-Clause License, Copyright (c) 2026 Authors of shirudo. Optional hardening.
+
+GyulyVGC/sniffnet
+  Dual-licensed MIT OR Apache-2.0. Optional detonation-zone traffic capture
+  (separate process). NOTE: the integration prompt's "GPL-3.0" label is outdated.
+
+--------------------------------------------------------------------------------
+Clean-room references (NO code copied — AGPL-3.0):
+--------------------------------------------------------------------------------
+
+BaaRai/ARTEX (AGPL-3.0) and KeygraphHQ/shannon (AGPL-3.0) were read as
+public-description references only. No source was copied, forked, or linked into
+this product. Re-implemented concepts are tagged in-code:
+  # clean-room reimpl, concept from <repo> (AGPL), no code copied
+Rationale: network-copyleft is incompatible with the ARGUS multi-tenant SaaS +
+WRB-001 local-only invariant. See docs/develop/AGPL-exclusion.md.

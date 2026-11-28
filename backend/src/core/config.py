@@ -2070,6 +2070,48 @@ class Settings(BaseSettings):
     # VDF-008 — optional gospider/parsero after robots/sitemap fetch. Env: VA_ROBOTS_EXTENDED_PIPELINE
     va_robots_extended_pipeline: bool = False
 
+    # ------------------------------------------------------------------
+    # Top-10 security integration (S1-S8). Gated capability flags.
+    # Default ON per owner decision (2026-11-28); rollout is still
+    # validated by the S9 verified_finding_precision eval gate.
+    # ------------------------------------------------------------------
+    # S1 — Trivy supply-chain layer: full --scanners vuln,secret,misconfig,license
+    # + CycloneDX SBOM artifact + per-class evidence-tier mapping. Env: SCANNER_TRIVY_ENABLED
+    scanner_trivy_enabled: bool = True
+    # S3 — coverage ledger (asset test coverage) + disprove-verifier (local-only LLM
+    # refutation pass before CONFIRMED) + cloudflare pre-flight validators.
+    # Env: AUDIT_COVERAGE_LEDGER_ENABLED
+    audit_coverage_ledger_enabled: bool = True
+    # S5 — dual-stream (SAST trivy + DAST) finding reconciliation into the exploitation
+    # queue (dual-stream priority boost + no-exploit-no-report). Env: RECONCILIATION_ENABLED
+    reconciliation_enabled: bool = True
+    # S4 — Claude-BugHunter knowledge (vuln-class playbooks + 7-Question Gate) in the
+    # prompt-registry / RAG + pre-submit gate over the arbiter. Env: KNOWLEDGE_BUGHUNTER_ENABLED
+    knowledge_bughunter_enabled: bool = True
+    # S6a — sherlock username OSINT -> recon + DWM (evidence_tier cap SUSPECTED, not in
+    # Midgard). Env: OSINT_SHERLOCK_ENABLED
+    osint_sherlock_enabled: bool = True
+    # S6b — Caido HTTP-intercept proxy as a DAST tool (req/resp evidence binding).
+    # Env: DAST_CAIDO_PROXY_ENABLED
+    dast_caido_proxy_enabled: bool = True
+    # S6c — OpenAPI/Swagger/Postman ingest -> recon endpoint map. Env: RECON_OPENAPI_INGEST_ENABLED
+    recon_openapi_ingest_enabled: bool = True
+    # S6d — codex-security SAST line; LLM strictly on the local gateway (WRB-001).
+    # Env: SAST_CODEX_ENABLED
+    sast_codex_enabled: bool = True
+    # S7 — retester (re-run a finding, record reproduced|not_reproduced|changed).
+    # Env: RETESTER_ENABLED
+    retester_enabled: bool = True
+    # S7 — noise governor over token/turn budgets: pause/escalate on rate/volume
+    # thresholds for autonomous activity. Env: NOISE_GOVERNOR_ENABLED
+    noise_governor_enabled: bool = True
+    # S8 — optional shirudo eBPF runtime hardening of the sandbox / detonation zone.
+    # Env: HARDENING_SHIRUDO_ENABLED
+    hardening_shirudo_enabled: bool = True
+    # S8 — optional sniffnet/pcap detonation traffic capture (separate process).
+    # Env: OBS_SNIFFNET_ENABLED
+    obs_sniffnet_enabled: bool = True
+
     # KAL-006 — Pwned Passwords k-anonymity API during reporting only; requires explicit opt-in.
     # Never log plaintext passwords. Env: HIBP_PASSWORD_CHECK_OPT_IN
     hibp_password_check_opt_in: bool = True

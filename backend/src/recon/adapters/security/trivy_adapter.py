@@ -25,10 +25,23 @@ class TrivyAdapter(SecurityToolAdapter):
     def supported_stages(self) -> list[int]:
         return [12]  # PORT_SCANNING / infra scan
 
+    # Scanner families Trivy supports; callers may opt into the full S1 set.
+    _ALLOWED_SCANNERS = ("vuln", "secret", "misconfig", "license", "config")
+
+    def _resolve_scanners(self, config: dict[str, Any]) -> str:
+        """Backward-compatible: default ``vuln`` unless the caller opts in."""
+        requested = config.get("scanners")
+        if not requested:
+            return "vuln"
+        if isinstance(requested, str):
+            requested = [p.strip() for p in requested.split(",")]
+        picked = [s.strip().lower() for s in requested if s and s.strip().lower() in self._ALLOWED_SCANNERS]
+        return ",".join(picked) if picked else "vuln"
+
     async def build_command(self, target: str, config: dict[str, Any]) -> list[str]:
         scan_type = config.get("scan_type", "image")
         target_str = target.strip() or "."
-        cmd = ["trivy", scan_type, target_str, "--format", "json", "--scanners", "vuln"]
+        cmd = ["trivy", scan_type, target_str, "--format", "json", "--scanners", self._resolve_scanners(config)]
         if config.get("severity"):
             cmd.extend(["--severity", config["severity"]])
         if config.get("ignore_unfixed"):

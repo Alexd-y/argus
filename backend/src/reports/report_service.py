@@ -62,6 +62,7 @@ from src.reports.asgard_tier_renderer import (
     asgard_assembly_to_jinja_context,
     assemble_asgard_sections,
 )
+from src.reports.cyclonedx_renderer import generate_cyclonedx
 from src.reports.generators import (
     ReportData,
     build_report_data_from_db,
@@ -405,6 +406,8 @@ class ReportService:
                 return generate_sarif(data, tool_version=self._tool_version)
             if fmt is ReportFormat.JUNIT:
                 return generate_junit(data)
+            if fmt is ReportFormat.CYCLONEDX:
+                return generate_cyclonedx(data)
         except RuntimeError as exc:
             # WeasyPrint missing → bubble up a typed error (router maps to 503).
             logger.warning(
