@@ -25,10 +25,16 @@ _SHERLOCK_OUT = """\
 
 def test_build_argv_is_list_and_validates():
     argv = build_sherlock_va_argv("alice", timeout_sec=5)
-    assert isinstance(argv, list) and argv[0] == "sherlock" and argv[1] == "alice"
+    assert isinstance(argv, list) and argv[0] == "sherlock"
     assert "--print-found" in argv
+    # Username goes after a '--' separator so it can never be parsed as a flag.
+    assert argv[-2:] == ["--", "alice"]
     with pytest.raises(ValueError):
         build_sherlock_va_argv("bad user; rm -rf /")  # injection attempt rejected
+    with pytest.raises(ValueError):
+        build_sherlock_va_argv("--output=/etc/passwd")  # leading-dash arg injection rejected
+    with pytest.raises(ValueError):
+        build_sherlock_va_argv("-rf")
 
 
 def test_parse_found_lines_only():

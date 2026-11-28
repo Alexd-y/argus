@@ -21,7 +21,8 @@ from src.recon.schemas.base import FindingType
 #: DWM gate: an OSINT mention never exceeds SUSPECTED.
 _EVIDENCE_TIER_CAP = EvidenceTier.SUSPECTED
 
-_USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# Must NOT start with '-' (would be parsed as a CLI flag — argument injection).
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$")
 # sherlock --print-found prints: "[+] SiteName: https://site/username"
 _FOUND_RE = re.compile(r"^\s*\[\+\]\s*([^:]+):\s*(https?://\S+)\s*$")
 
@@ -36,11 +37,14 @@ def build_sherlock_va_argv(
     uname = (username or "").strip()
     if not _USERNAME_RE.match(uname):
         raise ValueError(f"invalid sherlock username: {username!r}")
-    argv = ["sherlock", uname, "--print-found", "--no-color", "--timeout", str(int(timeout_sec))]
+    argv = ["sherlock", "--print-found", "--no-color", "--timeout", str(int(timeout_sec))]
     for site in sites or []:
         s = site.strip()
         if s and _USERNAME_RE.match(s.replace(" ", "")):
             argv.extend(["--site", s])
+    # '--' stops option parsing so the username can never be read as a flag
+    # (defence-in-depth alongside the leading-'-' rejection above).
+    argv.extend(["--", uname])
     return argv
 
 
