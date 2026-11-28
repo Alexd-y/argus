@@ -2099,6 +2099,18 @@ class Settings(BaseSettings):
     # S6d — codex-security SAST line; LLM strictly on the local gateway (WRB-001).
     # Env: SAST_CODEX_ENABLED
     sast_codex_enabled: bool = True
+    # S7 — retester (re-run a finding, record reproduced|not_reproduced|changed).
+    # Env: RETESTER_ENABLED
+    retester_enabled: bool = True
+    # S7 — noise governor over token/turn budgets: pause/escalate on rate/volume
+    # thresholds for autonomous activity. Env: NOISE_GOVERNOR_ENABLED
+    noise_governor_enabled: bool = True
+    # S8 — optional shirudo eBPF runtime hardening of the sandbox / detonation zone.
+    # Env: HARDENING_SHIRUDO_ENABLED
+    hardening_shirudo_enabled: bool = True
+    # S8 — optional sniffnet/pcap detonation traffic capture (separate process).
+    # Env: OBS_SNIFFNET_ENABLED
+    obs_sniffnet_enabled: bool = True
 
     # KAL-006 — Pwned Passwords k-anonymity API during reporting only; requires explicit opt-in.
     # Never log plaintext passwords. Env: HIBP_PASSWORD_CHECK_OPT_IN
