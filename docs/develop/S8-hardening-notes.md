@@ -10,17 +10,27 @@ remaining, stack-validated steps.
 `shirudo-dev/shirudo` is an optional observability/hardening layer (signed-BPF +
 TPM attestation + OTel telemetry) for the `argus-sandbox` and DETONATION zone.
 
-Known gap (from the integration prompt, verified): `infra/docker-compose.hardened.yml`
-does **not** cover `worker-cairn`, yet four services mount `/var/run/docker.sock:ro`.
-The `:ro` flag protects the socket file only — the Docker API behind it stays
-host-level privilege (see `docs/security.md`). Hardening steps, to apply against the
-live stack and validate there:
+Correction (re-verified against the live file 2026-11-29): the integration prompt's
+claim that `infra/docker-compose.hardened.yml` leaves `worker-cairn` uncovered is
+**stale** — the current overlay already routes all four socket-mounting services
+(`backend`, `worker-scans`, `worker-general`, **and `worker-cairn`**, lines 136–150)
+through the `docker-socket-proxy`, dropping the raw socket bind with `volumes: !override []`.
+So the socket-hardening half of S8a is already in place; the `:ro` flag protects the
+socket file only — the Docker API behind it stays host-level privilege (see
+`docs/security.md`), which is exactly what that proxy overlay mitigates.
 
-1. Extend `docker-compose.hardened.yml` to include `worker-cairn` with the same
-   `security_opt`, `cap_drop`, `read_only`, and seccomp profile as the other workers.
+The one genuinely remaining S8a item is the shirudo observer itself:
+
+1. ~~Extend `docker-compose.hardened.yml` to include `worker-cairn`~~ — already done
+   (verified above); no change needed.
 2. Add shirudo as an opt-in sidecar/observer in the DETONATION zone only, gated by
    `settings.hardening_shirudo_enabled`. It must not alter tool execution — verify the
-   sandbox tool suite still runs under the loaded BPF layer (acceptance S8).
+   sandbox tool suite still runs under the loaded BPF layer (acceptance S8). This needs
+   the shirudo container image to be built/published first (BSD-2 upstream ships source,
+   not an image), so it is deliberately **not** scaffolded as a compose service that
+   would reference a non-existent image — that would break `docker compose config`.
+   Provision order: build the shirudo image → add it as a separate opt-in overlay
+   (`docker-compose.shirudo.yml`) → gate its attach on the runtime flag.
 
 ## S8b — detonation traffic capture (implemented)
 
