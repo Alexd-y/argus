@@ -26,6 +26,7 @@ import src.cairn.workers.models  # noqa: F401 — register Cairn worker-config m
 import src.findings.models  # noqa: F401 — R-7.5: register findings models so autogenerate sees them
 import src.rag.models  # noqa: F401 — R-7.5: register RAG models so autogenerate sees them
 import src.intel.dark_web.models  # noqa: F401 — register dark-web monitoring models so autogenerate sees them
+import src.orchestration.coverage.models  # noqa: F401 — S3: register coverage-ledger model so autogenerate sees it
 
 config = context.config
 if config.config_file_name is not None:

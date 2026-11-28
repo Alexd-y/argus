@@ -2078,6 +2078,10 @@ class Settings(BaseSettings):
     # S1 — Trivy supply-chain layer: full --scanners vuln,secret,misconfig,license
     # + CycloneDX SBOM artifact + per-class evidence-tier mapping. Env: SCANNER_TRIVY_ENABLED
     scanner_trivy_enabled: bool = True
+    # S3 — coverage ledger (asset test coverage) + disprove-verifier (local-only LLM
+    # refutation pass before CONFIRMED) + cloudflare pre-flight validators.
+    # Env: AUDIT_COVERAGE_LEDGER_ENABLED
+    audit_coverage_ledger_enabled: bool = True
 
     # KAL-006 — Pwned Passwords k-anonymity API during reporting only; requires explicit opt-in.
     # Never log plaintext passwords. Env: HIBP_PASSWORD_CHECK_OPT_IN
