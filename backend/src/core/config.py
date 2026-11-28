@@ -2070,6 +2070,15 @@ class Settings(BaseSettings):
     # VDF-008 — optional gospider/parsero after robots/sitemap fetch. Env: VA_ROBOTS_EXTENDED_PIPELINE
     va_robots_extended_pipeline: bool = False
 
+    # ------------------------------------------------------------------
+    # Top-10 security integration (S1-S8). Gated capability flags.
+    # Default ON per owner decision (2026-11-28); rollout is still
+    # validated by the S9 verified_finding_precision eval gate.
+    # ------------------------------------------------------------------
+    # S1 — Trivy supply-chain layer: full --scanners vuln,secret,misconfig,license
+    # + CycloneDX SBOM artifact + per-class evidence-tier mapping. Env: SCANNER_TRIVY_ENABLED
+    scanner_trivy_enabled: bool = True
+
     # KAL-006 — Pwned Passwords k-anonymity API during reporting only; requires explicit opt-in.
     # Never log plaintext passwords. Env: HIBP_PASSWORD_CHECK_OPT_IN
     hibp_password_check_opt_in: bool = True
