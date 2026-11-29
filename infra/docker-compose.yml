@@ -1223,7 +1223,9 @@ services:
     profiles: ["pihole"]
     environment:
       TZ: ${TZ:-UTC}
-      WEBPASSWORD: ${PIHOLE_WEB_PASSWORD:-}
+      # Required: an empty WEBPASSWORD DISABLES Pi-hole admin auth, and this
+      # container sits on the untrusted `sandbox` net — force a real password.
+      WEBPASSWORD: ${PIHOLE_WEB_PASSWORD:?PIHOLE_WEB_PASSWORD required when --profile pihole}
       FTLCONF_LOCAL_IPV4: ${PIHOLE_LOCAL_IPV4:-0.0.0.0}
     deploy:
       resources:
