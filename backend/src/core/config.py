@@ -1510,6 +1510,22 @@ class Settings(BaseSettings):
     report_require_prose_references: bool = False
     # VA-007 — after vuln findings, exploitation phase may enqueue Celery sqlmap (policy + approval)
     va_exploit_aggressive_enabled: bool = False
+    # ── Self-hosted stack feature flags (PROMPT-selfhosted-stack-DETAILED Part IV) ──
+    # All default TRUE ("Флаги (все TRUE)"): the flag only enables the capability;
+    # execution mode + scope + tool-approval policy still gate intrusiveness and
+    # egress (WRB-001). A scanner whose binary/service is absent skips gracefully.
+    # Env var = UPPER_SNAKE of the field name.
+    scanner_nuclei_enabled: bool = True            # Env: SCANNER_NUCLEI_ENABLED
+    dast_zap_enabled: bool = True                  # Env: DAST_ZAP_ENABLED
+    dast_burp_enabled: bool = True                 # Env: DAST_BURP_ENABLED (free Dastardly default)
+    osint_spiderfoot_enabled: bool = True          # Env: OSINT_SPIDERFOOT_ENABLED
+    # SpiderFoot external/active modules hit third-party APIs — still scope-gated.
+    spiderfoot_external_modules_enabled: bool = True  # Env: SPIDERFOOT_EXTERNAL_MODULES_ENABLED
+    nuclei_selfhosted_oast_enabled: bool = True    # Env: NUCLEI_SELFHOSTED_OAST_ENABLED
+    monitoring_wazuh_enabled: bool = True          # Env: MONITORING_WAZUH_ENABLED (service, API-only)
+    auth_keycloak_oidc_enabled: bool = True        # Env: AUTH_KEYCLOAK_OIDC_ENABLED (OIDC overlay)
+    secrets_bitwarden_enabled: bool = True         # Env: SECRETS_BITWARDEN_ENABLED (vault, API-only)
+    lab_pihole_dns_enabled: bool = True            # Env: LAB_PIHOLE_DNS_ENABLED (lab DNS evidence)
     # VA-002 — append LLM-suggested active-scan argv after deterministic plan (requires LLM keys)
     va_ai_plan_enabled: bool = False
     # Char caps for VA-pipeline LLM prompts (src/recon/vulnerability_analysis/
