@@ -198,6 +198,9 @@ class NucleiCompileRequest(BaseModel):
     silent: StrictBool = True
     timeout_s: StrictInt | None = None
     retries: StrictInt | None = None
+    # A1 spec additions (PROMPT-selfhosted-stack §A1) — all optional/additive.
+    tags: tuple[StrictStr, ...] = Field(default_factory=tuple)
+    output_dir: StrictStr | None = None
 
 
 class TemplateAnalysisResult(BaseModel):

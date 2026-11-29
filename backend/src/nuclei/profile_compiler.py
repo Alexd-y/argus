@@ -124,6 +124,8 @@ class NucleiProfileCompiler:
         silent: bool = True,
         timeout_s: int | None = None,
         retries: int | None = None,
+        tags: Sequence[str] | None = None,
+        output_dir: str | None = None,
     ) -> list[str]:
         request = NucleiCompileRequest(
             profile=profile if isinstance(profile, ScanProfile) else str(profile),
@@ -138,6 +140,8 @@ class NucleiProfileCompiler:
             silent=silent,
             timeout_s=timeout_s,
             retries=retries,
+            tags=tuple(str(t).strip() for t in (tags or ()) if str(t).strip()),
+            output_dir=str(output_dir) if output_dir is not None else None,
         )
         return NucleiProfileCompiler.compile_request(request)
 
@@ -218,6 +222,32 @@ class NucleiProfileCompiler:
                 argv.append("-headless")
             if js_allowed:
                 argv.append("-enable-javascript")
+
+        # A1 (PROMPT-selfhosted-stack §A1): redact secrets in output, omit raw
+        # when the profile stores none, select templates by tag, and export
+        # SARIF + JSONL files. All orthogonal to intrusiveness caps, so applied
+        # in both lab and non-lab modes.
+        redact = resolved_profile.redact
+        if redact is True:
+            argv.extend(["-redact", "Authorization,Cookie,api-key"])
+        elif redact and not isinstance(redact, bool):
+            redact_headers = [h.strip() for h in _coerce_tuple(redact) if h.strip()]
+            if redact_headers:
+                argv.extend(["-redact", ",".join(redact_headers)])
+        if resolved_profile.store_raw is False:
+            argv.append("-omit-raw=true")
+        if request.tags:
+            argv.extend(["-tags", ",".join(request.tags)])
+        if request.output_dir:
+            out_dir = request.output_dir.rstrip("/") or request.output_dir
+            argv.extend(
+                [
+                    "-jsonl-export",
+                    f"{out_dir}/nuclei.jsonl",
+                    "-sarif-export",
+                    f"{out_dir}/nuclei.sarif",
+                ]
+            )
 
         timeout_val = request.timeout_s
         if timeout_val is None and isinstance(resolved_profile.timeout_s, int):
