@@ -182,11 +182,49 @@ def parse_zap_baseline_json(
     tool_id: str,
 ) -> list[FindingDTO]:
     """Translate ZAP baseline JSON into FindingDTOs."""
+    return _parse_zap_report(
+        stdout, stderr, artifacts_dir, tool_id, canonical_name=_CANONICAL_FILENAME
+    )
+
+
+def parse_zap_full_scan_json(
+    stdout: bytes,
+    stderr: bytes,
+    artifacts_dir: Path,
+    tool_id: str,
+) -> list[FindingDTO]:
+    """§A2: ``zap-full-scan.py`` active-scan JSON → FindingDTOs (same shape)."""
+    return _parse_zap_report(
+        stdout, stderr, artifacts_dir, tool_id, canonical_name="zap_full.json"
+    )
+
+
+def parse_zap_api_scan_json(
+    stdout: bytes,
+    stderr: bytes,
+    artifacts_dir: Path,
+    tool_id: str,
+) -> list[FindingDTO]:
+    """§A2: ``zap-api-scan.py`` (OpenAPI/GraphQL/SOAP) JSON → FindingDTOs."""
+    return _parse_zap_report(
+        stdout, stderr, artifacts_dir, tool_id, canonical_name="zap_api.json"
+    )
+
+
+def _parse_zap_report(
+    stdout: bytes,
+    stderr: bytes,
+    artifacts_dir: Path,
+    tool_id: str,
+    *,
+    canonical_name: str,
+) -> list[FindingDTO]:
+    """Shared ZAP JSON report translator (baseline / full / api)."""
     del stderr
     payload = load_canonical_or_stdout_json(
         stdout=stdout,
         artifacts_dir=artifacts_dir,
-        canonical_name=_CANONICAL_FILENAME,
+        canonical_name=canonical_name,
         tool_id=tool_id,
     )
     if not isinstance(payload, dict):
@@ -425,7 +463,9 @@ def _string_field(record: dict[str, Any], key: str) -> str | None:
 
 __all__ = [
     "EVIDENCE_SIDECAR_NAME",
+    "parse_zap_api_scan_json",
     "parse_zap_baseline_json",
+    "parse_zap_full_scan_json",
 ]
 
 
