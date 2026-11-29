@@ -5,7 +5,10 @@ import json
 from pathlib import Path
 
 from src.pipeline.contracts.finding_dto import ConfidenceLevel
-from src.sandbox.parsers.spiderfoot_parser import parse_spiderfoot_json
+from src.sandbox.parsers.spiderfoot_parser import (
+    EVIDENCE_SIDECAR_NAME,
+    parse_spiderfoot_json,
+)
 
 _EVENTS = [
     {"type": "VULNERABILITY_CVE_CRITICAL", "data": "CVE-2021-44228", "module": "sfp_nuclei", "source": "host"},
@@ -44,3 +47,15 @@ def test_reads_from_stdout_when_no_canonical_file(tmp_path: Path) -> None:
         json.dumps(_EVENTS).encode("utf-8"), b"", tmp_path, "spiderfoot"
     )
     assert len(findings) == 2
+
+
+def test_leaked_credential_data_is_redacted_in_sidecar(tmp_path: Path) -> None:
+    secret = "hunter2-SuperSecretPassword"
+    events = [
+        {"type": "PASSWORD_COMPROMISED", "data": secret, "module": "sfp_hibp", "source": "a@t.example"}
+    ]
+    (tmp_path / "spiderfoot.json").write_text(json.dumps(events), encoding="utf-8")
+    parse_spiderfoot_json(b"", b"", tmp_path, "spiderfoot")
+    sidecar = (tmp_path / EVIDENCE_SIDECAR_NAME).read_text(encoding="utf-8")
+    assert secret not in sidecar  # raw credential never persisted
+    assert "[REDACTED-PASSWORD]" in sidecar

@@ -9,6 +9,7 @@ projection excludes SpiderFoot-sourced findings. Fail-soft on empty/garbage.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -24,6 +25,7 @@ from src.sandbox.parsers._base import (
     make_finding_dto,
 )
 from src.sandbox.parsers._jsonl_base import persist_jsonl_sidecar
+from src.sandbox.parsers._text_base import REDACTED_PASSWORD_MARKER
 
 _logger = logging.getLogger(__name__)
 
@@ -88,12 +90,23 @@ def parse_spiderfoot_json(
                 confidence=ConfidenceLevel.SUSPECTED,  # hard cap — passive OSINT
             )
         )
+        # Leak/credential events may carry the raw secret in ``data`` — never
+        # persist it. Store a redaction marker + a correlation fingerprint.
+        if category is FindingCategory.SECRET_LEAK and data:
+            data_field: str | None = REDACTED_PASSWORD_MARKER
+            data_fingerprint: str | None = hashlib.sha256(
+                data.encode("utf-8", "replace")
+            ).hexdigest()[:12]
+        else:
+            data_field = data[:_MAX_DATA_PREVIEW] or None
+            data_fingerprint = None
         evidence.append(
             json.dumps(
                 {
                     "tool_id": tool_id,
                     "type": etype,
-                    "data": data[:_MAX_DATA_PREVIEW] or None,
+                    "data": data_field,
+                    "data_fingerprint": data_fingerprint,
                     "module": event.get("module"),
                     "source": event.get("source"),
                     "confidence": "suspected",

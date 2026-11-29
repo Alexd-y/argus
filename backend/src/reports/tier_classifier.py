@@ -110,6 +110,16 @@ def classify_for_tier(
     raise ValueError(f"Unknown ReportTier: {tier!r}")
 
 
+# §A4 — tools whose findings never reach the free Midgard tier (passive OSINT /
+# dark-web intel, capped at SUSPECTED). Matched case-insensitively on tool_name.
+_MIDGARD_EXCLUDED_TOOLS: Final[frozenset[str]] = frozenset({"spiderfoot"})
+
+
+def _is_midgard_excluded_source(f: Finding) -> bool:
+    """True if *f* comes from a source barred from the free Midgard tier."""
+    return (getattr(f, "tool_name", "") or "").strip().lower() in _MIDGARD_EXCLUDED_TOOLS
+
+
 def _project_midgard(
     data: ReportData,
     *,
@@ -130,7 +140,11 @@ def _project_midgard(
     # subset, so the severity rollup and executive total reflect the true totals.
     # The paid tiers remain the upsell for per-finding detail; the teaser is still
     # a single finding selected downstream in build_free_payload.
-    sanitised = [_sanitise_finding(f, sanitize_ctx=ctx) for f in list(data.findings)]
+    # §A4: passive-OSINT / dark-web sources (e.g. SpiderFoot) are capped at
+    # SUSPECTED and MUST NOT reach the free Midgard tier — drop them fail-closed
+    # by source tool before projection.
+    visible = [f for f in data.findings if not _is_midgard_excluded_source(f)]
+    sanitised = [_sanitise_finding(f, sanitize_ctx=ctx) for f in visible]
     # NB: exploit_demonstrated/exploit_summary are deliberately LEFT INTACT here.
     # The free-payload teaser gate (_is_safe_teaser_candidate in midgard_free)
     # reads exploit_demonstrated to exclude proven-exploit findings from the free
