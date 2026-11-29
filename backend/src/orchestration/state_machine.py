@@ -2080,6 +2080,40 @@ async def _dispatch_phase_exploitation(
             getattr(h, "vuln_class", None) is not None for h in exploitation_queue.hypotheses
         )
         _queue_built = True
+        # §A3/§A7: optional LIVE reconciliation — fold reconcile()'s deduped,
+        # priority-ordered candidates (N-way scanner agreement raises priority
+        # where ≥2 streams agree on {class, endpoint}) into the queue. Flag OFF by
+        # default, so the legacy path is byte-for-byte unchanged until opt-in.
+        if settings.reconciliation_exploitation_wiring_enabled:
+            try:
+                from src.orchestration.reconciliation import enrich_exploitation_queue
+
+                _sast_rows: list = []
+                if ctx.source_out is not None and not getattr(ctx.source_out, "skipped", False):
+                    _src_findings = getattr(ctx.source_out, "findings", None)
+                    if isinstance(_src_findings, list):
+                        _sast_rows = _src_findings
+                _merged_rec = enrich_exploitation_queue(
+                    exploitation_queue,
+                    findings=findings,
+                    sast_findings=_sast_rows,
+                    target=target or "",
+                    scan_id=scan_id or "",
+                )
+                if _merged_rec:
+                    _has_actionable_hypotheses = any(
+                        getattr(h, "vuln_class", None) is not None
+                        for h in exploitation_queue.hypotheses
+                    )
+                    logger.info(
+                        "reconciliation_wired",
+                        extra={"scan_id": scan_id, "merged_hypotheses": _merged_rec},
+                    )
+            except Exception as _rec_exc:
+                logger.warning(
+                    "reconciliation_wiring_failed",
+                    extra={"scan_id": scan_id, "error": str(_rec_exc)},
+                )
         structured_findings = exploitation_queue.to_exploitation_input()
         logger.info(
             "ExploitationQueue: %d hypotheses (%s actionable) for %s",

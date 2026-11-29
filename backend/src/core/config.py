@@ -2101,6 +2101,11 @@ class Settings(BaseSettings):
     # S5 — dual-stream (SAST trivy + DAST) finding reconciliation into the exploitation
     # queue (dual-stream priority boost + no-exploit-no-report). Env: RECONCILIATION_ENABLED
     reconciliation_enabled: bool = True
+    # §A3/§A7 — LIVE wiring of reconcile() into the exploitation dispatch
+    # (enrich_exploitation_queue). DEFAULT OFF: enabling changes which findings
+    # are exploited, so it is opt-in until validated end-to-end on a deployment.
+    # Env: RECONCILIATION_EXPLOITATION_WIRING_ENABLED
+    reconciliation_exploitation_wiring_enabled: bool = False
     # S4 — Claude-BugHunter knowledge (vuln-class playbooks + 7-Question Gate) in the
     # prompt-registry / RAG + pre-submit gate over the arbiter. Env: KNOWLEDGE_BUGHUNTER_ENABLED
     knowledge_bughunter_enabled: bool = True

@@ -41,6 +41,11 @@ class ReportStatus(StrEnum):
 _CONFIRMED_TIERS = {int(EvidenceTier.CONFIRMED), int(EvidenceTier.EXPLOITED)}
 # Boost applied to the exploitation priority when a candidate appears in both streams.
 _DUAL_STREAM_BOOST = 0.25
+# §A3/§A7: per-extra-distinct-source boost — N-way scanner agreement (e.g.
+# Nuclei + ZAP + Dastardly flag the same {class, endpoint}) raises priority even
+# within a single stream, where the SAST∩DAST dual-stream boost does not apply.
+_MULTI_SOURCE_BOOST = 0.15
+_MAX_AGREEMENT_SOURCES = 3
 
 
 def _norm_location(raw: str) -> str:
@@ -78,7 +83,11 @@ class ReconciledCandidate:
         base = float(self.confidence or 0.0)
         tier = (self.evidence_tier or 0) / 4.0
         boost = _DUAL_STREAM_BOOST if self.dual_stream else 0.0
-        return round(min(base + tier * 0.5 + boost, 2.0), 4)
+        # N-way agreement: each distinct source tool beyond the first adds a
+        # capped boost, so two scanners agreeing outrank a lone single-source hit.
+        extra_sources = max(0, len(set(self.sources)) - 1)
+        agreement = min(extra_sources, _MAX_AGREEMENT_SOURCES) * _MULTI_SOURCE_BOOST
+        return round(min(base + tier * 0.5 + boost + agreement, 2.0), 4)
 
     @property
     def report_status(self) -> ReportStatus:
@@ -214,6 +223,29 @@ def to_exploitation_queue(
             continue
 
     return ExploitationQueue(target=target or "unknown", scan_id=scan_id, hypotheses=hypotheses)
+
+
+def enrich_exploitation_queue(
+    exploitation_queue: Any,
+    *,
+    findings: list[Any] | None,
+    sast_findings: list[Any] | None,
+    target: str,
+    scan_id: str,
+) -> int:
+    """Reconcile DAST *findings* (+ optional *sast_findings*) and merge the
+    deduped, priority-ordered candidates into *exploitation_queue*.
+
+    Returns the number of hypotheses added. Fail-soft — :func:`reconcile` skips
+    non-dict rows, so garbage input yields 0 merges and never raises. Called
+    behind a feature flag at the exploitation dispatch site; the engine itself
+    is pure (no DB/LLM/network).
+    """
+    candidates = reconcile(list(sast_findings or []), list(findings or []))
+    recon_queue = to_exploitation_queue(
+        candidates, target=target or "unknown", scan_id=scan_id or ""
+    )
+    return exploitation_queue.extend_from_queues([recon_queue])
 
 
 def split_report_buckets(
