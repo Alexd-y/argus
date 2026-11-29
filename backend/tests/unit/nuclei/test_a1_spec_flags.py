@@ -23,13 +23,15 @@ def test_compiler_emits_redact_from_profile() -> None:
 def test_compiler_omit_raw_when_store_raw_false() -> None:
     profile = ScanProfile(id="hygiene", store_raw=False)
     argv = NucleiProfileCompiler.compile(profile, ExecutionMode.PRODUCTION, _TARGET)
-    assert "-omit-raw=true" in argv
+    # Canonical boolean form (goflags may reject the `=true` value-form).
+    assert "-omit-raw" in argv
+    assert "-omit-raw=true" not in argv
 
 
 def test_compiler_keeps_raw_when_store_raw_set() -> None:
     # findings_only / all → raw kept for evidence (CONFIRMED tiering needs req/resp).
     argv = NucleiProfileCompiler.compile("vuln_default", ExecutionMode.PRODUCTION, _TARGET)
-    assert "-omit-raw=true" not in argv
+    assert "-omit-raw" not in argv
 
 
 def test_compiler_tags_param_emits_tags_csv() -> None:

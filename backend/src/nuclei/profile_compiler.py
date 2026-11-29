@@ -235,7 +235,7 @@ class NucleiProfileCompiler:
             if redact_headers:
                 argv.extend(["-redact", ",".join(redact_headers)])
         if resolved_profile.store_raw is False:
-            argv.append("-omit-raw=true")
+            argv.append("-omit-raw")  # canonical boolean flag (not the `=true` form)
         if request.tags:
             argv.extend(["-tags", ",".join(request.tags)])
         if request.output_dir:

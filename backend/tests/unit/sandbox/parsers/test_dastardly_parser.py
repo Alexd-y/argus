@@ -50,6 +50,28 @@ def test_advisory_without_reqresp_is_suspected(tmp_path: Path) -> None:
     assert all(f.confidence is ConfidenceLevel.SUSPECTED for f in advisory)
 
 
+_PROSE_PROTOCOL_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Dastardly" tests="1" failures="1">
+    <testcase name="Information disclosure" classname="https://t.example">
+      <failure message="Info: minor disclosure">
+        The application is served over HTTP/1.1 and leaks a version banner. No
+        reproducible request/response exchange was captured for this advisory.
+      </failure>
+    </testcase>
+  </testsuite>
+</testsuites>
+"""
+
+
+def test_prose_mentioning_protocol_is_not_confirmed(tmp_path: Path) -> None:
+    # A bare mention of "HTTP/1.1" in prose must NOT be marked CONFIRMED — only a
+    # real labelled Request:/Response: exchange counts as reproducible evidence.
+    findings = parse_dastardly_junit(b"", b"", _write(tmp_path, _PROSE_PROTOCOL_XML), "dastardly")
+    assert len(findings) == 1
+    assert findings[0].confidence is ConfidenceLevel.SUSPECTED
+
+
 def test_passed_check_is_not_a_finding(tmp_path: Path) -> None:
     findings = parse_dastardly_junit(b"", b"", _write(tmp_path, _XML), "dastardly")
     # 3 testcases, one has no <failure> → 2 findings.

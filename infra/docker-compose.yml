@@ -1182,6 +1182,9 @@ services:
     container_name: argus-keycloak
     restart: unless-stopped
     profiles: ["keycloak"]
+    # DEV MODE: start-dev disables HTTPS enforcement + uses the in-memory H2 DB.
+    # Convenient for local OIDC testing; HARDEN before any real use — switch to
+    # `start --optimized` with KC_HOSTNAME + TLS + an external KC_DB (Postgres).
     command: ["start-dev"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}

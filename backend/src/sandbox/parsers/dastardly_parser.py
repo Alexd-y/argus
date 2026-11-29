@@ -59,8 +59,11 @@ _KEYWORD_CATEGORY: Final[tuple[tuple[str, FindingCategory, tuple[int, ...]], ...
 _DEFAULT_CATEGORY: Final[FindingCategory] = FindingCategory.MISCONFIG
 _DEFAULT_CWE: Final[tuple[int, ...]] = (16,)
 
-# Markers that indicate a reproducible request/response pair was captured.
-_REQRESP_MARKERS: Final[tuple[str, ...]] = ("request:", "response:", "http/1.1", "http/2")
+# A reproducible exchange requires BOTH a labelled request AND response block —
+# a bare protocol mention ("served over HTTP/1.1") in prose must not qualify, or
+# advisory findings would be falsely elevated to CONFIRMED.
+_REQUEST_MARKER: Final[str] = "request:"
+_RESPONSE_MARKER: Final[str] = "response:"
 
 
 def parse_dastardly_junit(
@@ -181,7 +184,7 @@ def _classify(text: str) -> tuple[FindingCategory, tuple[int, ...]]:
 
 def _has_reqresp(detail: str) -> bool:
     lowered = detail.lower()
-    return any(marker in lowered for marker in _REQRESP_MARKERS)
+    return _REQUEST_MARKER in lowered and _RESPONSE_MARKER in lowered
 
 
 def _severity_from_message(message: str | None) -> str:
