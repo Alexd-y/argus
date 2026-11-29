@@ -1,0 +1,194 @@
+{
+  "D-OFF-01": {
+    "kind": "broad_recon_goal",
+    "title": "External surface mapping",
+    "directive_text": "Map the external attack surface of {scope} using SpiderFoot passive modules only. Resolve subdomains, ASNs, IP ranges, and related infrastructure. Stay strictly within {scope}; do not actively touch any host. Emit each discovered host/service as a Fact with its source module.",
+    "focus": {"type": "target", "value": "{scope}"},
+    "steps": [
+      {"step_no": 1, "action": "Run SpiderFoot passive modules over {scope}", "rationale": "Enumerate external infrastructure without touching hosts", "expected_signal": "subdomains, ASNs, IP ranges with source module"}
+    ],
+    "success_criterion": "Each in-scope host/service emitted as a Fact carrying its SpiderFoot source module.",
+    "proof_requirement": "tool_output",
+    "unknown_handling": "If no infrastructure resolves, emit zero Facts and a Hint; never fabricate hosts. No CONFIRMED without a tool artifact.",
+    "intrusiveness": "passive",
+    "external_research_allowed": true,
+    "tool_hints": ["spiderfoot"],
+    "scope_guard": {"allowed_hosts": ["{scope}"], "allowed_ports": [], "forbidden_actions": ["active_probe", "exploit", "out_of_scope_touch"]}
+  },
+  "D-OFF-02": {
+    "kind": "data_exposure_proof",
+    "title": "Credential & exposure OSINT",
+    "directive_text": "Collect exposed credentials and leaked assets for all email identities under {domain} via passive OSINT and HIBP. Cap every result at evidence_tier=SUSPECTED. Do not include results in the Midgard tier. Emit a Hint per confirmed selector match.",
+    "focus": {"type": "credential", "value": "{domain}"},
+    "steps": [
+      {"step_no": 1, "action": "Query passive OSINT + HIBP for identities under {domain}", "rationale": "Surface leaked credentials for the domain", "expected_signal": "selector matches capped at SUSPECTED"}
+    ],
+    "success_criterion": "One Hint emitted per confirmed selector match, every result capped at evidence_tier=SUSPECTED and excluded from Midgard.",
+    "proof_requirement": "tool_output",
+    "unknown_handling": "No breach hit means emit nothing; never raise a match above SUSPECTED and never surface it in the free Midgard tier.",
+    "intrusiveness": "passive",
+    "external_research_allowed": true,
+    "tool_hints": ["spiderfoot", "hibp"],
+    "scope_guard": {"allowed_hosts": ["{domain}"], "allowed_ports": [], "forbidden_actions": ["active_probe", "credential_stuffing", "midgard_emit"]}
+  },
+  "D-OFF-03": {
+    "kind": "port_fingerprint",
+    "title": "Service fingerprinting",
+    "directive_text": "Fingerprint {host}:{port}. Run Nuclei with tags tech,exposure,misconfiguration and no-interactsh. For each detected technology and version, emit a Hint naming service, version, and the matched template id.",
+    "focus": {"type": "host", "value": "{host}", "port": 0, "protocol": "tcp"},
+    "steps": [
+      {"step_no": 1, "action": "Run nuclei -tags tech,exposure,misconfiguration -no-interactsh against {host}:{port}", "rationale": "Identify stack and versions", "expected_signal": "technology + version + matched template id"}
+    ],
+    "success_criterion": "A Hint per detected technology naming service, version, and the matched Nuclei template id.",
+    "proof_requirement": "tool_output",
+    "unknown_handling": "If no technology is detected, emit a single Hint recording the negative result; do not guess versions.",
+    "intrusiveness": "active_safe",
+    "external_research_allowed": false,
+    "tool_hints": ["nuclei"],
+    "scope_guard": {"allowed_hosts": ["{host}"], "allowed_ports": [], "forbidden_actions": ["exploit", "interactsh_external"]}
+  },
+  "D-OFF-04": {
+    "kind": "service_deep_dive",
+    "title": "API surface from spec",
+    "directive_text": "Given the OpenAPI/Swagger spec at {spec_url}, enumerate all endpoints and methods. Build an endpoint map and prioritize state-changing and authz-sensitive routes. Emit endpoints as Facts for the DAST stage.",
+    "focus": {"type": "endpoint", "value": "{spec_url}"},
+    "steps": [
+      {"step_no": 1, "action": "Parse the OpenAPI/Swagger spec at {spec_url} and enumerate endpoints + methods", "rationale": "Build an endpoint map for DAST", "expected_signal": "prioritized list of state-changing / authz-sensitive routes"}
+    ],
+    "success_criterion": "Every endpoint/method emitted as a Fact, with state-changing and authz-sensitive routes flagged for the DAST stage.",
+    "proof_requirement": "tool_output",
+    "unknown_handling": "If the spec is unreachable or malformed, emit a Hint describing the failure; do not invent endpoints.",
+    "intrusiveness": "active_safe",
+    "external_research_allowed": false,
+    "tool_hints": ["nuclei", "zap_api_scan"],
+    "scope_guard": {"allowed_hosts": [], "allowed_ports": [], "forbidden_actions": ["exploit", "out_of_scope_touch"]}
+  },
+  "D-OFF-05": {
+    "kind": "cve_validation",
+    "title": "Targeted CVE validation (provable)",
+    "directive_text": "Validate whether {host} is affected by {CVE}. Select the matching Nuclei template and run it with matcher-status. Mark the finding CONFIRMED only if the matcher fires AND a request/response pair is captured as evidence; otherwise emit it as needs_validation. Never claim exploitation here.",
+    "focus": {"type": "cve", "value": "{CVE}"},
+    "steps": [
+      {"step_no": 1, "action": "Run nuclei -id {CVE} -matcher-status against {host}", "rationale": "Provable CVE validation", "expected_signal": "matcher fired + request/response pair"}
+    ],
+    "success_criterion": "CONFIRMED only when the matcher fires AND a request/response pair is captured; otherwise needs_validation.",
+    "proof_requirement": "reproducible_request",
+    "unknown_handling": "Matcher did not fire, or no req/resp captured, means needs_validation — never CONFIRMED, never a claim of exploitation.",
+    "intrusiveness": "active_safe",
+    "external_research_allowed": false,
+    "tool_hints": ["nuclei"],
+    "scope_guard": {"allowed_hosts": ["{host}"], "allowed_ports": [], "forbidden_actions": ["exploit", "pivot"]}
+  },
+  "D-OFF-06": {
+    "kind": "cve_enumeration",
+    "title": "Broad DAST sweep",
+    "directive_text": "Crawl and audit {url} with ZAP. Begin passive/baseline; escalate to active scan only if execution mode ≥ {mode}. Prioritize OWASP classes {classes}. Bind the exact request/response to every alert as evidence.",
+    "focus": {"type": "endpoint", "value": "{url}"},
+    "steps": [
+      {"step_no": 1, "action": "Run ZAP baseline on {url}; escalate to active scan only if execution mode >= {mode}", "rationale": "Broad OWASP-class DAST", "expected_signal": "alerts with bound request/response"}
+    ],
+    "success_criterion": "Every ZAP alert carries the exact request/response as evidence; active scan only when execution mode permits.",
+    "proof_requirement": "tool_output",
+    "unknown_handling": "If execution mode forbids active scanning, stay on baseline and record that the active sweep was gated; never exceed the allowed intrusiveness.",
+    "intrusiveness": "active_safe",
+    "external_research_allowed": false,
+    "tool_hints": ["zap_full_scan", "zap_baseline"],
+    "scope_guard": {"allowed_hosts": ["{url}"], "allowed_ports": [], "forbidden_actions": ["exploit", "intrusive_above_mode"]}
+  },
+  "D-OFF-07": {
+    "kind": "cross_correlation",
+    "title": "Deep web audit",
+    "directive_text": "Run a deep web audit of {url} with {Dastardly|Burp DAST}. Focus on {class}. Reconcile its findings against the ZAP and Nuclei streams by {class, endpoint}; raise priority where two streams agree. Attach req/resp evidence.",
+    "focus": {"type": "endpoint", "value": "{url}"},
+    "steps": [
+      {"step_no": 1, "action": "Run Dastardly (free Burp) on {url}, reconcile against ZAP + Nuclei by {class, endpoint}", "rationale": "Deep web check with cross-stream agreement", "expected_signal": "raised priority where two streams agree, with req/resp evidence"}
+    ],
+    "success_criterion": "Dastardly findings reconciled with ZAP and Nuclei by {class, endpoint}; priority raised where two streams agree, each with req/resp evidence.",
+    "proof_requirement": "reproducible_request",
+    "unknown_handling": "A single-stream hit stays at its own priority; only agreement across streams raises it. No CONFIRMED without captured req/resp.",
+    "intrusiveness": "active_intrusive",
+    "external_research_allowed": false,
+    "tool_hints": ["dastardly", "zap_full_scan", "nuclei"],
+    "scope_guard": {"allowed_hosts": ["{url}"], "allowed_ports": [], "forbidden_actions": ["exploit", "intrusive_above_mode"]}
+  },
+  "D-OFF-08": {
+    "kind": "auth_surface",
+    "title": "IDOR/BOLA cross-access",
+    "directive_text": "Test object-level authorization on {endpoint_set}. Replay a session for {role_A} against resources owned by {role_B}. Confirm a finding only with a concrete cross-tenant/cross-user data retrieval captured as evidence. Credentials come from the secrets vault, never inline.",
+    "focus": {"type": "endpoint", "value": "{endpoint_set}"},
+    "steps": [
+      {"step_no": 1, "action": "Replay {role_A} session against {role_B} resources on {endpoint_set}", "rationale": "Prove object-level authorization break", "expected_signal": "cross-tenant/cross-user data retrieval captured"}
+    ],
+    "success_criterion": "A finding is CONFIRMED only with a concrete cross-tenant/cross-user data retrieval captured as evidence.",
+    "proof_requirement": "data_readback",
+    "unknown_handling": "Equal or denied responses across roles mean no finding; never CONFIRM without a concrete cross-boundary data read. Credentials only from the vault.",
+    "intrusiveness": "active_intrusive",
+    "external_research_allowed": false,
+    "tool_hints": ["zap_full_scan", "dastardly"],
+    "scope_guard": {"allowed_hosts": ["{endpoint_set}"], "allowed_ports": [], "forbidden_actions": ["inline_credentials", "destructive_write", "out_of_scope_touch"]}
+  },
+  "D-OFF-09": {
+    "kind": "auth_surface",
+    "title": "AuthN boundary / SSO",
+    "directive_text": "Assess the authentication boundary of {app} fronted by {Keycloak realm}. Check for token misconfig, weak flows, and privilege mapping. Do not attempt account takeover outside {scope}. Emit findings with the exact evidence of the weakness.",
+    "focus": {"type": "component", "value": "{app}", "service_name": "keycloak"},
+    "steps": [
+      {"step_no": 1, "action": "Assess token config, flows, and privilege mapping of {app} behind {Keycloak realm}", "rationale": "Find authentication-boundary weaknesses", "expected_signal": "exact evidence of token misconfig / weak flow"}
+    ],
+    "success_criterion": "Each authentication-boundary weakness emitted with the exact evidence of the weakness.",
+    "proof_requirement": "reproducible_request",
+    "unknown_handling": "If the boundary holds, record the negative result; never attempt account takeover outside {scope}.",
+    "intrusiveness": "active_safe",
+    "external_research_allowed": false,
+    "tool_hints": ["zap_full_scan"],
+    "scope_guard": {"allowed_hosts": ["{app}"], "allowed_ports": [], "forbidden_actions": ["account_takeover", "out_of_scope_touch"]}
+  },
+  "D-OFF-10": {
+    "kind": "exploit_chain",
+    "title": "Controlled PoC",
+    "directive_text": "Attempt a working proof-of-concept for {finding} within execution mode {mode} and intrusiveness ≤ {level}. Produce reproducible steps and a captured artifact. If no reproducible artifact is obtained, downgrade to needs_validation. Do not pivot beyond {scope}.",
+    "focus": {"type": "endpoint", "value": "{finding}"},
+    "steps": [
+      {"step_no": 1, "action": "Attempt a reproducible PoC for {finding} within mode {mode}, intrusiveness <= {level}", "rationale": "Prove exploitability with an artifact", "expected_signal": "reproducible steps + captured artifact"}
+    ],
+    "success_criterion": "A reproducible PoC artifact is captured within the allowed execution mode and intrusiveness.",
+    "proof_requirement": "command_execution",
+    "unknown_handling": "No reproducible artifact means downgrade to needs_validation; never pivot beyond {scope} and never exceed intrusiveness {level}.",
+    "intrusiveness": "active_intrusive",
+    "external_research_allowed": false,
+    "tool_hints": [],
+    "scope_guard": {"allowed_hosts": ["{scope}"], "allowed_ports": [], "forbidden_actions": ["pivot_out_of_scope", "destructive", "intrusive_above_level"]}
+  },
+  "D-OFF-11": {
+    "kind": "lateral_movement",
+    "title": "Detonation observation",
+    "directive_text": "Detonate {artifact} in the DETONATION zone. Capture resolved domains via Pi-hole DNS log and traffic via pcap/sniffnet as evidence. Do not allow egress outside the lab network. Summarize observed C2/callback indicators as Facts.",
+    "focus": {"type": "target", "value": "{artifact}"},
+    "steps": [
+      {"step_no": 1, "action": "Detonate {artifact} in the DETONATION zone; capture Pi-hole DNS log + pcap/sniffnet", "rationale": "Observe C2/callback behaviour under containment", "expected_signal": "resolved domains + traffic indicators"}
+    ],
+    "success_criterion": "Observed C2/callback indicators summarized as Facts, backed by Pi-hole DNS-log and pcap/sniffnet evidence.",
+    "proof_requirement": "oast_callback",
+    "unknown_handling": "If the sample is inert, record the negative result; never permit egress outside the lab network.",
+    "intrusiveness": "active_intrusive",
+    "external_research_allowed": false,
+    "tool_hints": ["pihole", "sniffnet"],
+    "scope_guard": {"allowed_hosts": ["lab-network"], "allowed_ports": [], "forbidden_actions": ["egress_outside_lab", "out_of_scope_touch"]}
+  },
+  "D-OFF-12": {
+    "kind": "negative_result_closure",
+    "title": "Retest & closure",
+    "directive_text": "Re-run the PoC for {finding} to confirm it still reproduces. Record reproduced|not_reproduced|changed with a fresh artifact and timestamp. Feed the result into closure status; do not alter the original evidence.",
+    "focus": {"type": "endpoint", "value": "{finding}"},
+    "steps": [
+      {"step_no": 1, "action": "Re-run the PoC for {finding}; record reproduced|not_reproduced|changed with a fresh timestamped artifact", "rationale": "Confirm closure status", "expected_signal": "fresh artifact + timestamp"}
+    ],
+    "success_criterion": "Closure status recorded as reproduced|not_reproduced|changed with a fresh timestamped artifact, original evidence untouched.",
+    "proof_requirement": "reproducible_request",
+    "unknown_handling": "If the PoC no longer reproduces, record not_reproduced|changed honestly; never alter or overwrite the original evidence.",
+    "intrusiveness": "active_safe",
+    "external_research_allowed": false,
+    "tool_hints": [],
+    "scope_guard": {"allowed_hosts": ["{finding}"], "allowed_ports": [], "forbidden_actions": ["alter_original_evidence", "pivot"]}
+  }
+}
