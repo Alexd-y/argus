@@ -9,16 +9,42 @@ Status vocabulary: ``ok`` | ``auth_failed`` | ``unreachable`` | ``not_configured
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from src.integrations.catalog import ResourceSpec
 
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 8.0
+
+# Cloud metadata / link-local endpoints that must never receive a stored secret,
+# even though a local-model base URL may legitimately be on a private network.
+_BLOCKED_HOSTS = frozenset(
+    {"169.254.169.254", "metadata.google.internal", "metadata", "100.100.100.200"}
+)
+
+
+def _is_blocked_probe_url(url: str) -> bool:
+    """True if ``url`` must not be probed (bad scheme / metadata / link-local)."""
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return True
+    if parsed.scheme not in ("http", "https"):
+        return True
+    host = (parsed.hostname or "").lower()
+    if not host or host in _BLOCKED_HOSTS:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False  # a hostname (e.g. docker DNS) — allowed for local models
+    return bool(ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
 
 
 @dataclass(frozen=True)
@@ -59,7 +85,9 @@ async def _probe_request(
     """Single HTTP seam — returns ``(status_code, json_or_text)``. Monkeypatched in tests."""
     import httpx
 
-    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=True) as client:
+    # Redirects are OFF: a provider that 3xx-redirects an auth probe to another
+    # host could be used to bounce a stored secret to an attacker (SSRF/exfil).
+    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
         resp = await client.request(
             method, url, headers=headers, params=params, json=json_body, auth=auth
         )
@@ -105,12 +133,15 @@ async def _test_openai_compatible_url(spec: ResourceSpec, creds: dict[str, str])
     base = (creds.get(spec.fields[0].env_name) or "").rstrip("/")
     if not base:
         return ProbeResult(False, "not_configured", "no base url")
+    if _is_blocked_probe_url(base):
+        # Never send a stored key to a metadata / link-local / non-http target.
+        return ProbeResult(False, "blocked", "base url host not allowed")
     key = _first_secret(spec, creds)
     headers = {"Authorization": f"Bearer {key}"} if key else None
     return await _simple("GET", f"{base}/models", headers=headers)
 
 
-async def _test_openrouter_key(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_openrouter_key(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("OPENROUTER_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
@@ -119,7 +150,7 @@ async def _test_openrouter_key(spec: ResourceSpec, creds: dict[str, str]) -> Pro
     )
 
 
-async def _test_gemini(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_gemini(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("GOOGLE_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
@@ -128,7 +159,7 @@ async def _test_gemini(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult
     )
 
 
-async def _test_anthropic(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_anthropic(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("ANTHROPIC_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
@@ -139,7 +170,7 @@ async def _test_anthropic(spec: ResourceSpec, creds: dict[str, str]) -> ProbeRes
     )
 
 
-async def _test_perplexity(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_perplexity(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("PERPLEXITY_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
@@ -153,14 +184,14 @@ async def _test_perplexity(spec: ResourceSpec, creds: dict[str, str]) -> ProbeRe
     )
 
 
-async def _test_shodan(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_shodan(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("SHODAN_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
     return await _simple("GET", "https://api.shodan.io/api-info", params={"key": key})
 
 
-async def _test_virustotal(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_virustotal(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("VIRUSTOTAL_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
@@ -169,14 +200,14 @@ async def _test_virustotal(spec: ResourceSpec, creds: dict[str, str]) -> ProbeRe
     )
 
 
-async def _test_securitytrails(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_securitytrails(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("SECURITYTRAILS_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
     return await _simple("GET", "https://api.securitytrails.com/v1/ping", headers={"APIKEY": key})
 
 
-async def _test_github(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_github(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("GITHUB_TOKEN")
     if not key:
         return ProbeResult(False, "not_configured", "no token")
@@ -186,7 +217,7 @@ async def _test_github(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult
     )
 
 
-async def _test_censys(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_censys(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     uid = creds.get("CENSYS_API_KEY")
     secret = creds.get("CENSYS_API_SECRET")
     if not uid or not secret:
@@ -194,7 +225,7 @@ async def _test_censys(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult
     return await _simple("GET", "https://search.censys.io/api/v2/account", auth=(uid, secret))
 
 
-async def _test_abuseipdb(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_abuseipdb(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("ABUSEIPDB_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
@@ -205,7 +236,7 @@ async def _test_abuseipdb(spec: ResourceSpec, creds: dict[str, str]) -> ProbeRes
     )
 
 
-async def _test_greynoise(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_greynoise(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("GREYNOISE_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
@@ -214,7 +245,7 @@ async def _test_greynoise(spec: ResourceSpec, creds: dict[str, str]) -> ProbeRes
     )
 
 
-async def _test_otx(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_otx(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("OTX_API_KEY")
     if not key:
         return ProbeResult(False, "not_configured", "no api key")
@@ -223,7 +254,7 @@ async def _test_otx(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     )
 
 
-async def _test_nvd(spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
+async def _test_nvd(_spec: ResourceSpec, creds: dict[str, str]) -> ProbeResult:
     key = creds.get("NVD_API_KEY")
     headers = {"apiKey": key} if key else None
     return await _simple(
@@ -377,7 +408,7 @@ async def _bal_censys(creds: dict[str, str]) -> BalanceResult:
     return BalanceResult(False, "quota", "?", f"HTTP {code}")
 
 
-async def _bal_abuseipdb(creds: dict[str, str]) -> BalanceResult:
+async def _bal_abuseipdb(_creds: dict[str, str]) -> BalanceResult:
     # AbuseIPDB reports quota in response headers, not the JSON seam we capture here.
     return BalanceResult(False, "quota", "?", "quota is in response headers (see provider dashboard)")
 

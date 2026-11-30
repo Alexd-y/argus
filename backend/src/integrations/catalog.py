@@ -9,7 +9,7 @@ restart. ``test``/``balance`` reference a probe in :mod:`src.integrations.probes
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -83,8 +83,9 @@ CATALOG: tuple[ResourceSpec, ...] = (
                  test="openai_compatible_url", balance=None),
     ResourceSpec("nvidia_nim_self", "NVIDIA NIM (self-hosted)", GROUP_LOCAL_MODELS,
                  (_k("NVIDIA_NIM_BASE_URL", "Base URL", secret=False),
-                  _k("NVIDIA_API_KEY", "API key")),
-                 test="openai_compatible_url", balance=None),
+                  _k("NVIDIA_NIM_API_KEY", "API key")),
+                 test="openai_compatible_url", balance=None,
+                 note="Own key — never reuses the hosted NVIDIA cloud key."),
     # ----- OSINT / threat-intel -----------------------------------------------
     ResourceSpec("shodan", "Shodan", GROUP_OSINT, (_k("SHODAN_API_KEY", "API key"),),
                  test="shodan", balance="shodan_credits"),

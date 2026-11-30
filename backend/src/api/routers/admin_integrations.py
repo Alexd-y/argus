@@ -15,6 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth.admin_dependencies import require_admin, require_admin_mfa_passed
 from src.auth.admin_sessions import SessionPrincipal
+from src.core.config import settings
+from src.core.observability import user_id_hash
+from src.db.models import AuditLog, gen_uuid
 from src.db.session import get_db
 from src.integrations import catalog, probes, secret_resolver, secret_store
 
@@ -23,9 +26,49 @@ router = APIRouter(prefix="/admin/integrations", tags=["admin", "integrations"])
 _KNOWN_ENV = set(catalog.all_env_names())
 
 
-def _actor(request: Request) -> str | None:
+def _require_super_admin_session(request: Request) -> SessionPrincipal:
+    """Platform secrets are super-admin only, and ONLY via a real admin session.
+
+    The role is taken from the authenticated ``SessionPrincipal`` (set by
+    ``require_admin``), never from a client-supplied ``X-Admin-Role`` header. A
+    legacy ``X-Admin-Key`` request (no session principal, MFA degrades to no-op)
+    is rejected — it must not reach the secret store.
+    """
     principal = getattr(request.state, "admin_session", None)
-    return principal.subject[:256] if isinstance(principal, SessionPrincipal) else None
+    if not isinstance(principal, SessionPrincipal):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="super-admin session required"
+        )
+    if principal.role != "super-admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="super-admin required")
+    return principal
+
+
+async def _super_admin_read(
+    request: Request, _: None = Depends(require_admin)
+) -> SessionPrincipal:
+    return _require_super_admin_session(request)
+
+
+async def _super_admin_write(
+    request: Request, _: None = Depends(require_admin_mfa_passed)
+) -> SessionPrincipal:
+    return _require_super_admin_session(request)
+
+
+def _emit_audit(db: AsyncSession, *, subject: str, action: str, key_name: str) -> None:
+    db.add(
+        AuditLog(
+            id=gen_uuid(),
+            tenant_id=settings.default_tenant_id,
+            user_id=None,
+            action=action,
+            resource_type="integration_credential",
+            resource_id=key_name,
+            details={"operator_user_id_hash": user_id_hash(subject)},
+            ip_address=None,
+        )
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -91,7 +134,7 @@ class BalanceOut(BaseModel):
 # --------------------------------------------------------------------------- #
 @router.get("/catalog", response_model=CatalogOut)
 async def get_catalog(
-    _: None = Depends(require_admin),
+    _: SessionPrincipal = Depends(_super_admin_read),
     db: AsyncSession = Depends(get_db),
 ) -> CatalogOut:
     """The full resource catalog with per-field status (no cleartext secrets)."""
@@ -139,8 +182,7 @@ async def get_catalog(
 async def save_credential(
     key_name: str,
     body: SaveIn,
-    request: Request,
-    _: None = Depends(require_admin_mfa_passed),
+    principal: SessionPrincipal = Depends(_super_admin_write),
     db: AsyncSession = Depends(get_db),
 ) -> SaveOut:
     """Store an encrypted credential and hot-apply it (no restart)."""
@@ -149,7 +191,9 @@ async def save_credential(
     value = body.value.strip()
     if not value:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="empty value")
-    await secret_store.set_value(db, key_name, value, updated_by=_actor(request))
+    _emit_audit(db, subject=principal.subject, action="integration.credential.saved",
+                key_name=key_name)
+    await secret_store.set_value(db, key_name, value, updated_by=principal.subject[:256])
     await secret_resolver.refresh_from_db(db, force=True)
     secret_resolver.bump_version()
     return SaveOut(ok=True, key_name=key_name, last4=value[-4:])
@@ -158,12 +202,14 @@ async def save_credential(
 @router.delete("/credentials/{key_name}", response_model=DeleteOut)
 async def delete_credential(
     key_name: str,
-    _: None = Depends(require_admin_mfa_passed),
+    principal: SessionPrincipal = Depends(_super_admin_write),
     db: AsyncSession = Depends(get_db),
 ) -> DeleteOut:
     """Delete a stored credential; the runtime reverts to the ``.env`` value."""
     if key_name not in _KNOWN_ENV:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="unknown credential key")
+    _emit_audit(db, subject=principal.subject, action="integration.credential.deleted",
+                key_name=key_name)
     removed = await secret_store.delete(db, key_name)
     await secret_resolver.refresh_from_db(db, force=True)
     secret_resolver.bump_version()
@@ -182,7 +228,7 @@ def _resolve_creds(spec: catalog.ResourceSpec) -> dict[str, str]:
 @router.post("/{resource_id}/test", response_model=ProbeOut)
 async def test_connection(
     resource_id: str,
-    _: None = Depends(require_admin_mfa_passed),
+    _: SessionPrincipal = Depends(_super_admin_write),
     db: AsyncSession = Depends(get_db),
 ) -> ProbeOut:
     """Run a live connection probe for the resource using its stored/env creds."""
@@ -198,7 +244,7 @@ async def test_connection(
 @router.post("/{resource_id}/balance", response_model=BalanceOut)
 async def check_balance(
     resource_id: str,
-    _: None = Depends(require_admin_mfa_passed),
+    _: SessionPrincipal = Depends(_super_admin_write),
     db: AsyncSession = Depends(get_db),
 ) -> BalanceOut:
     """Check account balance / remaining limit, where the provider exposes it."""

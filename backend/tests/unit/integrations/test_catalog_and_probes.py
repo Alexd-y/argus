@@ -101,3 +101,39 @@ async def test_check_balance_not_configured_without_key() -> None:
     bal = await probes.check_balance(catalog.by_id("deepseek"), {})
     assert bal is not None and bal.available is False
     assert "not configured" in bal.detail
+
+
+# --- SSRF / secret-exfiltration guard on the user-supplied local-model URL ------
+def test_blocked_url_rejects_metadata_and_linklocal_and_bad_scheme() -> None:
+    assert probes._is_blocked_probe_url("http://169.254.169.254/latest/meta-data") is True
+    assert probes._is_blocked_probe_url("https://metadata.google.internal/") is True
+    assert probes._is_blocked_probe_url("http://169.254.42.1:8000/v1") is True  # link-local
+    assert probes._is_blocked_probe_url("file:///etc/passwd") is True
+    assert probes._is_blocked_probe_url("gopher://x/") is True
+    assert probes._is_blocked_probe_url("") is True
+
+
+def test_blocked_url_allows_docker_hostname_and_private_lan() -> None:
+    # Local models legitimately live on docker DNS names / private LAN.
+    assert probes._is_blocked_probe_url("http://whiterabbitneo:8000/v1") is False
+    assert probes._is_blocked_probe_url("http://10.0.0.5:8000/v1") is False
+    assert probes._is_blocked_probe_url("https://models.internal.example/v1") is False
+
+
+async def test_url_probe_blocks_metadata_without_sending_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = False
+
+    async def fake(*_a: Any, **_k: Any) -> tuple[int, Any]:
+        nonlocal called
+        called = True
+        return 200, {}
+
+    monkeypatch.setattr(probes, "_probe_request", fake)
+    spec = catalog.by_id("qwythos")  # openai_compatible_url
+    result = await probes.test_connection(
+        spec, {"QWYTHOS_URL": "http://169.254.169.254/v1", "QWYTHOS_MODEL": "m"}
+    )
+    assert result.status == "blocked"
+    assert called is False  # the key/request must NOT go to a metadata host
