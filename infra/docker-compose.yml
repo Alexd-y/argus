@@ -1159,7 +1159,7 @@ services:
     image: wazuh/wazuh-manager:4.9.0
     container_name: argus-wazuh
     restart: unless-stopped
-    profiles: ["wazuh"]
+    profiles: ["wazuh", "selfhosted"]
     env_file: .env
     environment:
       INDEXER_URL: ${WAZUH_INDEXER_URL:-}
@@ -1181,7 +1181,7 @@ services:
     image: quay.io/keycloak/keycloak:26.0
     container_name: argus-keycloak
     restart: unless-stopped
-    profiles: ["keycloak"]
+    profiles: ["keycloak", "selfhosted"]
     # DEV MODE: start-dev disables HTTPS enforcement + uses the in-memory H2 DB.
     # Convenient for local OIDC testing; HARDEN before any real use — switch to
     # `start --optimized` with KC_HOSTNAME + TLS + an external KC_DB (Postgres).
@@ -1190,6 +1190,15 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD required when --profile keycloak}
       KC_HEALTH_ENABLED: "true"
+    # KC26 serves /health/ready on the management port 9000. The UBI9 base ships
+    # bash (so /dev/tcp works) but no curl; probe the readiness endpoint over a raw
+    # TCP socket. Boot is slow → generous start_period.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
     deploy:
       resources:
         limits: { cpus: "1.0", memory: 1G }
@@ -1204,10 +1213,18 @@ services:
     image: vaultwarden/server:1.32.5
     container_name: argus-bitwarden
     restart: unless-stopped
-    profiles: ["bitwarden"]
+    profiles: ["bitwarden", "selfhosted"]
     environment:
       ADMIN_TOKEN: ${BITWARDEN_ADMIN_TOKEN:-}
       SIGNUPS_ALLOWED: "${BITWARDEN_SIGNUPS_ALLOWED:-false}"
+    # The vaultwarden image ships /healthcheck.sh (its own HEALTHCHECK default);
+    # invoke it explicitly so the probe is visible in this compose file.
+    healthcheck:
+      test: ["CMD", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
     deploy:
       resources:
         limits: { cpus: "0.5", memory: 512M }
@@ -1223,13 +1240,20 @@ services:
     image: pihole/pihole:2024.07.0
     container_name: argus-pihole
     restart: unless-stopped
-    profiles: ["pihole"]
+    profiles: ["pihole", "selfhosted"]
     environment:
       TZ: ${TZ:-UTC}
       # Required: an empty WEBPASSWORD DISABLES Pi-hole admin auth, and this
       # container sits on the untrusted `sandbox` net — force a real password.
       WEBPASSWORD: ${PIHOLE_WEB_PASSWORD:?PIHOLE_WEB_PASSWORD required when --profile pihole}
       FTLCONF_LOCAL_IPV4: ${PIHOLE_LOCAL_IPV4:-0.0.0.0}
+    # FTL answers pi.hole locally once DNS is up; dig ships in the image.
+    healthcheck:
+      test: ["CMD-SHELL", "dig +norecurse +retry=0 @127.0.0.1 pi.hole || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
     deploy:
       resources:
         limits: { cpus: "0.5", memory: 512M }
@@ -1246,7 +1270,7 @@ services:
     image: headscale/headscale:0.23.0
     container_name: argus-headscale
     restart: unless-stopped
-    profiles: ["headscale"]
+    profiles: ["headscale", "selfhosted"]
     command: ["serve"]
     deploy:
       resources:
