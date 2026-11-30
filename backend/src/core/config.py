@@ -2102,10 +2102,12 @@ class Settings(BaseSettings):
     # queue (dual-stream priority boost + no-exploit-no-report). Env: RECONCILIATION_ENABLED
     reconciliation_enabled: bool = True
     # §A3/§A7 — LIVE wiring of reconcile() into the exploitation dispatch
-    # (enrich_exploitation_queue). DEFAULT OFF: enabling changes which findings
-    # are exploited, so it is opt-in until validated end-to-end on a deployment.
+    # (enrich_exploitation_queue). DEFAULT ON (operator decision 2026-11-30): N-way
+    # scanner agreement enriches the exploitation queue by default. The legacy
+    # single-stream path stays reachable by setting this false; the enrichment is
+    # fail-soft (errors fall back to the legacy queue without aborting the phase).
     # Env: RECONCILIATION_EXPLOITATION_WIRING_ENABLED
-    reconciliation_exploitation_wiring_enabled: bool = False
+    reconciliation_exploitation_wiring_enabled: bool = True
     # S4 — Claude-BugHunter knowledge (vuln-class playbooks + 7-Question Gate) in the
     # prompt-registry / RAG + pre-submit gate over the arbiter. Env: KNOWLEDGE_BUGHUNTER_ENABLED
     knowledge_bughunter_enabled: bool = True

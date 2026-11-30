@@ -12,9 +12,11 @@ from src.orchestration.exploitation_queue import ExploitationQueue
 from src.orchestration.reconciliation import enrich_exploitation_queue, reconcile
 
 
-def test_live_wiring_flag_defaults_off() -> None:
-    # The legacy exploitation path must stay the default until opt-in validation.
-    assert core_config.Settings.model_fields["reconciliation_exploitation_wiring_enabled"].default is False
+def test_live_wiring_flag_defaults_on() -> None:
+    # Operator decision (2026-11-30): live reconcile→exploitation wiring is ON by
+    # default. The legacy single-stream path remains reachable by setting the flag
+    # false; this only flips which path the default deployment takes.
+    assert core_config.Settings.model_fields["reconciliation_exploitation_wiring_enabled"].default is True
 
 
 def test_two_distinct_sources_same_class_endpoint_raise_priority() -> None:
