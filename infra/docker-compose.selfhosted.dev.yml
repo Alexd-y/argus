@@ -1,0 +1,26 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# DEV host-port exposure for the B-class self-hosted overlay. Production publishes
+# NO host ports (see docker-compose.selfhosted.yml). Layer this ON TOP of both the
+# base file and the selfhosted overlay, dev-only:
+#   docker compose -f infra/docker-compose.yml -f infra/docker-compose.dev.yml \
+#     -f infra/docker-compose.selfhosted.yml -f infra/docker-compose.selfhosted.dev.yml \
+#     --profile selfhosted up
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  argus-wazuh:
+    ports:
+      - "${WAZUH_API_PORT:-55000}:55000"
+  argus-keycloak:
+    ports:
+      - "${KEYCLOAK_PORT:-8081}:8080"
+  argus-bitwarden:
+    ports:
+      - "${BITWARDEN_PORT:-8082}:80"
+  argus-pihole:
+    ports:
+      - "${PIHOLE_WEB_PORT:-8053}:80/tcp"
+      - "${PIHOLE_DNS_PORT:-5353}:53/udp"
+  argus-headscale:
+    ports:
+      - "${HEADSCALE_PORT:-8083}:8080"

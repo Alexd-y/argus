@@ -30,21 +30,10 @@ services:
     volumes:
       - ../plugins/exploit_scripts:/opt/exploit_scripts:ro
 
-  # B-class self-hosted services (profile-gated; only run with --profile <name>).
-  # Dev-only host port exposure for local access; production publishes none.
-  argus-wazuh:
-    ports:
-      - "${WAZUH_API_PORT:-55000}:55000"
-  argus-keycloak:
-    ports:
-      - "${KEYCLOAK_PORT:-8081}:8080"
-  argus-bitwarden:
-    ports:
-      - "${BITWARDEN_PORT:-8082}:80"
-  argus-pihole:
-    ports:
-      - "${PIHOLE_WEB_PORT:-8053}:80/tcp"
-      - "${PIHOLE_DNS_PORT:-5353}:53/udp"
-  argus-headscale:
-    ports:
-      - "${HEADSCALE_PORT:-8083}:8080"
+  # B-class self-hosted services moved to the opt-in overlay
+  # (docker-compose.selfhosted.yml); their DEV host-port exposure lives in
+  # docker-compose.selfhosted.dev.yml. Layer both only when running the B-stack
+  # in dev, e.g.:
+  #   docker compose -f docker-compose.yml -f docker-compose.dev.yml \
+  #     -f docker-compose.selfhosted.yml -f docker-compose.selfhosted.dev.yml \
+  #     --profile selfhosted up
