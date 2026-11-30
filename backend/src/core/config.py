@@ -28,6 +28,12 @@ class Settings(BaseSettings):
         return v
 
     jwt_secret: str = ""
+    # Integration-credential at-rest encryption key (admin /admin/system secret store).
+    # CSV of url-safe base64 Fernet keys, NEWEST FIRST (MultiFernet, rotation-safe).
+    # Empty → the key is DERIVED from JWT_SECRET via HKDF-SHA256 (no new required
+    # secret; stored credentials survive restart because JWT_SECRET is stable).
+    # Env: ARGUS_SECRETS_KEK.
+    argus_secrets_kek: str = ""
     jwt_expiry: str = "15m"
     jwt_algorithm: str = "HS256"
     cors_origins: str = "*"

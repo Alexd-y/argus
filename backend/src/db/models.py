@@ -867,6 +867,34 @@ class ProviderHealth(Base):
     last_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class IntegrationCredential(Base):
+    """Encrypted platform-level integration credential (admin /admin/system).
+
+    GLOBAL (not tenant-scoped): the ``.env``-level API keys/secrets an operator
+    enters in the admin console. ``value_encrypted`` is a Fernet token produced by
+    :mod:`src.integrations.secret_crypto`; ``key_name`` is the environment variable
+    name the runtime reads (e.g. ``OPENAI_API_KEY``). The runtime secret resolver
+    prefers an enabled row here over ``os.environ`` so a saved key takes effect
+    without a restart.
+    """
+
+    __tablename__ = "integration_credentials"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    key_name: Mapped[str] = mapped_column(
+        String(120), nullable=False, unique=True, index=True
+    )
+    value_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class PhaseInput(Base):
     """Phase input — persisted phase input contracts."""
 

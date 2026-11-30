@@ -4,6 +4,7 @@ Phase 2: Core backend with scans, reports, health routers.
 Auth middleware ready; tenant-scoped API.
 """
 
+import asyncio
 import logging
 import subprocess
 from contextlib import asynccontextmanager
@@ -54,6 +55,7 @@ from src.api.routers import (
 from src.api.routers.admin_approvals import router as admin_approvals_router
 from src.api.routers.admin_engagements import router as admin_engagements_router
 from src.api.routers.admin_gateway import router as admin_gateway_router
+from src.api.routers.admin_integrations import router as admin_integrations_router
 from src.api.routers.admin_rotation import router as admin_rotation_router
 from src.api.routers.analysis import router as analysis_router
 from src.api.routers.benchmarks import router as benchmarks_router
@@ -82,6 +84,29 @@ from src.core.otel_init import setup_observability, shutdown_observability
 from src.core.security_headers import SecurityHeadersMiddleware
 
 logger = logging.getLogger(__name__)
+
+
+async def _secrets_resolver_refresh_loop() -> None:
+    """Periodically hot-apply DB-stored integration credentials into os.environ.
+
+    Fail-soft: a DB hiccup is logged at debug and the loop continues; the resolver
+    keeps the last applied overrides. Cancelled on shutdown.
+    """
+    from src.db.session import async_session_factory
+    from src.integrations import secret_resolver
+
+    while True:
+        await asyncio.sleep(15)
+        try:
+            async with async_session_factory() as db:
+                await secret_resolver.refresh_from_db(db)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug(
+                "secrets_resolver_periodic_refresh_failed",
+                extra={"event": "argus.integrations.resolver.periodic_failed"},
+            )
 
 
 @asynccontextmanager
@@ -158,9 +183,27 @@ async def lifespan(_app: FastAPI):
             },
         )
         raise SystemExit(1) from e
+    _secrets_refresh_task: asyncio.Task | None = None
+    try:
+        from src.db.session import async_session_factory
+        from src.integrations import secret_resolver
+
+        async with async_session_factory() as _db:
+            await secret_resolver.refresh_from_db(_db, force=True)
+        _secrets_refresh_task = asyncio.create_task(_secrets_resolver_refresh_loop())
+    except Exception as e:
+        logger.warning(
+            "secrets_resolver_startup_skipped",
+            extra={
+                "event": "argus.integrations.resolver.startup_skipped",
+                "error_type": type(e).__name__,
+            },
+        )
     try:
         yield
     finally:
+        if _secrets_refresh_task is not None:
+            _secrets_refresh_task.cancel()
         try:
             shutdown_observability()
         except Exception as e:
@@ -365,6 +408,7 @@ app.include_router(incidents_router, prefix="/api/v1")
 app.include_router(integrations_router, prefix="/api/v1")
 app.include_router(compliance_router, prefix="/api/v1")
 app.include_router(admin_gateway_router, prefix="/api/v1")
+app.include_router(admin_integrations_router, prefix="/api/v1")
 app.include_router(admin_engagements_router, prefix="/api/v1")
 app.include_router(admin_approvals_router, prefix="/api/v1")
 app.include_router(admin_rotation_router, prefix="/api/v1")
