@@ -299,6 +299,21 @@ def _argus_task_prerun(sender: Any = None, task: Any = None, **_kwargs: Any) -> 
         _logger.debug("celery.observability.prerun_set_failed", exc_info=True)
 
 
+@task_prerun.connect
+def _argus_secrets_refresh_prerun(**_kwargs: Any) -> None:
+    """Hot-apply DB-stored integration credentials before each task runs.
+
+    Throttled (TTL + Redis version); a save in the admin console takes effect on
+    the worker's next task with no restart. Fail-soft — never blocks a task.
+    """
+    try:
+        from src.integrations import secret_resolver
+
+        secret_resolver.maybe_refresh_sync()
+    except Exception:  # pragma: no cover — defensive
+        _logger.debug("celery.secrets_refresh_prerun_failed", exc_info=True)
+
+
 @task_postrun.connect
 def _argus_task_postrun(
     sender: Any = None,

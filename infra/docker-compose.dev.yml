@@ -29,3 +29,11 @@ services:
   sandbox:
     volumes:
       - ../plugins/exploit_scripts:/opt/exploit_scripts:ro
+
+  # B-class self-hosted services moved to the opt-in overlay
+  # (docker-compose.selfhosted.yml); their DEV host-port exposure lives in
+  # docker-compose.selfhosted.dev.yml. Layer both only when running the B-stack
+  # in dev, e.g.:
+  #   docker compose -f docker-compose.yml -f docker-compose.dev.yml \
+  #     -f docker-compose.selfhosted.yml -f docker-compose.selfhosted.dev.yml \
+  #     --profile selfhosted up

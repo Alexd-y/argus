@@ -182,11 +182,65 @@ def parse_zap_baseline_json(
     tool_id: str,
 ) -> list[FindingDTO]:
     """Translate ZAP baseline JSON into FindingDTOs."""
+    return _parse_zap_report(
+        stdout, stderr, artifacts_dir, tool_id, canonical_name=_CANONICAL_FILENAME
+    )
+
+
+def parse_zap_full_scan_json(
+    stdout: bytes,
+    stderr: bytes,
+    artifacts_dir: Path,
+    tool_id: str,
+) -> list[FindingDTO]:
+    """§A2: ``zap-full-scan.py`` active-scan JSON → FindingDTOs (same shape).
+
+    Active scan: ZAP fires the attack payload carried on each alert instance, so an
+    operator ruling (2026-11-30) elevates full-scan findings to CONFIRMED. The fired
+    ``attack`` + ``evidence`` are persisted to the sidecar as the reproducible basis.
+    """
+    return _parse_zap_report(
+        stdout, stderr, artifacts_dir, tool_id, canonical_name="zap_full.json",
+        force_confidence=ConfidenceLevel.CONFIRMED,
+    )
+
+
+def parse_zap_api_scan_json(
+    stdout: bytes,
+    stderr: bytes,
+    artifacts_dir: Path,
+    tool_id: str,
+) -> list[FindingDTO]:
+    """§A2: ``zap-api-scan.py`` (OpenAPI/GraphQL/SOAP) JSON → FindingDTOs.
+
+    Active scan — same CONFIRMED policy as the full scan (see above).
+    """
+    return _parse_zap_report(
+        stdout, stderr, artifacts_dir, tool_id, canonical_name="zap_api.json",
+        force_confidence=ConfidenceLevel.CONFIRMED,
+    )
+
+
+def _parse_zap_report(
+    stdout: bytes,
+    stderr: bytes,
+    artifacts_dir: Path,
+    tool_id: str,
+    *,
+    canonical_name: str,
+    force_confidence: ConfidenceLevel | None = None,
+) -> list[FindingDTO]:
+    """Shared ZAP JSON report translator (baseline / full / api).
+
+    ``force_confidence`` overrides every surviving alert's confidence (active scans
+    set it to CONFIRMED). ``None`` (passive baseline) keeps ZAP's own mapped level.
+    False-positive alerts (confidence=0) are still dropped upstream regardless.
+    """
     del stderr
     payload = load_canonical_or_stdout_json(
         stdout=stdout,
         artifacts_dir=artifacts_dir,
-        canonical_name=_CANONICAL_FILENAME,
+        canonical_name=canonical_name,
         tool_id=tool_id,
     )
     if not isinstance(payload, dict):
@@ -203,7 +257,12 @@ def parse_zap_baseline_json(
     records = list(_iter_records(payload, tool_id=tool_id))
     if not records:
         return []
-    return _emit(records, artifacts_dir=artifacts_dir, tool_id=tool_id)
+    return _emit(
+        records,
+        artifacts_dir=artifacts_dir,
+        tool_id=tool_id,
+        force_confidence=force_confidence,
+    )
 
 
 def _emit(
@@ -211,6 +270,7 @@ def _emit(
     *,
     artifacts_dir: Path,
     tool_id: str,
+    force_confidence: ConfidenceLevel | None = None,
 ) -> list[FindingDTO]:
     seen: set[DedupKey] = set()
     keyed: list[tuple[tuple[int, str, str, str], FindingDTO, str]] = []
@@ -224,7 +284,7 @@ def _emit(
         if key in seen:
             continue
         seen.add(key)
-        finding = _build_finding(record)
+        finding = _build_finding(record, force_confidence=force_confidence)
         evidence_blob = _build_evidence(record, tool_id=tool_id)
         sort_key = (
             -_SEVERITY_RANK.get(str(record.get("severity") or "info"), 0),
@@ -254,13 +314,17 @@ def _emit(
     return [finding for _, finding, _ in keyed]
 
 
-def _build_finding(record: dict[str, Any]) -> FindingDTO:
+def _build_finding(
+    record: dict[str, Any], *, force_confidence: ConfidenceLevel | None = None
+) -> FindingDTO:
     category: FindingCategory = record.get("_category", FindingCategory.MISCONFIG)
     cwes = list(record.get("_cwes") or [])
     if not cwes:
         cwes = [16]
     severity = str(record.get("severity") or "info")
-    confidence: ConfidenceLevel = record.get("_confidence", ConfidenceLevel.LIKELY)
+    confidence: ConfidenceLevel = force_confidence or record.get(
+        "_confidence", ConfidenceLevel.LIKELY
+    )
     return make_finding_dto(
         category=category,
         cwe=cwes,
@@ -285,6 +349,7 @@ def _build_evidence(record: dict[str, Any], *, tool_id: str) -> str:
         "cweid": record.get("cweid"),
         "description": record.get("description_preview"),
         "solution": record.get("solution_preview"),
+        "attack": record.get("attack"),
         "evidence": record.get("evidence"),
         "reference": record.get("reference"),
     }
@@ -366,6 +431,7 @@ def _expand_instances(base: dict[str, Any], alert: dict[str, Any]) -> Iterable[d
             "uri": _string_field(instance, "uri"),
             "method": _string_field(instance, "method"),
             "param": _string_field(instance, "param"),
+            "attack": _strip_html(_string_field(instance, "attack")),
             "evidence": _strip_html(_string_field(instance, "evidence")),
         }
 
@@ -425,7 +491,9 @@ def _string_field(record: dict[str, Any], key: str) -> str | None:
 
 __all__ = [
     "EVIDENCE_SIDECAR_NAME",
+    "parse_zap_api_scan_json",
     "parse_zap_baseline_json",
+    "parse_zap_full_scan_json",
 ]
 
 

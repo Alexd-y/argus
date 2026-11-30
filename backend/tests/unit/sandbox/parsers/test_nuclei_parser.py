@@ -240,6 +240,36 @@ def test_matcher_status_true_record_is_emitted(tmp_path: Path) -> None:
     assert len(findings) == 1
 
 
+def test_matcher_true_with_request_and_response_is_confirmed(tmp_path: Path) -> None:
+    """A1/D-OFF-05: matcher fired AND a request/response pair captured → CONFIRMED."""
+    payload = _nuclei_record(
+        matcher_status=True,
+        request="GET /admin HTTP/1.1\r\nHost: target.example\r\n\r\n",
+        response="HTTP/1.1 200 OK\r\n\r\n<admin panel>",
+    )
+    findings = parse_nuclei_jsonl(
+        stdout=_serialise([payload]),
+        stderr=b"",
+        artifacts_dir=tmp_path,
+        tool_id="nuclei",
+    )
+    assert len(findings) == 1
+    assert findings[0].confidence is ConfidenceLevel.CONFIRMED
+
+
+def test_matcher_true_without_reqresp_is_not_confirmed(tmp_path: Path) -> None:
+    """Matcher fired but no req/resp captured → stays below CONFIRMED (version-only)."""
+    payload = _nuclei_record(matcher_status=True, severity="medium")
+    findings = parse_nuclei_jsonl(
+        stdout=_serialise([payload]),
+        stderr=b"",
+        artifacts_dir=tmp_path,
+        tool_id="nuclei",
+    )
+    assert len(findings) == 1
+    assert findings[0].confidence is not ConfidenceLevel.CONFIRMED
+
+
 def test_record_missing_matched_at_falls_back_to_host(tmp_path: Path) -> None:
     """If ``matched-at`` is missing the parser uses ``host`` as the location."""
     payload = _nuclei_record(matched_at=None, host="https://target.example")

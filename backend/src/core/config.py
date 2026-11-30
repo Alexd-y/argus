@@ -28,6 +28,12 @@ class Settings(BaseSettings):
         return v
 
     jwt_secret: str = ""
+    # Integration-credential at-rest encryption key (admin /admin/system secret store).
+    # CSV of url-safe base64 Fernet keys, NEWEST FIRST (MultiFernet, rotation-safe).
+    # Empty → the key is DERIVED from JWT_SECRET via HKDF-SHA256 (no new required
+    # secret; stored credentials survive restart because JWT_SECRET is stable).
+    # Env: ARGUS_SECRETS_KEK.
+    argus_secrets_kek: str = ""
     jwt_expiry: str = "15m"
     jwt_algorithm: str = "HS256"
     cors_origins: str = "*"
@@ -1510,6 +1516,22 @@ class Settings(BaseSettings):
     report_require_prose_references: bool = False
     # VA-007 — after vuln findings, exploitation phase may enqueue Celery sqlmap (policy + approval)
     va_exploit_aggressive_enabled: bool = False
+    # ── Self-hosted stack feature flags (PROMPT-selfhosted-stack-DETAILED Part IV) ──
+    # All default TRUE ("Флаги (все TRUE)"): the flag only enables the capability;
+    # execution mode + scope + tool-approval policy still gate intrusiveness and
+    # egress (WRB-001). A scanner whose binary/service is absent skips gracefully.
+    # Env var = UPPER_SNAKE of the field name.
+    scanner_nuclei_enabled: bool = True            # Env: SCANNER_NUCLEI_ENABLED
+    dast_zap_enabled: bool = True                  # Env: DAST_ZAP_ENABLED
+    dast_burp_enabled: bool = True                 # Env: DAST_BURP_ENABLED (free Dastardly default)
+    osint_spiderfoot_enabled: bool = True          # Env: OSINT_SPIDERFOOT_ENABLED
+    # SpiderFoot external/active modules hit third-party APIs — still scope-gated.
+    spiderfoot_external_modules_enabled: bool = True  # Env: SPIDERFOOT_EXTERNAL_MODULES_ENABLED
+    nuclei_selfhosted_oast_enabled: bool = True    # Env: NUCLEI_SELFHOSTED_OAST_ENABLED
+    monitoring_wazuh_enabled: bool = True          # Env: MONITORING_WAZUH_ENABLED (service, API-only)
+    auth_keycloak_oidc_enabled: bool = True        # Env: AUTH_KEYCLOAK_OIDC_ENABLED (OIDC overlay)
+    secrets_bitwarden_enabled: bool = True         # Env: SECRETS_BITWARDEN_ENABLED (vault, API-only)
+    lab_pihole_dns_enabled: bool = True            # Env: LAB_PIHOLE_DNS_ENABLED (lab DNS evidence)
     # VA-002 — append LLM-suggested active-scan argv after deterministic plan (requires LLM keys)
     va_ai_plan_enabled: bool = False
     # Char caps for VA-pipeline LLM prompts (src/recon/vulnerability_analysis/
@@ -2085,6 +2107,13 @@ class Settings(BaseSettings):
     # S5 — dual-stream (SAST trivy + DAST) finding reconciliation into the exploitation
     # queue (dual-stream priority boost + no-exploit-no-report). Env: RECONCILIATION_ENABLED
     reconciliation_enabled: bool = True
+    # §A3/§A7 — LIVE wiring of reconcile() into the exploitation dispatch
+    # (enrich_exploitation_queue). DEFAULT ON (operator decision 2026-11-30): N-way
+    # scanner agreement enriches the exploitation queue by default. The legacy
+    # single-stream path stays reachable by setting this false; the enrichment is
+    # fail-soft (errors fall back to the legacy queue without aborting the phase).
+    # Env: RECONCILIATION_EXPLOITATION_WIRING_ENABLED
+    reconciliation_exploitation_wiring_enabled: bool = True
     # S4 — Claude-BugHunter knowledge (vuln-class playbooks + 7-Question Gate) in the
     # prompt-registry / RAG + pre-submit gate over the arbiter. Env: KNOWLEDGE_BUGHUNTER_ENABLED
     knowledge_bughunter_enabled: bool = True

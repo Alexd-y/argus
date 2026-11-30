@@ -660,6 +660,11 @@ def _normalise_nuclei_record(record: dict[str, Any]) -> dict[str, Any] | None:
     request_blob = _truncate_text(_string_field(record, "request"))
     response_blob = _truncate_text(_string_field(record, "response"))
 
+    # A1/D-OFF-05: matcher fired AND a reproducible request/response pair was
+    # captured → CONFIRMED (provable). Version-only hits (no req/resp) stay below.
+    if matcher_status is True and request_blob and response_blob:
+        confidence = ConfidenceLevel.CONFIRMED
+
     return {
         "kind": "nuclei",
         "template_id": template_id,

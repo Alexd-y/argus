@@ -183,7 +183,13 @@ from src.sandbox.parsers.wpscan_parser import (
     parse_wpscan_json,
 )
 from src.sandbox.parsers.xss_auxiliary_json_parser import parse_xss_auxiliary_json
-from src.sandbox.parsers.zap_baseline_parser import parse_zap_baseline_json
+from src.sandbox.parsers.dastardly_parser import parse_dastardly_junit
+from src.sandbox.parsers.spiderfoot_parser import parse_spiderfoot_json
+from src.sandbox.parsers.zap_baseline_parser import (
+    parse_zap_api_scan_json,
+    parse_zap_baseline_json,
+    parse_zap_full_scan_json,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -736,6 +742,13 @@ _DEFAULT_TOOL_PARSERS: dict[str, ToolParser] = {
     "graphql_cop": parse_graphql_cop_json,
     "postman_newman": parse_postman_newman_json,
     "zap_baseline": parse_zap_baseline_json,
+    # §A2 — ZAP active DAST (same JSON shape, different canonical report file).
+    "zap_full_scan": parse_zap_full_scan_json,
+    "zap_api_scan": parse_zap_api_scan_json,
+    # §A3 — Dastardly (free Burp CI scanner) JUnit XML.
+    "dastardly": parse_dastardly_junit,
+    # §A4 — SpiderFoot passive OSINT JSON (SUSPECTED cap, excluded from Midgard).
+    "spiderfoot": parse_spiderfoot_json,
     # ARG-029 — mixed JSON_OBJECT family.
     #
     # * ``syft``           — Anchore CycloneDX SBOM. Emits one

@@ -1144,6 +1144,16 @@ services:
   #     retries: 5
   #     start_period: 15s
 
+  # ───────────────────────────────────────────────────────────────────────────
+  # B-class self-hosted service stack (PROMPT-selfhosted-stack Part I B1-B5)
+  # lives in a SEPARATE opt-in overlay: infra/docker-compose.selfhosted.yml.
+  # Keeping Wazuh/Keycloak/Bitwarden/Pi-hole/Headscale out of this base file means
+  # the core stack parses and deploys with ZERO B-class secrets (their
+  # `${...:?required}` guards resolve only when the overlay is layered in). Enable:
+  #   docker compose -f infra/docker-compose.yml \
+  #     -f infra/docker-compose.selfhosted.yml --profile selfhosted up -d
+  # ───────────────────────────────────────────────────────────────────────────
+
 volumes:
   postgres_data:
   redis_data:
