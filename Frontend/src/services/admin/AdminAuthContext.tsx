@@ -100,14 +100,42 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // SSR-safe hydration: sessionStorage / document.cookie are browser-only,
-    // so we can only resolve the role after mount. Mirroring the resolved
-    // role into the cookie keeps `"use server"` actions in sync on the very
-    // first request after a hard reload — the cookie is non-trusted UX state
-    // (the actions still attach `X-Admin-Key` from the server-only env).
-    const resolved = resolveRole();
-    writeRoleCookie(resolved);
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot hydration from external storage
-    setAuth({ role: resolved, status: "ready" });
+    // so we can only resolve the role after mount. The UX cookie is a FAST
+    // first-paint HINT only — if it yields a role we trust it immediately.
+    const hint = resolveRole();
+    if (hint !== null) {
+      writeRoleCookie(hint);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot hydration from external storage
+      setAuth({ role: hint, status: "ready" });
+      return;
+    }
+
+    // No readable role hint (e.g. the UX cookie was dropped over HTTP) — ask the
+    // backend for the AUTHORITATIVE role from the real session BEFORE denying, so
+    // a cookie transport quirk can never forbid a validly-authenticated admin.
+    let cancelled = false;
+    void (async () => {
+      let resolvedRole: AdminRole | null = null;
+      try {
+        const res = await fetch("/admin/api/whoami", {
+          credentials: "include",
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const body: unknown = await res.json();
+          const raw = (body as { role?: unknown } | null)?.role;
+          resolvedRole = parseAdminRole(typeof raw === "string" ? raw : null);
+        }
+      } catch {
+        // Network error — fall through to not-authorized; the gate decides.
+      }
+      if (cancelled) return;
+      if (resolvedRole !== null) writeRoleCookie(resolvedRole);
+      setAuth({ role: resolvedRole, status: "ready" });
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const setRole = useCallback((next: AdminRole | null) => {

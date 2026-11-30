@@ -8,6 +8,7 @@ import {
   getHealthDashboard,
   getRecentAuditLogs,
 } from "@/app/admin/dashboard-actions";
+import { IntegrationsPanel } from "./IntegrationsPanel";
 
 function HealthDot({ ok, label }: { ok: boolean; label: string }) {
   return (
@@ -195,6 +196,8 @@ function SystemBody() {
           to resume.
         </div>
       ) : null}
+
+      <IntegrationsPanel />
 
       <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)]">
         <div className="border-b border-[var(--border)] px-4 py-3">
