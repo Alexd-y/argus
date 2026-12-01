@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "crypto";
 import { getStore } from "./db/store";
 import {
+  isDomainVerificationDisabled,
   normalizeHostname,
   VERIFICATION_TXT_PREFIX,
   verificationRecordHost,
@@ -106,4 +107,23 @@ export async function isVerificationValid(id: string, target: string, email: str
   if (!record || !record.verified) return false;
   if (record.token !== expectedVerificationToken(target, email)) return false;
   return record.target === normalizeHostname(target) && record.email === email.trim().toLowerCase();
+}
+
+/**
+ * Authorization primitive for sensitive, owner-only actions (managing billing,
+ * spending a retest credit): the caller must prove control of `(target, email)`
+ * with a completed domain-ownership verification. Knowing a scan id is NOT
+ * sufficient — scan ids travel in shareable report links and the scan's email is
+ * returned by the scan API, so a bearer-capability check would be an IDOR.
+ *
+ * Returns true iff `verificationId` is a verified record bound to this exact
+ * target+email, OR the test-stand bypass (`DISABLE_DOMAIN_VERIFICATION`) is on.
+ */
+export async function hasOwnershipProof(
+  verificationId: unknown,
+  target: string,
+  email: string
+): Promise<boolean> {
+  if (isDomainVerificationDisabled()) return true;
+  return typeof verificationId === "string" && (await isVerificationValid(verificationId, target, email));
 }

@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import type { ScanData } from "@/lib/scan-types";
 import { ButtonLink, buttonClass } from "@/components/ui/Button";
 import { getTierConfig } from "@/lib/scan-tiers";
+import { DomainVerification } from "@/components/DomainVerification";
+import { useOwnershipGate } from "@/components/scan/useOwnershipGate";
 
 interface ScanFailedProps {
   scan: ScanData;
@@ -14,36 +16,43 @@ export function ScanFailed({ scan }: ScanFailedProps) {
   const router = useRouter();
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const gate = useOwnershipGate(scan.target, scan.email);
   const tier = getTierConfig(scan.tier);
   const unpublished = scan.errorCode === "unpublished";
   const requestHref = `https://svalbard.ca/contact?intent=pentest&message=${encodeURIComponent(
     `I'd like a Ragnarøk assessment of ${scan.target}.`
   )}`;
 
+  const doRetry = async (verificationId: string) => {
+    const res = await fetch("/api/scans", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target: scan.target,
+        email: scan.email,
+        tier: scan.tier,
+        parentScanId: scan.id,
+        darkWebMonitoring: scan.darkWebMonitoring,
+        retest: scan.paid && scan.tier !== "free",
+        verificationId,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(data.error || "Could not retry scan");
+      return;
+    }
+    if (data.url) {
+      router.push(data.url);
+    }
+  };
+
   const handleRetry = async () => {
     setRetrying(true);
     setError(null);
     try {
-      const res = await fetch("/api/scans", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          target: scan.target,
-          email: scan.email,
-          tier: scan.tier,
-          parentScanId: scan.id,
-          darkWebMonitoring: scan.darkWebMonitoring,
-          retest: scan.paid && scan.tier !== "free",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "Could not retry scan");
-        return;
-      }
-      if (data.url) {
-        router.push(data.url);
-      }
+      // Both a retest and a fresh scan require domain ownership (server enforces it).
+      await gate.run(doRetry);
     } catch {
       setError("Could not retry scan. Try again.");
     } finally {
@@ -99,6 +108,21 @@ export function ScanFailed({ scan }: ScanFailedProps) {
 
       {error && (
         <p className="text-xs text-red-400">{error}</p>
+      )}
+
+      {gate.challenge && (
+        <div className="max-w-md mx-auto text-left">
+          <DomainVerification
+            target={gate.challenge.target}
+            email={scan.email}
+            recordHost={gate.challenge.recordHost}
+            recordValue={gate.challenge.recordValue}
+            verificationId={gate.challenge.verificationId}
+            emailEnabled={scan.emailNotifications}
+            onVerified={gate.onVerified}
+            onCancel={gate.clear}
+          />
+        </div>
       )}
 
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 justify-center max-w-md mx-auto">

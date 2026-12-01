@@ -4,7 +4,12 @@ import type { ScanTier } from "@/lib/scan-tiers";
 import { includesDarkWebMonitoring, isPaidTier } from "@/lib/scan-tiers";
 import { isValidEmail, validateTarget } from "@/lib/validation";
 import { isDomainVerificationDisabled, normalizeHostname } from "@/lib/domain-verification";
-import { expectedVerificationToken, isVerificationValid } from "@/lib/verification-store";
+import {
+  createVerification,
+  expectedVerificationToken,
+  hasOwnershipProof,
+  isVerificationValid,
+} from "@/lib/verification-store";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
 import { consumeCredit, getScanQuota } from "@/lib/entitlements";
 import { LIMITS, clientIp, rateLimit } from "@/lib/rate-limit";
@@ -61,6 +66,25 @@ export async function POST(req: NextRequest) {
       }
       if (!parent.paid || !isPaidTier(parent.tier)) {
         return NextResponse.json({ error: "Subscribe to retest this target" }, { status: 403 });
+      }
+
+      // Authorization: a retest spends a scan credit, so require the same domain
+      // ownership proof as a new paid scan (or the test-stand bypass). Without
+      // this, anyone with the shareable scan link + its email could drain the
+      // owner's retest credits.
+      if (!(await hasOwnershipProof(verificationId, parent.target, parent.email))) {
+        const challenge = await createVerification(parent.target, parent.email);
+        return NextResponse.json(
+          {
+            error: "Verify domain ownership to retest this target",
+            code: "VERIFICATION_REQUIRED",
+            verificationId: challenge.id,
+            recordHost: challenge.recordHost,
+            recordValue: challenge.token,
+            target: challenge.target,
+          },
+          { status: 403 }
+        );
       }
 
       const consumed = await consumeCredit(parent);

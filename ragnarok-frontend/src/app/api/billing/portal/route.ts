@@ -3,12 +3,16 @@ import { getEntitlement } from "@/lib/entitlements";
 import { getStoredScan } from "@/lib/scans";
 import { getBaseUrl, getStripe } from "@/lib/stripe";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
+import { createVerification, hasOwnershipProof } from "@/lib/verification-store";
 
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
   try {
-    const { scanId } = (await req.json()) as { scanId?: unknown };
+    const { scanId, verificationId } = (await req.json()) as {
+      scanId?: unknown;
+      verificationId?: unknown;
+    };
     if (!scanId || typeof scanId !== "string") {
       return NextResponse.json({ error: "Scan ID is required" }, { status: 400 });
     }
@@ -19,6 +23,25 @@ export async function POST(req: NextRequest) {
     const scan = await getStoredScan(scanId);
     if (!scan || !scan.paid || scan.tier === "free") {
       return NextResponse.json({ error: "No subscription found for this report" }, { status: 404 });
+    }
+
+    // Authorization: opening the Stripe billing portal exposes and lets the caller
+    // manage the customer's subscription. Knowing the scan id is not enough (it
+    // travels in the shareable report link) — require proof of ownership of the
+    // subscription's domain, or the test-stand bypass. Prevents the billing IDOR.
+    if (!(await hasOwnershipProof(verificationId, scan.target, scan.email))) {
+      const challenge = await createVerification(scan.target, scan.email);
+      return NextResponse.json(
+        {
+          error: "Verify domain ownership to manage billing",
+          code: "VERIFICATION_REQUIRED",
+          verificationId: challenge.id,
+          recordHost: challenge.recordHost,
+          recordValue: challenge.token,
+          target: challenge.target,
+        },
+        { status: 403 }
+      );
     }
 
     const entitlement = await getEntitlement(scan.email, scan.target);

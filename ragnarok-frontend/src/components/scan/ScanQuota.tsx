@@ -6,6 +6,8 @@ import type { ScanData } from "@/lib/scan-types";
 import { quotaSlots, type ScanQuota } from "@/lib/scan-quota";
 import { getExtraScanCtaLabel } from "@/lib/scan-tiers";
 import { formatReportDayAndMonth } from "@/lib/report-date";
+import { DomainVerification } from "@/components/DomainVerification";
+import { useOwnershipGate } from "@/components/scan/useOwnershipGate";
 
 interface ScanQuotaSectionProps {
   scan: ScanData;
@@ -49,6 +51,7 @@ export function ScanQuotaTile({
   const [error, setError] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [openingPortal, setOpeningPortal] = useState(false);
+  const gate = useOwnershipGate(scan.target, scan.email);
 
   if (!quota) return null;
 
@@ -70,41 +73,47 @@ export function ScanQuotaTile({
   const canManageBilling = !sample && quota.canManageBilling;
   const retestPending = sample ? sampleRetesting : retesting;
 
+  const doRetest = async (verificationId: string) => {
+    const res = await fetch("/api/scans", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target: scan.target,
+        email: scan.email,
+        tier: scan.tier,
+        parentScanId: scan.id,
+        darkWebMonitoring: scan.darkWebMonitoring,
+        retest: true,
+        verificationId,
+      }),
+    });
+    const data = await res.json();
+    if (data.code === "SUBSCRIPTION_INACTIVE") {
+      setError(data.error || "Your subscription is not active. Update billing to retest.");
+      return;
+    }
+    if (data.code === "QUOTA_EXCEEDED") {
+      setQuotaExceeded(true);
+      setError(
+        extraAtCap
+          ? `No scans remaining. Extra scan limit reached (${quota.extraCap} additional this period).`
+          : "No scans remaining this period. Buy an extra scan to retest."
+      );
+      return;
+    }
+    if (!res.ok) {
+      setError(data.error || "Could not start retest");
+      return;
+    }
+    if (typeof data.url === "string") router.push(data.url);
+  };
+
   const handleRetest = async () => {
     setRetesting(true);
     setError(null);
     try {
-      const res = await fetch("/api/scans", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          target: scan.target,
-          email: scan.email,
-          tier: scan.tier,
-          parentScanId: scan.id,
-          darkWebMonitoring: scan.darkWebMonitoring,
-          retest: true,
-        }),
-      });
-      const data = await res.json();
-      if (data.code === "SUBSCRIPTION_INACTIVE") {
-        setError(data.error || "Your subscription is not active. Update billing to retest.");
-        return;
-      }
-      if (data.code === "QUOTA_EXCEEDED") {
-        setQuotaExceeded(true);
-        setError(
-          extraAtCap
-            ? `No scans remaining. Extra scan limit reached (${quota.extraCap} additional this period).`
-            : "No scans remaining this period. Buy an extra scan to retest."
-        );
-        return;
-      }
-      if (!res.ok) {
-        setError(data.error || "Could not start retest");
-        return;
-      }
-      if (typeof data.url === "string") router.push(data.url);
+      // Proves domain ownership first (server enforces the same), then retests.
+      await gate.run(doRetest);
     } catch {
       setError("Could not start retest. Try again.");
     } finally {
@@ -134,21 +143,26 @@ export function ScanQuotaTile({
     }
   };
 
+  const doManageBilling = async (verificationId: string) => {
+    const res = await fetch("/api/billing/portal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scanId: scan.id, verificationId }),
+    });
+    const data = await res.json();
+    if (!res.ok || typeof data.url !== "string") {
+      setError(data.error || "Could not open billing settings");
+      return;
+    }
+    window.location.assign(data.url);
+  };
+
   const handleManageBilling = async () => {
     setOpeningPortal(true);
     setError(null);
     try {
-      const res = await fetch("/api/billing/portal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scanId: scan.id }),
-      });
-      const data = await res.json();
-      if (!res.ok || typeof data.url !== "string") {
-        setError(data.error || "Could not open billing settings");
-        return;
-      }
-      window.location.assign(data.url);
+      // Proves domain ownership first (server enforces the same), then opens billing.
+      await gate.run(doManageBilling);
     } catch {
       setError("Could not reach billing. Try again.");
     } finally {
@@ -215,6 +229,20 @@ export function ScanQuotaTile({
         </button>
       ) : null}
       {error ? <p className="text-[11px] text-red-400 mt-2">{error}</p> : null}
+      {gate.challenge ? (
+        <div className="mt-3">
+          <DomainVerification
+            target={gate.challenge.target}
+            email={scan.email}
+            recordHost={gate.challenge.recordHost}
+            recordValue={gate.challenge.recordValue}
+            verificationId={gate.challenge.verificationId}
+            emailEnabled={scan.emailNotifications}
+            onVerified={gate.onVerified}
+            onCancel={gate.clear}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
