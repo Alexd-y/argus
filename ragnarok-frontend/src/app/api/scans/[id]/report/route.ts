@@ -6,6 +6,20 @@ import { proxyDownloadScanReport, tierToReportTier } from "@/lib/backend/client"
 
 export const runtime = "nodejs";
 
+/**
+ * Formats we allow to be proxied from the backend, each with the Content-Type we
+ * set OURSELVES. The backend's own `Content-Type`/`Content-Disposition` headers
+ * are never passed through, so a backend-rendered HTML (or any other) artifact
+ * can't dictate how the browser treats the response.
+ */
+const REPORT_FORMATS: Record<string, { mime: string; ext: string }> = {
+  pdf: { mime: "application/pdf", ext: "pdf" },
+  json: { mime: "application/json", ext: "json" },
+  xml: { mime: "application/xml", ext: "xml" },
+  html: { mime: "text/html", ext: "html" },
+  md: { mime: "text/markdown", ext: "md" },
+};
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -35,17 +49,23 @@ export async function GET(
   // Backend-driven scan: stream the official ARGUS report. Falls back to the
   // in-process branded PDF (built from the same real findings) on any failure.
   if (scan.backendScanId) {
-    const format = (req.nextUrl.searchParams.get("format") || "pdf").trim();
+    const requested = (req.nextUrl.searchParams.get("format") || "pdf").trim().toLowerCase();
+    const fmt = REPORT_FORMATS[requested] ? requested : "pdf";
+    const spec = REPORT_FORMATS[fmt];
     const proxied = await proxyDownloadScanReport(scan.backendScanId, {
-      format,
+      format: fmt,
       tier: tierToReportTier(scan.tier),
     });
     if (proxied.ok) {
+      const dlName = `ragnarok-${safeTarget}-${tier.slug}.${spec.ext}`;
+      // Content-Type/Disposition are set server-side (ignoring the backend's own
+      // headers) and the response is forced to download with nosniff, so a
+      // backend-rendered artifact can never be sniffed into executing inline.
       return new NextResponse(Buffer.from(proxied.body), {
         headers: {
-          "Content-Type": proxied.contentType,
-          "Content-Disposition":
-            proxied.contentDisposition || `attachment; filename="${filename}"`,
+          "Content-Type": spec.mime,
+          "Content-Disposition": `attachment; filename="${dlName}"`,
+          "X-Content-Type-Options": "nosniff",
         },
       });
     }

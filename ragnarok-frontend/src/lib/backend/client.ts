@@ -67,24 +67,15 @@ export function getBackendBaseUrl(): string | null {
 
 /**
  * Resolve the server-only backend API key used to authenticate proxy calls.
- * `ARGUS_API_KEYS` may be a comma-separated list — the first entry (key or
- * `key:tenant`) is used.
+ *
+ * Deliberately limited to a dedicated, least-privilege gateway credential. The
+ * admin key and the backend's *accepted-key list* (`ARGUS_API_KEYS`) are NOT
+ * used here, so a compromised frontend process cannot wield admin privileges or
+ * impersonate the server's own key set. Provision a scoped `BACKEND_API_KEY`.
  */
 export function getBackendApiKey(): string | null {
-  const direct =
-    process.env.BACKEND_API_KEY ||
-    process.env.ARGUS_GATEWAY_API_KEY ||
-    process.env.ADMIN_API_KEY ||
-    "";
-  const trimmed = direct.trim();
-  if (trimmed) return trimmed;
-
-  const list = (process.env.ARGUS_API_KEYS || "").split(",");
-  for (const entry of list) {
-    const first = entry.trim();
-    if (first) return first;
-  }
-  return null;
+  const direct = (process.env.BACKEND_API_KEY || process.env.ARGUS_GATEWAY_API_KEY || "").trim();
+  return direct || null;
 }
 
 function backendAuthHeaders(): Record<string, string> {
@@ -291,24 +282,52 @@ export interface BackendReport {
   technologies?: unknown;
 }
 
-/** GET backend `/api/v1/reports?target=:target` — newest report, or null. Best-effort. */
-export async function proxyGetReportByTarget(
-  target: string,
+/**
+ * GET the JSON report for a specific scan: `/api/v1/scans/:id/report?format=json`.
+ *
+ * Scoped to the scan id — never a shared `target` — so one customer cannot read
+ * another customer's report for the same host. Best-effort: null on any error.
+ */
+export async function proxyGetScanReport(
+  scanId: string,
   opts?: { tenantId?: string }
 ): Promise<BackendReport | null> {
   const base = getBackendBaseUrl();
-  if (!base || !target.trim()) return null;
+  if (!base || !scanId.trim()) return null;
   try {
-    const res = await fetch(`${base}/reports?target=${encodeURIComponent(target)}`, {
-      headers: { "Content-Type": "application/json", ...backendAuthHeaders(), ...tenantHeader(opts?.tenantId) },
-      cache: "no-store",
-    });
+    const res = await fetch(
+      `${base}/scans/${encodeURIComponent(scanId)}/report?format=json&redirect=false`,
+      {
+        headers: { "Content-Type": "application/json", ...backendAuthHeaders(), ...tenantHeader(opts?.tenantId) },
+        cache: "no-store",
+      }
+    );
     if (!res.ok) return null;
-    const data = await res.json();
-    return Array.isArray(data) && data.length > 0 ? (data[0] as BackendReport) : null;
+    return normalizeBackendReport((await res.json()) as unknown);
   } catch {
     return null;
   }
+}
+
+/**
+ * Pull the summary/technologies we consume out of whatever report JSON shape the
+ * backend returns, tolerating nesting under `report`/`summary`.
+ */
+function normalizeBackendReport(data: unknown): BackendReport | null {
+  if (!data || typeof data !== "object") return null;
+  const obj = data as Record<string, unknown>;
+  const inner =
+    obj.report && typeof obj.report === "object" ? (obj.report as Record<string, unknown>) : obj;
+  const summary =
+    inner.summary && typeof inner.summary === "object"
+      ? (inner.summary as BackendReportSummary)
+      : undefined;
+  const summaryObj = summary as Record<string, unknown> | undefined;
+  const technologies =
+    (Array.isArray(inner.technologies) && inner.technologies) ||
+    (summaryObj && Array.isArray(summaryObj.technologies) ? summaryObj.technologies : undefined) ||
+    undefined;
+  return { summary, technologies };
 }
 
 export interface ProxyReportDownload {

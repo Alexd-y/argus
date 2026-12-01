@@ -21,7 +21,7 @@ import {
   proxyCreateScan,
   proxyGetScanStatus,
   proxyGetScanFindings,
-  proxyGetReportByTarget,
+  proxyGetScanReport,
   type BackendReport,
 } from "./backend/client";
 import { backendStatusToProgress, backendToCanonicalPayload } from "./backend/adapt";
@@ -245,7 +245,7 @@ async function loadBackendOutcome(scan: ScanRecord): Promise<ScanOutcome> {
   const backendId = scan.backendScanId as string;
   const [findingsRes, report] = await Promise.all([
     proxyGetScanFindings(backendId),
-    proxyGetReportByTarget(scan.target),
+    proxyGetScanReport(backendId),
   ]);
 
   if (!findingsRes.ok) {
