@@ -180,7 +180,7 @@ export function ScanQuotaTile({
           <button
             type="button"
             onClick={sample ? onSampleRetest : handleRetest}
-            disabled={retestPending}
+            disabled={retestPending || gate.busy}
             className="flex-shrink-0 cursor-pointer bg-brand-fill px-2.5 py-1 text-white text-[11px] font-medium hover:bg-brand-fill-hover rounded-sm disabled:opacity-60"
           >
             {retestPending ? (sample ? "Retesting..." : "Starting...") : "Retest"}
@@ -220,7 +220,7 @@ export function ScanQuotaTile({
         <button
           type="button"
           onClick={handleManageBilling}
-          disabled={openingPortal}
+          disabled={openingPortal || gate.busy}
           className="mt-2 cursor-pointer text-[11px] text-brand-text hover:text-[#b875f8] underline disabled:opacity-60"
         >
           {openingPortal ? "Opening billing..." : "Manage billing"}

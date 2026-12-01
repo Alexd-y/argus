@@ -151,7 +151,7 @@ export function ScanFailed({ scan }: ScanFailedProps) {
         ) : (
           <button
             onClick={handleRetry}
-            disabled={retrying}
+            disabled={retrying || gate.busy}
             className={buttonClass("primary", "md", "flex-1")}
           >
             {retrying ? "Starting..." : "Retry Scan"}

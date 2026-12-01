@@ -31,24 +31,50 @@ export interface OwnershipProof {
  *   2. email ownership    -> POST /api/owner-confirmation    (renders <OwnerCodeConfirmation> if required)
  * then runs the action with { verificationId, subscriptionGrant }. Under the
  * test-stand bypass both steps return required:false and the action runs directly.
+ *
+ * `busy` is true for the whole flow (while either challenge is open). Callers must
+ * disable BOTH sibling actions on it: one gate instance drives several actions
+ * (retest + billing), and a new flow started mid-challenge would cross-wire the
+ * shared pending action with the open challenge's grant. `run` also ignores a
+ * call made while a flow is already in progress.
  */
 export function useOwnershipGate(target: string, email: string) {
   const [domainChallenge, setDomainChallenge] = useState<OwnershipDomainChallenge | null>(null);
   const [codeChallenge, setCodeChallenge] = useState<OwnershipCodeChallenge | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const pending = useRef<((proof: OwnershipProof) => Promise<void> | void) | null>(null);
   const vidRef = useRef<string | null>(null);
   const actionRef = useRef<OwnerAction>("retest");
   const emailFactorRef = useRef(true);
 
-  const finish = useCallback(async (proof: OwnershipProof) => {
-    const fn = pending.current;
+  const reset = useCallback(() => {
     pending.current = null;
     vidRef.current = null;
     setDomainChallenge(null);
     setCodeChallenge(null);
-    if (fn) await fn(proof);
+    setBusy(false);
   }, []);
+
+  const finish = useCallback(
+    async (proof: OwnershipProof) => {
+      const fn = pending.current;
+      pending.current = null;
+      vidRef.current = null;
+      setDomainChallenge(null);
+      setCodeChallenge(null);
+      try {
+        if (fn) await fn(proof);
+      } catch {
+        // The action's own HTTP errors are handled inside it (res.ok branches);
+        // this only catches a network-layer rejection that would otherwise vanish.
+        setError("Something went wrong completing that action. Please try again.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    []
+  );
 
   const proceedAfterDomain = useCallback(
     async (verificationId: string) => {
@@ -80,13 +106,13 @@ export function useOwnershipGate(target: string, email: string) {
           return;
         }
         setError(data?.error || "Could not send a confirmation code.");
-        pending.current = null;
+        reset();
       } catch {
         setError("Could not start confirmation. Try again.");
-        pending.current = null;
+        reset();
       }
     },
-    [finish]
+    [finish, reset]
   );
 
   const run = useCallback(
@@ -95,7 +121,11 @@ export function useOwnershipGate(target: string, email: string) {
       action: OwnerAction,
       requireEmailFactor = true
     ) => {
+      // In-flight guard: one gate drives several actions; don't start a second
+      // while a challenge/flow is open (would cross-wire the shared pending action).
+      if (pending.current || busy) return;
       setError(null);
+      setBusy(true);
       pending.current = actionFn;
       actionRef.current = action;
       emailFactorRef.current = requireEmailFactor;
@@ -108,7 +138,7 @@ export function useOwnershipGate(target: string, email: string) {
         const data = await res.json();
         if (!res.ok || typeof data.verificationId !== "string") {
           setError(data?.error || "Could not start domain verification.");
-          pending.current = null;
+          reset();
           return;
         }
         if (data.required === false) {
@@ -123,10 +153,10 @@ export function useOwnershipGate(target: string, email: string) {
         });
       } catch {
         setError("Could not start domain verification. Try again.");
-        pending.current = null;
+        reset();
       }
     },
-    [target, email, proceedAfterDomain]
+    [target, email, busy, proceedAfterDomain, reset]
   );
 
   const onDomainVerified = useCallback(
@@ -146,12 +176,9 @@ export function useOwnershipGate(target: string, email: string) {
   );
 
   const clear = useCallback(() => {
-    pending.current = null;
-    vidRef.current = null;
-    setDomainChallenge(null);
-    setCodeChallenge(null);
     setError(null);
-  }, []);
+    reset();
+  }, [reset]);
 
-  return { domainChallenge, codeChallenge, error, run, onDomainVerified, onCodeConfirmed, clear };
+  return { domainChallenge, codeChallenge, error, busy, run, onDomainVerified, onCodeConfirmed, clear };
 }
