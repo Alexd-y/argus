@@ -87,6 +87,22 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      // Second factor: an emailed owner code proves control of the email, since
+      // domain proof alone is replayable. Without it, anyone who can re-mint a
+      // verified record (while the DNS artifact is up) could drain credits.
+      // Skipped only under the test-stand bypass.
+      if (!isDomainVerificationDisabled()) {
+        const confirmed =
+          typeof subscriptionGrant === "string" &&
+          (await redeemSubscriptionGrant(verificationId as string, subscriptionGrant, parent.email, parent.target));
+        if (!confirmed) {
+          return NextResponse.json(
+            { error: "Confirm the code we emailed you to retest this target", code: "OWNER_CONFIRMATION_REQUIRED" },
+            { status: 403 }
+          );
+        }
+      }
+
       const consumed = await consumeCredit(parent);
       if (!consumed.ok) {
         const inactive = consumed.reason === "subscription_inactive";

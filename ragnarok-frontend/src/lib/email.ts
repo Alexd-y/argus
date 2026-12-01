@@ -114,3 +114,33 @@ export async function sendSubscriptionCodeEmail(message: {
 <p style="color:#666;font-size:12px">The code expires in 10 minutes. If this wasn't you, ignore this email; no scan is used without the code.</p>`,
   });
 }
+
+/**
+ * Generic owner-confirmation code (second factor over domain proof) used for
+ * owner-only actions such as managing billing or retesting. `action` is a short
+ * human phrase, e.g. "manage billing for" or "retest".
+ */
+export async function sendOwnerCodeEmail(message: {
+  email: string;
+  target: string;
+  action: string;
+  code: string;
+}): Promise<boolean> {
+  if (!isEmailDeliveryEnabled()) return false;
+  const target = escapeHtml(message.target);
+  const action = escapeHtml(message.action);
+  return sendEmail("owner-code", {
+    to: message.email,
+    subject: `${message.code} is your Ragnarøk confirmation code`,
+    text: [
+      `Someone asked to ${message.action} ${message.target}.`,
+      "",
+      `Confirmation code: ${message.code}`,
+      "",
+      "The code expires in 10 minutes. If this wasn't you, ignore this email; nothing happens without the code.",
+    ].join("\n"),
+    html: `<p>Someone asked to <strong>${action} ${target}</strong>.</p>
+<p style="font-size:24px;letter-spacing:4px;font-family:monospace"><strong>${message.code}</strong></p>
+<p style="color:#666;font-size:12px">The code expires in 10 minutes. If this wasn't you, ignore this email; nothing happens without the code.</p>`,
+  });
+}

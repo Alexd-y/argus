@@ -76,15 +76,21 @@ export type CodeCheck =
   | { ok: true; grant: string; quota: ScanQuota; tier: ScanTier }
   | { ok: false; reason: "invalid" | "expired" | "too_many_attempts" | "no_subscription" };
 
-export async function confirmSubscriptionCode(
+type MintOutcome = "ok" | "invalid" | "expired" | "too_many_attempts";
+
+/**
+ * Validates a 6-digit code against the pending confirmation for `verificationId`
+ * and, on success, stamps a single-use grant on the record. Shared by the
+ * subscription scan-spend confirmation and the generic owner confirmation.
+ */
+async function mintGrantForCode(
   verificationId: string,
-  code: string,
-  tier: ScanTier
-): Promise<CodeCheck> {
+  code: string
+): Promise<{ outcome: MintOutcome; grant: string; owner: { email: string; target: string } | null }> {
   const store = getStore();
   const grant = randomBytes(24).toString("base64url");
-  let outcome = "expired" as "ok" | "invalid" | "expired" | "too_many_attempts";
-  let owner = null as { email: string; target: string } | null;
+  let outcome: MintOutcome = "expired";
+  let owner: { email: string; target: string } | null = null;
 
   await store.update<SubscriptionConfirmation>("subscription_confirmations", verificationId, (current) => {
     if (Date.parse(current.expiresAt) <= Date.now() || current.grantHash) {
@@ -108,11 +114,36 @@ export async function confirmSubscriptionCode(
     };
   });
 
+  return { outcome, grant, owner };
+}
+
+export async function confirmSubscriptionCode(
+  verificationId: string,
+  code: string,
+  tier: ScanTier
+): Promise<CodeCheck> {
+  const { outcome, grant, owner } = await mintGrantForCode(verificationId, code);
   if (outcome !== "ok" || !owner) return { ok: false, reason: outcome === "ok" ? "expired" : outcome };
   const { email, target } = owner;
   const entitlement = await findCoveringSubscription(email, target, tier);
   if (!entitlement) return { ok: false, reason: "no_subscription" };
   return { ok: true, grant, quota: quotaSnapshot(entitlement), tier: entitlement.tier };
+}
+
+export type OwnerCodeCheck =
+  | { ok: true; grant: string }
+  | { ok: false; reason: "invalid" | "expired" | "too_many_attempts" };
+
+/**
+ * Generic owner confirmation: validate the emailed code and mint a single-use
+ * grant proving control of the verified email — WITHOUT the subscription/quota
+ * semantics of confirmSubscriptionCode. Used to authorize owner-only actions
+ * (billing portal, retest) as a second factor over replayable domain proof.
+ */
+export async function confirmOwnerCode(verificationId: string, code: string): Promise<OwnerCodeCheck> {
+  const { outcome, grant, owner } = await mintGrantForCode(verificationId, code);
+  if (outcome !== "ok" || !owner) return { ok: false, reason: outcome === "ok" ? "expired" : outcome };
+  return { ok: true, grant };
 }
 
 /** Spends a confirmed grant. Single use: a second call with the same grant returns false. */

@@ -7,7 +7,8 @@ import { quotaSlots, type ScanQuota } from "@/lib/scan-quota";
 import { getExtraScanCtaLabel } from "@/lib/scan-tiers";
 import { formatReportDayAndMonth } from "@/lib/report-date";
 import { DomainVerification } from "@/components/DomainVerification";
-import { useOwnershipGate } from "@/components/scan/useOwnershipGate";
+import { OwnerCodeConfirmation } from "@/components/scan/OwnerCodeConfirmation";
+import { useOwnershipGate, type OwnershipProof } from "@/components/scan/useOwnershipGate";
 
 interface ScanQuotaSectionProps {
   scan: ScanData;
@@ -73,7 +74,7 @@ export function ScanQuotaTile({
   const canManageBilling = !sample && quota.canManageBilling;
   const retestPending = sample ? sampleRetesting : retesting;
 
-  const doRetest = async (verificationId: string) => {
+  const doRetest = async ({ verificationId, subscriptionGrant }: OwnershipProof) => {
     const res = await fetch("/api/scans", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -85,6 +86,7 @@ export function ScanQuotaTile({
         darkWebMonitoring: scan.darkWebMonitoring,
         retest: true,
         verificationId,
+        subscriptionGrant,
       }),
     });
     const data = await res.json();
@@ -112,10 +114,8 @@ export function ScanQuotaTile({
     setRetesting(true);
     setError(null);
     try {
-      // Proves domain ownership first (server enforces the same), then retests.
-      await gate.run(doRetest);
-    } catch {
-      setError("Could not start retest. Try again.");
+      // Two-factor: prove domain + email ownership (server enforces both), then retest.
+      await gate.run(doRetest, "retest");
     } finally {
       setRetesting(false);
     }
@@ -143,11 +143,11 @@ export function ScanQuotaTile({
     }
   };
 
-  const doManageBilling = async (verificationId: string) => {
+  const doManageBilling = async ({ verificationId, subscriptionGrant }: OwnershipProof) => {
     const res = await fetch("/api/billing/portal", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scanId: scan.id, verificationId }),
+      body: JSON.stringify({ scanId: scan.id, verificationId, subscriptionGrant }),
     });
     const data = await res.json();
     if (!res.ok || typeof data.url !== "string") {
@@ -161,10 +161,8 @@ export function ScanQuotaTile({
     setOpeningPortal(true);
     setError(null);
     try {
-      // Proves domain ownership first (server enforces the same), then opens billing.
-      await gate.run(doManageBilling);
-    } catch {
-      setError("Could not reach billing. Try again.");
+      // Two-factor: prove domain + email ownership (server enforces both), then open billing.
+      await gate.run(doManageBilling, "billing");
     } finally {
       setOpeningPortal(false);
     }
@@ -229,16 +227,30 @@ export function ScanQuotaTile({
         </button>
       ) : null}
       {error ? <p className="text-[11px] text-red-400 mt-2">{error}</p> : null}
-      {gate.challenge ? (
+      {gate.error ? <p className="text-[11px] text-red-400 mt-2">{gate.error}</p> : null}
+      {gate.domainChallenge ? (
         <div className="mt-3">
           <DomainVerification
-            target={gate.challenge.target}
+            target={gate.domainChallenge.target}
             email={scan.email}
-            recordHost={gate.challenge.recordHost}
-            recordValue={gate.challenge.recordValue}
-            verificationId={gate.challenge.verificationId}
+            recordHost={gate.domainChallenge.recordHost}
+            recordValue={gate.domainChallenge.recordValue}
+            verificationId={gate.domainChallenge.verificationId}
             emailEnabled={scan.emailNotifications}
-            onVerified={gate.onVerified}
+            onVerified={gate.onDomainVerified}
+            onCancel={gate.clear}
+          />
+        </div>
+      ) : null}
+      {gate.codeChallenge ? (
+        <div className="mt-3">
+          <OwnerCodeConfirmation
+            verificationId={gate.codeChallenge.verificationId}
+            action={gate.codeChallenge.action}
+            target={scan.target}
+            maskedEmail={gate.codeChallenge.maskedEmail}
+            emailUnavailable={gate.codeChallenge.emailUnavailable}
+            onConfirmed={gate.onCodeConfirmed}
             onCancel={gate.clear}
           />
         </div>

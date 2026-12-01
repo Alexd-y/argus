@@ -4,14 +4,17 @@ import { getStoredScan } from "@/lib/scans";
 import { getBaseUrl, getStripe } from "@/lib/stripe";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
 import { hasOwnershipProof, issueVerificationChallenge } from "@/lib/verification-store";
+import { isDomainVerificationDisabled } from "@/lib/domain-verification";
+import { redeemSubscriptionGrant } from "@/lib/subscription-confirmation";
 
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
   try {
-    const { scanId, verificationId } = (await req.json()) as {
+    const { scanId, verificationId, subscriptionGrant } = (await req.json()) as {
       scanId?: unknown;
       verificationId?: unknown;
+      subscriptionGrant?: unknown;
     };
     if (!scanId || typeof scanId !== "string") {
       return NextResponse.json({ error: "Scan ID is required" }, { status: 400 });
@@ -42,6 +45,22 @@ export async function POST(req: NextRequest) {
         },
         { status: 403 }
       );
+    }
+
+    // Second factor: an emailed owner code proves control of the email. Domain
+    // proof alone is replayable (public-derived token + persistent DNS artifact),
+    // so a verified id is not enough to open the customer's billing portal.
+    // Skipped only under the test-stand bypass.
+    if (!isDomainVerificationDisabled()) {
+      const confirmed =
+        typeof subscriptionGrant === "string" &&
+        (await redeemSubscriptionGrant(verificationId as string, subscriptionGrant, scan.email, scan.target));
+      if (!confirmed) {
+        return NextResponse.json(
+          { error: "Confirm the code we emailed you to manage billing", code: "OWNER_CONFIRMATION_REQUIRED" },
+          { status: 403 }
+        );
+      }
     }
 
     const entitlement = await getEntitlement(scan.email, scan.target);

@@ -6,7 +6,8 @@ import type { ScanData } from "@/lib/scan-types";
 import { ButtonLink, buttonClass } from "@/components/ui/Button";
 import { getTierConfig } from "@/lib/scan-tiers";
 import { DomainVerification } from "@/components/DomainVerification";
-import { useOwnershipGate } from "@/components/scan/useOwnershipGate";
+import { OwnerCodeConfirmation } from "@/components/scan/OwnerCodeConfirmation";
+import { useOwnershipGate, type OwnershipProof } from "@/components/scan/useOwnershipGate";
 
 interface ScanFailedProps {
   scan: ScanData;
@@ -23,7 +24,7 @@ export function ScanFailed({ scan }: ScanFailedProps) {
     `I'd like a Ragnarøk assessment of ${scan.target}.`
   )}`;
 
-  const doRetry = async (verificationId: string) => {
+  const doRetry = async ({ verificationId, subscriptionGrant }: OwnershipProof) => {
     const res = await fetch("/api/scans", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -35,6 +36,7 @@ export function ScanFailed({ scan }: ScanFailedProps) {
         darkWebMonitoring: scan.darkWebMonitoring,
         retest: scan.paid && scan.tier !== "free",
         verificationId,
+        subscriptionGrant,
       }),
     });
     const data = await res.json();
@@ -51,10 +53,9 @@ export function ScanFailed({ scan }: ScanFailedProps) {
     setRetrying(true);
     setError(null);
     try {
-      // Both a retest and a fresh scan require domain ownership (server enforces it).
-      await gate.run(doRetry);
-    } catch {
-      setError("Could not retry scan. Try again.");
+      // A paid retest requires domain + email ownership; a fresh (free) scan
+      // requires only domain ownership. The server enforces the right level.
+      await gate.run(doRetry, "retest", scan.paid && scan.tier !== "free");
     } finally {
       setRetrying(false);
     }
@@ -110,16 +111,30 @@ export function ScanFailed({ scan }: ScanFailedProps) {
         <p className="text-xs text-red-400">{error}</p>
       )}
 
-      {gate.challenge && (
+      {gate.error && <p className="text-xs text-red-400">{gate.error}</p>}
+      {gate.domainChallenge && (
         <div className="max-w-md mx-auto text-left">
           <DomainVerification
-            target={gate.challenge.target}
+            target={gate.domainChallenge.target}
             email={scan.email}
-            recordHost={gate.challenge.recordHost}
-            recordValue={gate.challenge.recordValue}
-            verificationId={gate.challenge.verificationId}
+            recordHost={gate.domainChallenge.recordHost}
+            recordValue={gate.domainChallenge.recordValue}
+            verificationId={gate.domainChallenge.verificationId}
             emailEnabled={scan.emailNotifications}
-            onVerified={gate.onVerified}
+            onVerified={gate.onDomainVerified}
+            onCancel={gate.clear}
+          />
+        </div>
+      )}
+      {gate.codeChallenge && (
+        <div className="max-w-md mx-auto text-left">
+          <OwnerCodeConfirmation
+            verificationId={gate.codeChallenge.verificationId}
+            action={gate.codeChallenge.action}
+            target={scan.target}
+            maskedEmail={gate.codeChallenge.maskedEmail}
+            emailUnavailable={gate.codeChallenge.emailUnavailable}
+            onConfirmed={gate.onCodeConfirmed}
             onCancel={gate.clear}
           />
         </div>
