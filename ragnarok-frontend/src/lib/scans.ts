@@ -63,6 +63,12 @@ export interface CreateScanInput {
 
 const START_DELAY_MS = 500;
 
+/** Past this much wall-clock with the backend status endpoint unreachable, a
+ * backend-driven scan is declared failed instead of polling 'running' forever.
+ * Set generously beyond the deepest backend budget (deep ~4h) so only a genuine
+ * stall trips it, never a normal long scan. */
+const BACKEND_STALL_MS = 8 * 60 * 60 * 1000;
+
 const TIER_STAGE_MS: Record<ScanTier, number> = {
   free: 8000,
   standard: 12000,
@@ -194,7 +200,17 @@ async function getBackendScan(scan: ScanRecord): Promise<ScanRecord> {
   const backendId = scan.backendScanId as string;
   const raw = await proxyGetScanStatus(backendId);
   if (!raw) {
-    // Transient backend error: keep showing progress, don't finalize.
+    // Transient backend error: keep showing progress, don't finalize — unless the
+    // status endpoint has been unreachable well past any plausible backend runtime,
+    // in which case surface a failure (and refund) rather than hang 'running' forever.
+    const elapsed = Date.now() - new Date(scan.createdAt).getTime();
+    if (elapsed > BACKEND_STALL_MS) {
+      return finalizeScan(scan, {
+        ok: false,
+        code: "scanner_error",
+        message: "The scan backend stopped responding for this scan. Please retry.",
+      });
+    }
     return { ...scan, status: scan.status === "pending" ? "pending" : "running" };
   }
 
@@ -209,10 +225,19 @@ async function getBackendScan(scan: ScanRecord): Promise<ScanRecord> {
   if (p.status !== "complete") {
     return { ...scan, status: p.status, stage: p.stage, stageIndex: p.stageIndex, progress: p.progress };
   }
-  return finalizeScan(scan, await loadOutcome(scan));
+  // Backend says complete. If the findings can't be loaded right now (a transient
+  // blip on the completion-moment fetch), keep the scan running so a later poll
+  // retries — don't burn a genuinely-successful scan into a permanent 'failed'.
+  const outcome = await loadOutcome(scan);
+  if (!outcome.ok && outcome.transient) {
+    return { ...scan, status: "running", stage: p.stage, stageIndex: p.stageIndex, progress: p.progress };
+  }
+  return finalizeScan(scan, outcome);
 }
 
-type ScanOutcome = { ok: true; results: ScanResults } | { ok: false; code: ScanErrorCode; message: string };
+type ScanOutcome =
+  | { ok: true; results: ScanResults }
+  | { ok: false; code: ScanErrorCode; message: string; transient?: boolean };
 
 /** A valid, clean (zero-finding) backend result so a successful scan with no
  * issues renders the success view instead of an error. */
@@ -249,10 +274,14 @@ async function loadBackendOutcome(scan: ScanRecord): Promise<ScanOutcome> {
   ]);
 
   if (!findingsRes.ok) {
+    // Transient fetch failure (5xx / timeout / network). Marked transient so
+    // getBackendScan keeps the scan running and retries on the next poll instead
+    // of finalizing a successful backend scan as permanently failed.
     return {
       ok: false,
       code: "findings_unavailable",
       message: "Could not load the findings for this scan right now. Please retry shortly.",
+      transient: true,
     };
   }
   if (findingsRes.findings.length === 0) {
