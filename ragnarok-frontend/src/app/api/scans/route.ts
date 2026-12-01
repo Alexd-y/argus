@@ -5,10 +5,10 @@ import { includesDarkWebMonitoring, isPaidTier } from "@/lib/scan-tiers";
 import { isValidEmail, validateTarget } from "@/lib/validation";
 import { isDomainVerificationDisabled, normalizeHostname } from "@/lib/domain-verification";
 import {
-  createVerification,
   expectedVerificationToken,
   hasOwnershipProof,
   isVerificationValid,
+  issueVerificationChallenge,
 } from "@/lib/verification-store";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
 import { consumeCredit, getScanQuota } from "@/lib/entitlements";
@@ -73,7 +73,7 @@ export async function POST(req: NextRequest) {
       // this, anyone with the shareable scan link + its email could drain the
       // owner's retest credits.
       if (!(await hasOwnershipProof(verificationId, parent.target, parent.email))) {
-        const challenge = await createVerification(parent.target, parent.email);
+        const challenge = await issueVerificationChallenge(parent.target, parent.email);
         return NextResponse.json(
           {
             error: "Verify domain ownership to retest this target",

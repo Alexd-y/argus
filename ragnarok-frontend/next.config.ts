@@ -5,8 +5,9 @@ import type { NextConfig } from "next";
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 
 const nextConfig: NextConfig = {
-  // Self-contained server bundle for the ARGUS docker image (see Dockerfile).
-  output: "standalone",
+  // The ARGUS image runs `next start` against the full node_modules (see Dockerfile):
+  // Next's standalone tracing drops transitive runtime deps under pnpm, so we do NOT
+  // use output:"standalone".
   turbopack: {
     root: projectRoot,
   },

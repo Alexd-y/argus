@@ -90,6 +90,24 @@ export async function createVerification(
   return record;
 }
 
+/**
+ * Always issues a FRESH, UNVERIFIED challenge record (new random id) for
+ * `target+email`. Use this — never `createVerification` — when building a 403
+ * ownership challenge: `createVerification` returns an already-verified record
+ * when one exists (a convenience for returning owners), and handing that id back
+ * in a challenge would let a caller replay it straight through `hasOwnershipProof`
+ * without completing any verification. The returned id is unverified, so the
+ * holder must actually prove ownership (DNS/file) before it passes the gate.
+ */
+export async function issueVerificationChallenge(
+  target: string,
+  email: string
+): Promise<DomainVerificationRecord> {
+  const record = newRecord(randomUUID(), normalizeHostname(target), email.trim().toLowerCase());
+  await getStore().put("verifications", record.id, record, expiryFor(record));
+  return record;
+}
+
 export async function getVerification(id: string): Promise<DomainVerificationRecord | null> {
   return getStore().get<DomainVerificationRecord>("verifications", id);
 }

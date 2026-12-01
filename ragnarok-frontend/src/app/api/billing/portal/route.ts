@@ -3,7 +3,7 @@ import { getEntitlement } from "@/lib/entitlements";
 import { getStoredScan } from "@/lib/scans";
 import { getBaseUrl, getStripe } from "@/lib/stripe";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
-import { createVerification, hasOwnershipProof } from "@/lib/verification-store";
+import { hasOwnershipProof, issueVerificationChallenge } from "@/lib/verification-store";
 
 export const runtime = "nodejs";
 
@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
     // travels in the shareable report link) — require proof of ownership of the
     // subscription's domain, or the test-stand bypass. Prevents the billing IDOR.
     if (!(await hasOwnershipProof(verificationId, scan.target, scan.email))) {
-      const challenge = await createVerification(scan.target, scan.email);
+      const challenge = await issueVerificationChallenge(scan.target, scan.email);
       return NextResponse.json(
         {
           error: "Verify domain ownership to manage billing",
