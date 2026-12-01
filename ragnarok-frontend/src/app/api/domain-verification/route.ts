@@ -6,6 +6,7 @@ import {
 } from "@/lib/verification-store";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
 import {
+  isDomainVerificationDisabled,
   normalizeHostname,
   verificationFileUrl,
   VERIFICATION_RELATIVE_HOST,
@@ -45,6 +46,19 @@ export async function POST(req: NextRequest) {
         : undefined;
 
     const verification = await createVerification(target, email, existing);
+
+    // Test-stand bypass: skip ownership proof entirely and treat the target as
+    // verified so the scan can start. Gated by DISABLE_DOMAIN_VERIFICATION.
+    if (isDomainVerificationDisabled()) {
+      await markVerificationVerified(verification.id);
+      return NextResponse.json({
+        required: false,
+        alreadyVerified: true,
+        verificationId: verification.id,
+        method: "bypass",
+      });
+    }
+
     const published = await verifyOwnershipToken(verification.target, verification.token);
     if (published.verified) {
       await markVerificationVerified(verification.id);

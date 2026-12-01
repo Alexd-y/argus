@@ -36,3 +36,23 @@ export function dnsNameBelongsToTarget(dnsName: string, target: string): boolean
 export function isVerificationToken(token: string): boolean {
   return token.startsWith(VERIFICATION_TXT_PREFIX) && token.length > VERIFICATION_TXT_PREFIX.length;
 }
+
+/**
+ * Test-stand escape hatch: when set, domain-ownership verification is bypassed so
+ * any target can be scanned through the UI without a DNS TXT / well-known file.
+ *
+ * DANGER: this removes the control that stops a user from scanning domains they
+ * don't own. Enable ONLY on an isolated test deployment, never in production.
+ * Read server-side (the enforcement is server-side); the NEXT_PUBLIC_ alias is
+ * accepted for parity with the legacy admin Frontend.
+ */
+export function isDomainVerificationDisabled(): boolean {
+  const v = (
+    process.env.DISABLE_DOMAIN_VERIFICATION ||
+    process.env.NEXT_PUBLIC_DISABLE_DOMAIN_VERIFICATION ||
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}

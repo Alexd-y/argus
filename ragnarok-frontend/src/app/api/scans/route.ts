@@ -3,7 +3,7 @@ import { createScan, getStoredScan, toScanResponse } from "@/lib/scans";
 import type { ScanTier } from "@/lib/scan-tiers";
 import { includesDarkWebMonitoring, isPaidTier } from "@/lib/scan-tiers";
 import { isValidEmail, validateTarget } from "@/lib/validation";
-import { normalizeHostname } from "@/lib/domain-verification";
+import { isDomainVerificationDisabled, normalizeHostname } from "@/lib/domain-verification";
 import { expectedVerificationToken, isVerificationValid } from "@/lib/verification-store";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
 import { consumeCredit, getScanQuota } from "@/lib/entitlements";
@@ -96,14 +96,16 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    const verificationDisabled = isDomainVerificationDisabled();
     const sessionOk =
       typeof verificationId === "string" &&
       (await isVerificationValid(verificationId, trimmedTarget, trimmedEmail));
-    const published = sessionOk
-      ? { verified: true }
-      : await verifyOwnershipToken(trimmedTarget, expectedVerificationToken(trimmedTarget, trimmedEmail));
+    const published =
+      sessionOk || verificationDisabled
+        ? { verified: true }
+        : await verifyOwnershipToken(trimmedTarget, expectedVerificationToken(trimmedTarget, trimmedEmail));
 
-    if (!sessionOk && !published.verified) {
+    if (!verificationDisabled && !sessionOk && !published.verified) {
       return NextResponse.json(
         { error: "Domain ownership verification required", code: "VERIFICATION_REQUIRED" },
         { status: 403 }
