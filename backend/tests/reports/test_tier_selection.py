@@ -11,7 +11,6 @@ import logging
 from types import SimpleNamespace
 
 import pytest
-
 from src.reports.bundle_enqueue import (
     DEFAULT_REPORT_TIER,
     TIER_BUNDLE,

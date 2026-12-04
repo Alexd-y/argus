@@ -95,10 +95,15 @@ def report_bundle_email(
             "text-decoration:none;padding:9px 16px;border-radius:6px;display:inline-block;"
             f'margin:0 8px 8px 0">{escape(label)}</a>'
         )
+    prepared = (
+        f" prepared for <strong>{escape(client)}</strong>"
+        if client and client != domain
+        else ""
+    )
     html = _wrap(
         f"Your {tier_name} report is ready",
         f"<p>The <strong>{escape(tier_name)}</strong> security assessment for "
-        f"<strong>{safe_domain}</strong> has finished.</p>"
+        f"<strong>{safe_domain}</strong>{prepared} has finished.</p>"
         f'<p style="margin:14px 0">{counts_html}</p>'
         f'<p style="margin:20px 0">{"".join(btns)}</p>',
     )

@@ -142,7 +142,7 @@ def _donut(doc: dict[str, Any]) -> str:
             f'{sev.title()} — {n}</div>'
         )
     svg = (
-        f'<svg width="120" height="120" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">'
+        '<svg width="120" height="120" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">'
         + "".join(segs)
         + f'<text x="{cx}" y="{cy - 2}" text-anchor="middle" font-size="22" font-weight="800" '
         f'fill="#0f172a">{sum(int(by.get(k,0) or 0) for k in ("critical","high","medium","low","info"))}</text>'
@@ -156,7 +156,7 @@ def _owner_table(doc: dict[str, Any], *, show_start: bool) -> str:
     for f in doc.get("findings", []) or []:
         owner = (f.get("remediation") or {}).get("suggestedOwner") or "Unassigned"
         sev = str(f.get("ragnarok", {}).get("severity", "info")).lower()
-        b = buckets.setdefault(owner, {k: 0 for k in ("critical", "high", "medium", "low", "info")})
+        b = buckets.setdefault(owner, dict.fromkeys(("critical", "high", "medium", "low", "info"), 0))
         b[sev if sev in b else "info"] += 1
     if not buckets:
         return ""
@@ -303,7 +303,7 @@ def _render_executive_summary(doc: dict[str, Any], *, tier: str) -> str:
         _summary_section(doc, numbered=True)
         + f'<div class="section"><h2><span class="num">2.</span>Top Weaknesses</h2><ul>{top_rows}</ul></div>'
         + _dark_web_section(doc)
-        + f'<div class="section"><h2><span class="num">3.</span>Fix Plan by Owner</h2>'
+        + '<div class="section"><h2><span class="num">3.</span>Fix Plan by Owner</h2>'
         + _owner_table(doc, show_start=(tier != "midgard"))
         + "</div>"
     )
@@ -313,7 +313,7 @@ def _render_fix_actions(doc: dict[str, Any], *, tier: str) -> str:
     findings = _sorted_findings(doc)
     cards = "".join(_finding_card(f, tier=tier, compact=True) for f in findings)
     return (
-        f'<div class="section"><h2><span class="num">1.</span>Fix Plan by Owner</h2>'
+        '<div class="section"><h2><span class="num">1.</span>Fix Plan by Owner</h2>'
         + _owner_table(doc, show_start=(tier != "midgard"))
         + "</div>"
         + f'<div class="section"><h2><span class="num">2.</span>Fix Actions</h2>{cards}</div>'

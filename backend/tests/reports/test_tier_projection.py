@@ -9,13 +9,13 @@ from __future__ import annotations
 
 from src.api.schemas import Finding
 from src.reports.generators import ReportData, ReportSummary
+from src.reports.report_bundle import ReportTier
 from src.reports.tier_classifier import (
     VISIBILITY_FULL,
     VISIBILITY_LOCKED,
     VISIBILITY_SHORT,
     classify_for_tier,
 )
-from src.reports.report_bundle import ReportTier
 
 
 def _f(fid: str, severity: str, title: str) -> Finding:

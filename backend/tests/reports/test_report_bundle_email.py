@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
 from src.notifications.email_templates import report_bundle_email
 from src.reports.generators import ReportData, ReportSummary
 from src.reports.report_pipeline import _send_bundle_email_safe

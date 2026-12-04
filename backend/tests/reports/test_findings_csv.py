@@ -46,7 +46,7 @@ def _parse(csv_text: str) -> tuple[list[str], list[dict[str, str]]]:
     reader = csv.reader(io.StringIO(body))
     rows = list(reader)
     header = rows[0]
-    data_rows = [dict(zip(header, r)) for r in rows[1:]]
+    data_rows = [dict(zip(header, r, strict=False)) for r in rows[1:]]
     return header, data_rows
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.api.schemas import Finding
 from src.reports.generators import ReportData, ReportSummary
 from src.reports.renderers.ragnarok_html import render_document_html

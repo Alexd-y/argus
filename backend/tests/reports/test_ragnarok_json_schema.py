@@ -7,7 +7,6 @@ from pathlib import Path
 
 import jsonschema
 import pytest
-
 from src.api.schemas import Finding
 from src.reports.generators import ReportData, ReportSummary
 from src.reports.renderers.ragnarok_json import (

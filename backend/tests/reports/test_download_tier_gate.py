@@ -7,13 +7,12 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from starlette.testclient import TestClient
-
 from src.api.schemas import Finding
 from src.core.config import settings
 from src.db.models import Report as ReportModel
 from src.db.models import Scan as ScanModel
 from src.reports.generators import ReportData, ReportSummary
+from starlette.testclient import TestClient
 
 _TENANT = settings.default_tenant_id
 _SCAN = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"

@@ -25,16 +25,9 @@ from src.core.tenant import get_current_tenant_id
 from src.db.models import Finding as FindingModel
 from src.db.models import Report, ReportObject
 from src.db.models import Scan as ScanModel
-from src.reports.bundle_enqueue import REPORT_DOCUMENTS, report_tier_for_scan
-from src.reports.renderers.ragnarok_csv import render_findings_csv as _ragnarok_csv
-from src.reports.renderers.ragnarok_html import render_document_html as _ragnarok_html
-from src.reports.renderers.ragnarok_html import render_document_pdf as _ragnarok_pdf
-from src.reports.renderers.ragnarok_json import render_ragnarok_json_str as _ragnarok_json
-from src.reports.renderers.ragnarok_md import render_markdown as _ragnarok_md
-from src.reports.report_bundle import ReportTier as _ReportTier
-from src.reports.tier_classifier import classify_for_tier as _classify_for_tier
 from src.db.session import async_session_factory, set_session_tenant
 from src.owasp_top10_2025 import parse_owasp_category
+from src.reports.bundle_enqueue import REPORT_DOCUMENTS, report_tier_for_scan
 from src.reports.finding_metadata import (
     normalize_confidence,
     normalize_evidence_refs,
@@ -50,12 +43,18 @@ from src.reports.generators import (
     generate_valhalla_sections_csv,
     generate_xml,
 )
+from src.reports.renderers.ragnarok_csv import render_findings_csv as _ragnarok_csv
+from src.reports.renderers.ragnarok_html import render_document_html as _ragnarok_html
+from src.reports.renderers.ragnarok_html import render_document_pdf as _ragnarok_pdf
+from src.reports.renderers.ragnarok_json import render_ragnarok_json_str as _ragnarok_json
+from src.reports.renderers.ragnarok_md import render_markdown as _ragnarok_md
 from src.reports.report_bundle import (
     ReportBundle,
     ReportFormat,
     ReportTier,
     extension_for_logical_format,
 )
+from src.reports.report_bundle import ReportTier as _ReportTier
 from src.reports.report_findings_scope import (
     load_findings_for_report,
     scan_id_hint_for_report_findings,
@@ -73,6 +72,7 @@ from src.reports.storage import download as storage_download
 from src.reports.storage import exists as storage_exists
 from src.reports.storage import get_presigned_url
 from src.reports.tenant_pdf_format import resolve_tenant_pdf_archival_format
+from src.reports.tier_classifier import classify_for_tier as _classify_for_tier
 from src.services.reporting import build_report_export_payload
 from src.storage.s3 import (
     download_by_key,
