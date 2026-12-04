@@ -23,6 +23,15 @@ from src.api.schemas import (
 from src.core.tenant import get_current_tenant_id
 from src.db.models import Finding as FindingModel
 from src.db.models import Report, ReportObject
+from src.db.models import Scan as ScanModel
+from src.reports.bundle_enqueue import REPORT_DOCUMENTS, report_tier_for_scan
+from src.reports.renderers.ragnarok_csv import render_findings_csv as _ragnarok_csv
+from src.reports.renderers.ragnarok_html import render_document_html as _ragnarok_html
+from src.reports.renderers.ragnarok_html import render_document_pdf as _ragnarok_pdf
+from src.reports.renderers.ragnarok_json import render_ragnarok_json_str as _ragnarok_json
+from src.reports.renderers.ragnarok_md import render_markdown as _ragnarok_md
+from src.reports.report_bundle import ReportTier as _ReportTier
+from src.reports.tier_classifier import classify_for_tier as _classify_for_tier
 from src.db.session import async_session_factory, set_session_tenant
 from src.owasp_top10_2025 import parse_owasp_category
 from src.reports.finding_metadata import (
@@ -349,6 +358,14 @@ async def download_report(
     ),
     regenerate: bool = Query(False, description="Force regeneration, skip cache"),
     redirect: bool = Query(False, description="Redirect to presigned URL instead of streaming"),
+    document: str | None = Query(
+        None,
+        description="fix_actions|executive_summary|full_report — required for pdf/html",
+    ),
+    schema: str = Query(
+        "ragnarok",
+        description="ragnarok (default, schema 2.1.0) | argus-legacy (deprecated legacy renderers)",
+    ),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
     """Download report in specified format. Filtered by tenant (IDOR-safe)."""
@@ -375,6 +392,109 @@ async def download_report(
             session, tenant_id, report_id, report, scan_id_hint=None
         )
         filename = f"report.{fmt}"
+
+        # --- Ragnarøk suite (§5.1): customer tier gate + on-demand render ---------
+        _RAGNAROK_FMTS = {"pdf", "html", "json", "md", "csv"}
+        if schema.lower() != "argus-legacy" and fmt in _RAGNAROK_FMTS:
+            tier_str = str(report.tier or "midgard").lower()
+            # Tier gate: a customer may download ONLY the tier bound to the scan's
+            # profile. Guessing another tier's report id returns 403 (acceptance #6).
+            if effective_scan_id:
+                scan_row = (
+                    await session.execute(
+                        select(ScanModel).where(
+                            cast(ScanModel.id, String) == effective_scan_id,
+                            cast(ScanModel.tenant_id, String) == tenant_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if scan_row is not None and tier_str != report_tier_for_scan(scan_row):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="This report tier is not available for the scan's plan.",
+                    )
+            if fmt in ("pdf", "html"):
+                doc = (document or "").strip().lower()
+                if doc not in REPORT_DOCUMENTS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "document is required for pdf/html: "
+                            "fix_actions|executive_summary|full_report"
+                        ),
+                    )
+            else:
+                doc = "full_report"
+            if not effective_scan_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Report export is unavailable: no scan linked to this report.",
+                )
+            try:
+                rd, _jctx = await build_report_export_payload(
+                    session,
+                    tenant_id=tenant_id,
+                    report_id=report_id,
+                    scan_id=effective_scan_id,
+                    tier=tier_str,
+                    include_minio=True,
+                    sync_ai=True,
+                )
+                projected = _classify_for_tier(rd, _ReportTier(tier_str))
+                ctx = {"domain": report.target}
+                if fmt == "html":
+                    body, media, ext = (
+                        _ragnarok_html(projected, tier=tier_str, document=doc, context=ctx).encode("utf-8"),
+                        "text/html; charset=utf-8",
+                        f"{doc}.html",
+                    )
+                elif fmt == "pdf":
+                    try:
+                        body, media, ext = (
+                            _ragnarok_pdf(projected, tier=tier_str, document=doc, context=ctx),
+                            "application/pdf",
+                            f"{doc}.pdf",
+                        )
+                    except RuntimeError:
+                        logger.warning(
+                            "report_pdf_backend_fallback",
+                            extra={"tier": tier_str, "document": doc, "report_id": report_id},
+                        )
+                        body, media, ext = (
+                            _ragnarok_html(projected, tier=tier_str, document=doc, context=ctx).encode("utf-8"),
+                            "text/html; charset=utf-8",
+                            f"{doc}.html",
+                        )
+                elif fmt == "json":
+                    body, media, ext = (
+                        _ragnarok_json(projected, tier=tier_str, context=ctx).encode("utf-8"),
+                        "application/json",
+                        "report.json",
+                    )
+                elif fmt == "md":
+                    body, media, ext = (
+                        _ragnarok_md(projected, tier=tier_str, context=ctx).encode("utf-8"),
+                        "text/markdown; charset=utf-8",
+                        "report.md",
+                    )
+                else:  # csv (string already carries the UTF-8 BOM)
+                    body, media, ext = (
+                        _ragnarok_csv(projected, tier=tier_str, context=ctx).encode("utf-8"),
+                        "text/csv; charset=utf-8",
+                        "findings.csv",
+                    )
+            except HTTPException:
+                raise
+            except Exception:
+                logger.exception("ragnarok_export_failed", extra={"report_id": report_id})
+                raise HTTPException(
+                    status_code=503, detail="Report export is temporarily unavailable."
+                ) from None
+            return StreamingResponse(
+                io.BytesIO(body),
+                media_type=media,
+                headers={"Content-Disposition": _attachment_content_disposition(f"report-{report_id}.{ext}")},
+            )
 
         use_cache = not regenerate
         if use_cache:

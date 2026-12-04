@@ -386,7 +386,12 @@ def test_download_report_uses_report_object_key_not_legacy_path(
         patch("src.api.routers.reports.storage_download") as mock_storage_dl,
         patch("src.api.routers.reports.upload_report_artifact") as mock_upload,
     ):
-        resp = client.get(f"/api/v1/reports/{report_id}/download?format=pdf")
+        # Legacy cache path (pre-Ragnarøk stored artifact) is reached via the
+        # schema=argus-legacy escape hatch; the default schema now renders the
+        # Ragnarøk suite on demand and requires a document for pdf.
+        resp = client.get(
+            f"/api/v1/reports/{report_id}/download?format=pdf&schema=argus-legacy"
+        )
 
     assert resp.status_code == 200
     assert resp.content.startswith(b"%PDF")

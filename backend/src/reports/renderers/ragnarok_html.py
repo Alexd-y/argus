@@ -369,4 +369,49 @@ def render_document_html(
 <main class="screen-wrap">{body}</main></body></html>"""
 
 
-__all__ = ["render_document_html", "ReportDocument"]
+def render_document_pdf(
+    data: ReportData, *, tier: str, document: str, context: dict[str, Any] | None = None
+) -> bytes:
+    """Render a document to PDF bytes from the self-contained HTML.
+
+    Prefers ChromiumBackend (full flex/grid/paged-media; baked into the backend
+    image), falling back to WeasyPrint. Raises RuntimeError with a clear message
+    if no PDF engine is available (e.g. a bare local venv) so callers can surface
+    a 503 rather than a stack trace.
+    """
+    import tempfile
+    from pathlib import Path as _Path
+
+    from src.reports import pdf_backend as _pb
+
+    html_doc = render_document_html(data, tier=tier, document=document, context=context)
+    completed = ((context or {}).get("completedAt")) or (data.created_at or "")
+
+    backends = []
+    if _pb.ChromiumBackend.is_available():
+        backends.append(_pb.ChromiumBackend())
+    if getattr(_pb, "WeasyPrintBackend", None) and _pb.WeasyPrintBackend.is_available():
+        backends.append(_pb.WeasyPrintBackend())
+    if not backends:
+        raise RuntimeError("No PDF backend available (need chromium/playwright or WeasyPrint)")
+
+    with tempfile.TemporaryDirectory() as td:
+        out = _Path(td) / f"{document}.pdf"
+        last_err: Exception | None = None
+        for backend in backends:
+            try:
+                ok = backend.render(
+                    html_content=html_doc,
+                    output_path=out,
+                    scan_completed_at=str(completed),
+                    base_url=None,
+                )
+            except Exception as exc:  # noqa: BLE001 — try the next backend
+                last_err = exc
+                continue
+            if ok and out.exists() and out.stat().st_size > 0:
+                return out.read_bytes()
+        raise RuntimeError(f"PDF render failed across backends: {last_err}")
+
+
+__all__ = ["render_document_html", "render_document_pdf", "ReportDocument"]
