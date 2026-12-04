@@ -18,6 +18,16 @@ from src.reports.renderers.ragnarok_json import build_ragnarok_json
 _BACKTICK_RUN = re.compile(r"`+")
 # Characters that would break out of / confuse a Markdown link target.
 _URL_UNSAFE = {"(": "%28", ")": "%29", "<": "%3C", ">": "%3E", " ": "%20", '"': "%22"}
+# A URL containing any of these is rejected outright (parser-differential defence).
+_URL_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f\s\\]")
+# Inline-Markdown control characters backslash-escaped in link text / plain fallbacks.
+_MD_INLINE = re.compile(r"([\\`*_\[\]()<>!#|~])")
+
+
+def _esc_inline(value: Any) -> str:
+    """Escape every inline-Markdown control char in free text (link titles, prose)."""
+    s = str(value if value is not None else "").replace("\n", " ").strip()
+    return _MD_INLINE.sub(r"\\\1", s)
 
 _TIER_LABEL = {"midgard": "Overview", "asgard": "Continuous", "valhalla": "Full Surface"}
 _NEXT_TIER = {"midgard": "Continuous", "asgard": "Full Surface"}
@@ -186,12 +196,19 @@ def _code_fence(text: str) -> str:
 
 
 def _safe_url(url: str) -> str | None:
-    """Return a percent-encoded http/https URL, or None for any other scheme."""
+    """Return a percent-encoded http/https URL, or None if unsafe.
+
+    Rejects any URL whose raw form contains control chars, whitespace or a
+    backslash (closes the urlparse-vs-Markdown parser differential), then
+    percent-encodes the remaining link-breaking characters.
+    """
     try:
         parsed = urlparse(url)
     except ValueError:
         return None
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    if _URL_FORBIDDEN.search(url):
         return None
     return "".join(_URL_UNSAFE.get(ch, ch) for ch in url)
 
@@ -201,8 +218,8 @@ def _ref_md(ref: Any) -> str:
         title = ref.get("title") or ref.get("url") or ""
         url = ref.get("url") or ""
         safe = _safe_url(str(url)) if url else None
-        return f"[{_esc(title)}]({safe})" if safe else _esc(title)
-    return _esc(ref)
+        return f"[{_esc_inline(title)}]({safe})" if safe else _esc_inline(title)
+    return _esc_inline(ref)
 
 
 def render_markdown(data: ReportData, *, tier: str, context: dict[str, Any] | None = None) -> str:

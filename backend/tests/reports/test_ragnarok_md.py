@@ -91,7 +91,10 @@ def test_safe_url_rejects_dangerous_schemes() -> None:
 
     assert _safe_url("javascript:alert(1)") is None
     assert _safe_url("data:text/html,x") is None
-    assert _safe_url("https://example.com/a b") == "https://example.com/a%20b"
-    # a dangerous reference degrades to plain text (no link target emitted).
-    out = _ref_md({"title": "evil", "url": "javascript:alert(1)"})
-    assert "(" not in out and "javascript" not in out
+    assert _safe_url("https://example.com/a b") is None  # whitespace rejected outright
+    assert _safe_url("https://example.com/path?q=1") == "https://example.com/path?q=1"
+    assert _safe_url("https://example.com/\x00evil") is None  # control char rejected
+    # a dangerous reference degrades to escaped plain text (no link target emitted).
+    out = _ref_md({"title": "evil]injection", "url": "javascript:alert(1)"})
+    assert "](" not in out and "javascript" not in out
+    assert "\\]" in out  # inline metachar in the title is escaped
