@@ -1,0 +1,189 @@
+"""Readable Markdown export (Ragnarøk §4.3).
+
+Mirrors the Full Report section order of the tier, rendered from the same
+tier-projected ragnarok document as every other format (so leak gating is
+shared). GitHub-flavoured tables, severity as text (``**CRITICAL 9.9**``),
+proof fenced in code blocks, and NO HTML.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from src.reports.generators import ReportData
+from src.reports.renderers.ragnarok_json import build_ragnarok_json
+
+_TIER_LABEL = {"midgard": "Overview", "asgard": "Continuous", "valhalla": "Full Surface"}
+_NEXT_TIER = {"midgard": "Continuous", "asgard": "Full Surface"}
+_SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "informational": 4}
+
+
+def _esc(value: Any) -> str:
+    """Escape GFM table-breaking characters in a cell."""
+    return str(value if value is not None else "").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def _sev_text(r: dict[str, Any]) -> str:
+    sev = str(r.get("severity", "")).upper()
+    score = r.get("riskScore")
+    return f"**{sev} {score}**" if score is not None else f"**{sev}**"
+
+
+def _sorted_findings(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    return sorted(
+        doc.get("findings", []) or [],
+        key=lambda f: (
+            _SEV_ORDER.get(str(f.get("ragnarok", {}).get("severity", "")).lower(), 9),
+            -float(f.get("ragnarok", {}).get("riskScore") or 0),
+            str(f.get("ragnarok", {}).get("title", "")),
+        ),
+    )
+
+
+def _render_md(doc: dict[str, Any], *, tier: str) -> str:
+    report = doc.get("report", {}) or {}
+    summary = doc.get("summary", {}) or {}
+    by_sev = summary.get("bySeverity", {}) or {}
+    lines: list[str] = []
+    a = lines.append
+
+    a(f"# External Security Assessment — {_TIER_LABEL.get(tier, tier.title())}")
+    a("")
+    a(f"**Assessment:** {_esc(report.get('assessmentName'))}  ")
+    a(f"**Client:** {_esc((report.get('client') or {}).get('name'))}  ")
+    a(f"**Domain:** {_esc((report.get('scope') or {}).get('domain'))}  ")
+    a(f"**Completed:** {_esc(report.get('completedAt'))}  ")
+    a(f"**Schema:** {doc.get('agent', {}).get('schemaVersion')}")
+    a("")
+
+    # 1. Executive Summary
+    a("## 1. Executive Summary")
+    a("")
+    a("| Severity | Count |")
+    a("| --- | ---: |")
+    for key in ("critical", "high", "medium", "low", "info"):
+        a(f"| {key.title()} | {int(by_sev.get(key, 0) or 0)} |")
+    a(f"| **Total** | **{summary.get('total', 0)}** |")
+    a("")
+    if summary.get("assessmentBasis"):
+        a(f"_{_esc(summary['assessmentBasis'])}_")
+        a("")
+
+    # 2. Findings
+    findings = _sorted_findings(doc)
+    a("## 2. Findings")
+    a("")
+    a("### 2.1 Weakness Summary")
+    a("")
+    a("| Severity | Weakness ID | Type | Title |")
+    a("| --- | --- | --- | --- |")
+    for f in findings:
+        r = f.get("ragnarok", {}) or {}
+        a(f"| {_sev_text(r)} | {_esc(r.get('weaknessId'))} | {_esc(r.get('weaknessType'))} | {_esc(r.get('title'))} |")
+    a("")
+
+    a("### 2.2 Weakness Details")
+    a("")
+    for f in findings:
+        r = f.get("ragnarok", {}) or {}
+        locked = bool((f.get("metadata", {}) or {}).get("labels", {}).get("locked"))
+        a(f"#### {_esc(r.get('weaknessId'))}: {_esc(r.get('title'))} — {_sev_text(r)}")
+        a("")
+        if locked:
+            nxt = _NEXT_TIER.get(tier, "a higher tier")
+            a(f"> _Available in {nxt}: evidence, impact and step-by-step fix._")
+            a("")
+            continue
+        if r.get("description"):
+            a(_esc_block(r["description"]))
+            a("")
+        ev = f.get("evidence")
+        if ev and ev.get("summary"):
+            a("**Evidence.** " + _esc_block(ev["summary"]))
+            a("")
+            http = ev.get("http") or []
+            if http:
+                a("```")
+                for block in http:
+                    a(str(block)[:2000])
+                a("```")
+                a("")
+        rem = f.get("remediation")
+        if rem:
+            if rem.get("solution"):
+                a("**Mitigation.** " + _esc_block(rem["solution"]))
+                a("")
+            steps = rem.get("steps") or []
+            if steps:
+                for i, step in enumerate(steps, 1):
+                    a(f"{i}. {_esc_block(step)}")
+                a("")
+            refs = rem.get("references") or []
+            if refs:
+                a("**References:** " + ", ".join(_ref_md(ref) for ref in refs))
+                a("")
+
+    # 3. Compliance Relevance (asgard/valhalla only — frameworks non-empty)
+    if doc.get("frameworks"):
+        a("## 3. Compliance Relevance")
+        a("")
+        for fw in doc["frameworks"]:
+            a(f"- **{_esc(fw.get('name'))}** ({_esc(fw.get('id'))}) — {_esc(fw.get('mappingBasis'))}")
+        a("")
+
+    # 4. Dark-Web Exposures
+    dw = doc.get("darkWeb")
+    if dw and (dw.get("exposures") or dw.get("summary")):
+        a("## 4. Dark-Web Exposures")
+        a("")
+        s = dw.get("summary") or {}
+        a(
+            f"Monitored `{_esc(dw.get('query'))}` — "
+            f"{s.get('accounts') or 0} account(s), {s.get('plaintext') or 0} plaintext, "
+            f"{s.get('hashed') or 0} hashed."
+        )
+        a("")
+        exposures = dw.get("exposures") or []
+        if exposures:
+            a("| Identity | Source | Kind | Secret (redacted) | Severity |")
+            a("| --- | --- | --- | --- | --- |")
+            for e in exposures:
+                a(
+                    f"| {_esc(e.get('identity'))} | {_esc(e.get('source'))} | {_esc(e.get('secretKind'))} "
+                    f"| `{_esc(e.get('secret'))}` | {_esc(e.get('severity'))} |"
+                )
+            a("")
+
+    # 5. Appendix — Subdomains (valhalla)
+    sd = doc.get("subdomains")
+    if sd:
+        a("## 5. Appendix — Assets & Subdomains")
+        a("")
+        a(f"{sd.get('discovered') or 0} subdomain(s) discovered for `{_esc(sd.get('target'))}`.")
+        a("")
+
+    a(f"_Schema {doc.get('agent', {}).get('schemaVersion')} · {_esc(report.get('assessmentName'))}_")
+    return "\n".join(lines) + "\n"
+
+
+def _esc_block(text: Any) -> str:
+    """Escape a prose block for Markdown body (collapse, strip HTML angle brackets)."""
+    s = str(text if text is not None else "")
+    return s.replace("<", "&lt;").replace(">", "&gt;").strip()
+
+
+def _ref_md(ref: Any) -> str:
+    if isinstance(ref, dict):
+        title = ref.get("title") or ref.get("url") or ""
+        url = ref.get("url") or ""
+        return f"[{_esc(title)}]({url})" if url else _esc(title)
+    return _esc(ref)
+
+
+def render_markdown(data: ReportData, *, tier: str, context: dict[str, Any] | None = None) -> str:
+    """Render the tier's readable Markdown report from a projected ReportData."""
+    doc = build_ragnarok_json(data, tier=tier, context=context)
+    return _render_md(doc, tier=(tier or "midgard").strip().lower())
+
+
+__all__ = ["render_markdown"]
