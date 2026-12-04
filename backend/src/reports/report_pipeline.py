@@ -1455,6 +1455,93 @@ def _align_valhalla_wstg_display(
         d["coverage_pct"] = auth
 
 
+_REPORT_EMAIL_OPTION_PREFIX = "_argus_report_email"
+
+
+async def _send_bundle_email_safe(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    scan_id: str,
+    report_id: str,
+    tier: str,
+    release_status: str,
+    report_data: Any,
+) -> None:
+    """R-02 §5.2 — send the bundle-ready email once, after a successful render.
+
+    Fires only for a ``ready``/``draft`` bundle (the files exist + are downloadable);
+    logs ``report_email_skipped_generation_failed`` and sends nothing on failure.
+    Recipient is ``Scan.email`` (skips the unknown/placeholder + invalid addresses).
+    Idempotent per (scan, bundle) via a ``Scan.options`` flag so a re-render never
+    re-sends. NEVER raises — email problems must not break report generation.
+    """
+    try:
+        if release_status not in ("ready", "draft"):
+            logger.info(
+                "report_email_skipped_generation_failed",
+                extra={"event": "report_email_skipped_generation_failed", "scan_id": scan_id},
+            )
+            return
+        from sqlalchemy import String as _String
+        from sqlalchemy import cast as _cast
+
+        from src.db.models import Report as _Report
+        from src.db.models import Scan as _Scan
+        from src.notifications.resend import notify_report_bundle_ready
+
+        scan = (
+            await session.execute(
+                select(_Scan).where(
+                    _cast(_Scan.id, _String) == scan_id,
+                    _cast(_Scan.tenant_id, _String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if scan is None:
+            return
+        recipient = (getattr(scan, "email", "") or "").strip()
+        if not recipient or "@" not in recipient or recipient.lower() == "unknown@argus.local":
+            return
+
+        report = (
+            await session.execute(select(_Report).where(cast(_Report.id, String) == report_id))
+        ).scalar_one_or_none()
+        meta = getattr(report, "report_metadata", None) or {}
+        bundle_id = str(meta.get("bundle_id") or report_id)
+        email_key = f"{_REPORT_EMAIL_OPTION_PREFIX}:{bundle_id}"
+        opts = dict(getattr(scan, "options", None) or {})
+        if opts.get(email_key):
+            return  # already sent for this bundle (idempotent)
+
+        summary = getattr(report_data, "summary", None)
+        counts = {
+            k: int(getattr(summary, k, 0) or 0)
+            for k in ("critical", "high", "medium", "low", "info")
+        }
+        domain = str(getattr(report_data, "target", "") or getattr(scan, "target_url", "") or "")
+
+        # Mark sent BEFORE dispatch so a transient double-call cannot double-send.
+        opts[email_key] = True
+        scan.options = opts
+        await session.commit()
+
+        await notify_report_bundle_ready(
+            to_email=recipient,
+            tier=tier,
+            domain=domain,
+            client=domain,
+            scan_id=scan_id,
+            report_id=report_id,
+            counts=counts,
+        )
+    except Exception:  # noqa: BLE001 — email is fire-and-forget; never break the pipeline
+        logger.warning(
+            "report_bundle_email_failed",
+            extra={"event": "report_bundle_email_failed", "scan_id": scan_id},
+        )
+
+
 async def run_generate_report_pipeline(
     session: AsyncSession,
     *,
@@ -1804,6 +1891,18 @@ async def run_generate_report_pipeline(
             .values(generation_status=release_status, last_error_message=release_error)
         )
         await session.commit()
+
+        # R-02 §5.2 — fire the bundle-ready email HERE (after every file is stored and
+        # the gates have run), not at scan completion, so the emailed links resolve.
+        await _send_bundle_email_safe(
+            session,
+            tenant_id=tenant_id,
+            scan_id=scan_id,
+            report_id=report_id,
+            tier=tier_str,
+            release_status=release_status,
+            report_data=report_data,
+        )
 
         completed: dict[str, Any] = {
             "status": "completed" if release_status == "ready" else "draft",
