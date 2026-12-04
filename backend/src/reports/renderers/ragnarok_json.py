@@ -1,0 +1,326 @@
+"""Ragnarøk machine export (schema 2.1.0) — PROMPT-ragnarok-report-suite §4.1.
+
+Builds the canonical ``ragnarok`` JSON from a tier-projected :class:`ReportData`.
+Every value comes from the projected data or ``ragnarok_mapping``; nothing is
+invented. Tier gating is read from ``data.finding_visibility`` and the tier:
+
+* fields a tier does not grant are emitted as ``null`` (objects) / ``[]`` (lists);
+* locked findings carry ``metadata.labels.locked = true`` and null paid blocks;
+* ``raw`` is always ``null`` except Valhalla;
+* ``darkWeb.exposures[].secret`` is always redacted.
+
+Validated against ``schema/ragnarok-2.1.0.schema.json`` in tests.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from src.reports import ragnarok_mapping as rm
+from src.reports.generators import ReportData
+from src.reports.tier_classifier import VISIBILITY_FULL, VISIBILITY_LOCKED
+
+SCHEMA_VERSION = "2.1.0"
+_ASSESSMENT_TYPE = "external-compliance-control-assessment"
+_TIERS_WITH_COMPLIANCE = frozenset({"asgard", "valhalla"})
+_TIERS_WITH_SUBDOMAINS = frozenset({"valhalla"})
+_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schema" / "ragnarok-2.1.0.schema.json"
+
+_NOT_ASSESSED = "Not assessed"
+
+
+def load_schema() -> dict[str, Any]:
+    """Load the bundled JSON Schema (for validation in tests / callers)."""
+    return json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+
+def _g(f: Any, name: str, default: Any = None) -> Any:
+    if isinstance(f, dict):
+        return f.get(name, default)
+    return getattr(f, name, default)
+
+
+def _as_list(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def redact_secret(secret: str | None, kind: str | None = None) -> str | None:
+    """Mask a leaked secret the same way the PDF does (never full plaintext).
+
+    Hashes keep a readable prefix then an ellipsis (``5baa61e4c9b9…``); anything
+    else shows the first two chars, bullets, and the last two (``Sp••••••••23``).
+    """
+    if not secret:
+        return secret
+    s = str(secret)
+    if (kind or "").strip().lower() in ("hash", "hashed"):
+        head = s[:12]
+        return f"{head}…" if len(s) > 12 else s
+    if len(s) <= 4:
+        return "••••"
+    return f"{s[:2]}{'•' * max(4, len(s) - 4)}{s[-2:]}"
+
+
+# --------------------------------------------------------------------------- #
+# Finding block builders
+# --------------------------------------------------------------------------- #
+def _target_block(f: Any) -> dict[str, Any]:
+    host = _g(f, "affected_asset") or _g(f, "affected_endpoint")
+    return {
+        "assetId": _g(f, "asset_id"),
+        "host": host,
+        "hostname": host,
+        "ipAddress": _g(f, "ip_address"),
+        "port": _g(f, "port"),
+        "protocol": _g(f, "protocol"),
+        "scheme": _g(f, "scheme"),
+        "url": _g(f, "affected_endpoint"),
+        "path": _g(f, "affected_parameter"),
+        "resource": _g(f, "affected_asset"),
+    }
+
+
+def _classification_block(f: Any, *, with_frameworks: bool) -> dict[str, Any]:
+    cwe = _g(f, "cwe")
+    cve = _g(f, "cve")
+    owasp = _g(f, "owasp_category")
+    return {
+        "owasp": _as_list(owasp),
+        "cwe": _as_list(cwe),
+        "wasc": [],
+        "cve": _as_list(cve),
+        "tags": _as_list(_g(f, "tags")),
+        "frameworkMappings": rm.framework_mappings(f) if with_frameworks else None,
+        "impactTypes": _as_list(_g(f, "observed_impact")) if _g(f, "observed_impact") else [],
+    }
+
+
+def _evidence_block(f: Any) -> dict[str, Any]:
+    poc = _g(f, "proof_of_concept") or {}
+    return {
+        "summary": _g(f, "observed_impact") or _g(f, "description"),
+        "matcher": _g(f, "title"),
+        "matchedAt": _g(f, "affected_asset") or _g(f, "affected_endpoint"),
+        "parameter": _g(f, "affected_parameter"),
+        "extractedResults": _as_list(poc.get("extracted") if isinstance(poc, dict) else None),
+        "http": [b for b in (_g(f, "raw_request"), _g(f, "raw_response")) if b],
+        "assessmentMethod": _as_list(_g(f, "tool_name")) if _g(f, "tool_name") else [],
+    }
+
+
+def _remediation_block(f: Any) -> dict[str, Any]:
+    steps_raw = _g(f, "reproducible_steps") or ""
+    steps = [s.strip() for s in str(steps_raw).splitlines() if s.strip()] if steps_raw else []
+    refs = _as_list(_g(f, "references"))
+    return {
+        "solution": _g(f, "recommendation") or _g(f, "remediation"),
+        "steps": steps,
+        "suggestedOwner": rm.suggested_owner(f),
+        "validation": _g(f, "acceptance_criteria") or _g(f, "verification_command"),
+        "priorityRationale": _g(f, "observed_impact"),
+        "references": refs,
+    }
+
+
+def _finding_block(f: Any, *, tenant_id: str | None, tier: str, visibility: str) -> dict[str, Any]:
+    is_full = visibility == VISIBILITY_FULL
+    is_locked = visibility == VISIBILITY_LOCKED
+    with_frameworks = tier in _TIERS_WITH_COMPLIANCE
+    severity = str(_g(f, "severity", "info") or "info").lower()
+    desc = None if is_locked else (_g(f, "description") or None)
+
+    ragnarok = {
+        "title": _g(f, "title") or "Untitled finding",
+        "weaknessId": rm.weakness_id(tenant_id, f),
+        "weaknessType": rm.weakness_type(f),
+        "description": desc,
+        "summary": None if is_locked else (desc[:200] if desc else None),
+        "severity": severity,
+        "status": "open",
+        "category": rm.category_slug(f),
+        "impact": _g(f, "observed_impact") if is_full else None,
+        "recommendation": _g(f, "recommendation") if is_full else None,
+        "confidence": _g(f, "confidence"),
+        "riskScore": rm.risk_score(f),
+        "isDuplicate": bool(_g(f, "dedup_status") == "duplicate"),
+        "duplicateOf": None,
+        "falsePositiveProbability": None,
+    }
+
+    return {
+        "id": _g(f, "finding_id") or rm.weakness_id(tenant_id, f),
+        "ragnarok": ragnarok,
+        "source": {
+            "provider": "argus",
+            "name": _g(f, "tool_name") or "ARGUS",
+            "type": "external-scan",
+            "version": _g(f, "tool_version"),
+            "findingId": _g(f, "finding_id"),
+        },
+        "target": _target_block(f),
+        "classification": _classification_block(f, with_frameworks=with_frameworks),
+        # Proof / fix are PAID: only full findings expose them.
+        "evidence": _evidence_block(f) if is_full else None,
+        "remediation": _remediation_block(f) if is_full else None,
+        "assessment": {
+            "findingType": "external-security-observation",
+            "complianceConclusion": "requires-review",
+        }
+        if with_frameworks
+        else None,
+        "timestamps": {
+            "firstSeenAt": _g(f, "timestamp_utc"),
+            "lastSeenAt": _g(f, "timestamp_utc"),
+        },
+        # raw is Valhalla-only.
+        "raw": None,
+        "metadata": {
+            "schemaVersion": SCHEMA_VERSION,
+            "normalizedBy": "argus",
+            "synthetic": False,
+            "labels": {"locked": is_locked},
+        },
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Top-level builder
+# --------------------------------------------------------------------------- #
+def _dark_web_block(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not raw or not isinstance(raw, dict):
+        return None
+    summary_src = raw.get("summary") if isinstance(raw.get("summary"), dict) else raw
+    summary = {
+        "accounts": _int_or_none(summary_src.get("accounts") or raw.get("total_tracked")),
+        "sources": _int_or_none(summary_src.get("sources")),
+        "plaintext": _int_or_none(summary_src.get("plaintext")),
+        "hashed": _int_or_none(summary_src.get("hashed")),
+    }
+    exposures: list[dict[str, Any]] = []
+    for row in _as_list(raw.get("exposures") or raw.get("rows")):
+        if not isinstance(row, dict):
+            continue
+        exposures.append(
+            {
+                "id": row.get("id"),
+                "identity": row.get("identity"),
+                "identityKind": row.get("identityKind") or row.get("exposure_type"),
+                "source": row.get("source") or row.get("source_ref"),
+                "breachedAt": row.get("breachedAt") or row.get("breached_at"),
+                "exposed": _as_list(row.get("exposed")),
+                "secretKind": row.get("secretKind") or row.get("secret_kind"),
+                "algorithm": row.get("algorithm"),
+                "secret": redact_secret(row.get("secret"), row.get("secretKind") or row.get("secret_kind")),
+                "severity": row.get("severity"),
+                "notes": row.get("notes") or row.get("summary"),
+            }
+        )
+    return {
+        "monitored": bool(raw.get("monitored", True)),
+        "query": raw.get("query") or raw.get("monitored_domain"),
+        "exposuresFound": bool(exposures),
+        "summary": summary,
+        "exposures": exposures,
+    }
+
+
+def build_ragnarok_json(
+    data: ReportData,
+    *,
+    tier: str,
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the full ragnarok 2.1.0 export dict from projected ``data``."""
+    ctx = dict(context or {})
+    tier = (tier or "midgard").strip().lower()
+    tenant_id = data.tenant_id
+    visibility = data.finding_visibility or {}
+    findings = list(data.findings or [])
+
+    sev = data.summary
+    by_sev = {
+        "critical": int(getattr(sev, "critical", 0) or 0),
+        "high": int(getattr(sev, "high", 0) or 0),
+        "medium": int(getattr(sev, "medium", 0) or 0),
+        "low": int(getattr(sev, "low", 0) or 0),
+        "info": int(getattr(sev, "info", 0) or 0),
+    }
+    domain = ctx.get("domain") or data.target or _NOT_ASSESSED
+    # dark_web_monitoring is already tier-projected (None for free Midgard unless the
+    # dark-web add-on was purchased), so we just render whatever survived projection.
+    dark_web = _dark_web_block(data.dark_web_monitoring)
+
+    finding_objs = [
+        _finding_block(
+            f,
+            tenant_id=tenant_id,
+            tier=tier,
+            visibility=visibility.get(_g(f, "finding_id", "") or "", VISIBILITY_FULL),
+        )
+        for f in findings
+    ]
+
+    subdomains = None
+    if tier in _TIERS_WITH_SUBDOMAINS and ctx.get("subdomains"):
+        sd = ctx["subdomains"]
+        subdomains = {
+            "target": sd.get("target") or domain,
+            "discovered": _int_or_none(sd.get("discovered")),
+            "method": _as_list(sd.get("method")),
+            "hosts": _as_list(sd.get("hosts")),
+        }
+
+    return {
+        "agent": {
+            "name": "ragnarok",
+            "schemaVersion": SCHEMA_VERSION,
+            "assessmentType": _ASSESSMENT_TYPE,
+        },
+        "report": {
+            "title": "External Security Assessment",
+            "assessmentName": ctx.get("assessmentName") or f"{domain} External Assessment",
+            "client": {"name": ctx.get("clientName") or domain},
+            "initiatedBy": ctx.get("initiatedBy"),
+            "startedAt": ctx.get("startedAt") or data.created_at,
+            "completedAt": ctx.get("completedAt") or data.created_at,
+            "durationSeconds": _int_or_none(ctx.get("durationSeconds")),
+            "scope": {
+                "domain": domain,
+                "hostsAssessed": _int_or_none(ctx.get("hostsAssessed")),
+            },
+        },
+        "summary": {
+            "total": len(findings),
+            "open": len(findings),
+            "bySeverity": by_sev,
+            "subdomainsDiscovered": _int_or_none(ctx.get("subdomainsDiscovered")),
+            "darkWebExposures": len(dark_web["exposures"]) if dark_web else 0,
+            "assessmentBasis": ctx.get("assessmentBasis")
+            or "Unauthenticated external security observations.",
+            "note": ctx.get("note"),
+        },
+        "frameworks": rm.top_level_frameworks() if tier in _TIERS_WITH_COMPLIANCE else [],
+        "findings": finding_objs,
+        "subdomains": subdomains,
+        "darkWeb": dark_web,
+    }
+
+
+def render_ragnarok_json_str(data: ReportData, *, tier: str, context: dict[str, Any] | None = None) -> str:
+    return json.dumps(build_ragnarok_json(data, tier=tier, context=context), indent=2, ensure_ascii=False)
+
+
+__all__ = ["build_ragnarok_json", "render_ragnarok_json_str", "load_schema", "redact_secret", "SCHEMA_VERSION"]
