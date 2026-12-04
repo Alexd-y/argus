@@ -139,7 +139,48 @@ def test_valhalla_subdomains_present() -> None:
         assert f["metadata"]["labels"]["locked"] is False
 
 
+def test_no_raw_proof_leak_below_valhalla() -> None:
+    """Raw request/response, PoC and verification commands are Valhalla-only; they
+    must not appear in rendered Midgard/Asgard JSON bytes (leak contract §6.4)."""
+    import json as _json
+
+    raw_req = "GET /SENTINEL-RAW-REQUEST HTTP/1.1"
+    raw_resp = "HTTP/1.1 200 SENTINEL-RAW-RESPONSE"
+    vcmd = "curl --SENTINEL-VERIFY https://x.test"
+    data = ReportData(
+        report_id="r1",
+        target="x.test",
+        tenant_id="t1",
+        summary=ReportSummary(critical=1, high=0, medium=0, low=0, info=0),
+        findings=[
+            Finding(
+                finding_id="idc",
+                severity="critical",
+                title="Critical RDP exposed to the internet",
+                description="d",
+                raw_request=raw_req,
+                raw_response=raw_resp,
+                verification_command=vcmd,
+                reproducible_steps="1. SENTINEL-STEP",
+                proof_of_concept={"reproducer": vcmd},
+            )
+        ],
+        technologies=[],
+    )
+    for tier, rt in (
+        ("midgard", ReportTier.MIDGARD),
+        ("asgard", ReportTier.ASGARD),
+    ):
+        blob = _json.dumps(build_ragnarok_json(classify_for_tier(data, rt), tier=tier))
+        for sentinel in ("SENTINEL-RAW-REQUEST", "SENTINEL-RAW-RESPONSE", "SENTINEL-VERIFY", "SENTINEL-STEP"):
+            assert sentinel not in blob, f"{sentinel} leaked into {tier}"
+    # Valhalla is allowed to carry the raw proof.
+    vblob = _json.dumps(build_ragnarok_json(classify_for_tier(data, ReportTier.VALHALLA), tier="valhalla"))
+    assert "SENTINEL-RAW-REQUEST" in vblob
+
+
 def test_redact_secret_forms() -> None:
     assert redact_secret("5baa61e4c9b93f3f1234", "hash").endswith("…")
-    assert redact_secret("Sup3rSecret23", "plaintext") == "Su•••••••••23"
+    assert redact_secret("Sup3rSecret23", "plaintext") == "Su••••••••23"
+    assert redact_secret("short", "plaintext") == "••••••••"  # short → fully masked
     assert redact_secret(None) is None

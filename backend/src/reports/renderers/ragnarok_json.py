@@ -67,11 +67,15 @@ def redact_secret(secret: str | None, kind: str | None = None) -> str | None:
         return secret
     s = str(secret)
     if (kind or "").strip().lower() in ("hash", "hashed"):
-        head = s[:12]
-        return f"{head}…" if len(s) > 12 else s
-    if len(s) <= 4:
-        return "••••"
-    return f"{s[:2]}{'•' * max(4, len(s) - 4)}{s[-2:]}"
+        # A hash is a one-way digest, not the plaintext secret; the reference shows
+        # a short prefix. Only reveal a prefix for a clearly-hash-length value.
+        return f"{s[:12]}…" if len(s) >= 16 else "••••••••"
+    # Plaintext: fully mask anything short; for longer values show at most 2 lead +
+    # 2 trail with a FIXED bullet run so the exact length is never disclosed
+    # (matches the reference form ``Sp••••••••23``).
+    if len(s) < 10:
+        return "••••••••"
+    return f"{s[:2]}{'•' * 8}{s[-2:]}"
 
 
 # --------------------------------------------------------------------------- #
@@ -108,36 +112,51 @@ def _classification_block(f: Any, *, with_frameworks: bool) -> dict[str, Any]:
     }
 
 
-def _evidence_block(f: Any) -> dict[str, Any]:
+def _evidence_block(f: Any, *, raw_ok: bool) -> dict[str, Any]:
+    """Evidence block. Raw request/response and tool-extracted results are deep
+    proof — Valhalla-only (``raw_ok``). Asgard / Midgard-teaser get the safe
+    summary fields only (never raw_request/raw_response/proof_of_concept)."""
     poc = _g(f, "proof_of_concept") or {}
     return {
         "summary": _g(f, "observed_impact") or _g(f, "description"),
         "matcher": _g(f, "title"),
         "matchedAt": _g(f, "affected_asset") or _g(f, "affected_endpoint"),
         "parameter": _g(f, "affected_parameter"),
-        "extractedResults": _as_list(poc.get("extracted") if isinstance(poc, dict) else None),
-        "http": [b for b in (_g(f, "raw_request"), _g(f, "raw_response")) if b],
+        "extractedResults": _as_list(poc.get("extracted") if isinstance(poc, dict) else None)
+        if raw_ok
+        else [],
+        "http": [b for b in (_g(f, "raw_request"), _g(f, "raw_response")) if b] if raw_ok else [],
         "assessmentMethod": _as_list(_g(f, "tool_name")) if _g(f, "tool_name") else [],
     }
 
 
-def _remediation_block(f: Any) -> dict[str, Any]:
+def _remediation_block(f: Any, *, steps_ok: bool) -> dict[str, Any]:
+    """Remediation block. Numbered step lists + raw verification commands are
+    Valhalla-only (``steps_ok``); Asgard gets the solution paragraph + a safe
+    (acceptance-criteria) validation line, never a raw command."""
     steps_raw = _g(f, "reproducible_steps") or ""
-    steps = [s.strip() for s in str(steps_raw).splitlines() if s.strip()] if steps_raw else []
-    refs = _as_list(_g(f, "references"))
+    steps = (
+        [s.strip() for s in str(steps_raw).splitlines() if s.strip()]
+        if (steps_raw and steps_ok)
+        else []
+    )
+    validation = _g(f, "acceptance_criteria")
+    if steps_ok and not validation:
+        validation = _g(f, "verification_command")
     return {
         "solution": _g(f, "recommendation") or _g(f, "remediation"),
         "steps": steps,
         "suggestedOwner": rm.suggested_owner(f),
-        "validation": _g(f, "acceptance_criteria") or _g(f, "verification_command"),
+        "validation": validation,
         "priorityRationale": _g(f, "observed_impact"),
-        "references": refs,
+        "references": _as_list(_g(f, "references")),
     }
 
 
 def _finding_block(f: Any, *, tenant_id: str | None, tier: str, visibility: str) -> dict[str, Any]:
     is_full = visibility == VISIBILITY_FULL
     is_locked = visibility == VISIBILITY_LOCKED
+    is_valhalla = tier == "valhalla"
     with_frameworks = tier in _TIERS_WITH_COMPLIANCE
     severity = str(_g(f, "severity", "info") or "info").lower()
     desc = None if is_locked else (_g(f, "description") or None)
@@ -172,9 +191,10 @@ def _finding_block(f: Any, *, tenant_id: str | None, tier: str, visibility: str)
         },
         "target": _target_block(f),
         "classification": _classification_block(f, with_frameworks=with_frameworks),
-        # Proof / fix are PAID: only full findings expose them.
-        "evidence": _evidence_block(f) if is_full else None,
-        "remediation": _remediation_block(f) if is_full else None,
+        # Proof / fix are PAID: only "full" findings expose them, and raw proof /
+        # numbered steps are further gated to Valhalla (see block builders).
+        "evidence": _evidence_block(f, raw_ok=is_valhalla) if is_full else None,
+        "remediation": _remediation_block(f, steps_ok=is_valhalla) if is_full else None,
         "assessment": {
             "findingType": "external-security-observation",
             "complianceConclusion": "requires-review",
@@ -247,8 +267,16 @@ def build_ragnarok_json(
     ctx = dict(context or {})
     tier = (tier or "midgard").strip().lower()
     tenant_id = data.tenant_id
-    visibility = data.finding_visibility or {}
+    # finding_visibility is None only for an UNPROJECTED ReportData (admin/raw path)
+    # → treat as all-full. When the map EXISTS, a finding missing from it fails
+    # CLOSED to locked (never leak paid detail for an unmapped finding).
+    vmap = data.finding_visibility
     findings = list(data.findings or [])
+
+    def _visibility_for(f: Any) -> str:
+        if vmap is None:
+            return VISIBILITY_FULL
+        return vmap.get(_g(f, "finding_id", "") or "", VISIBILITY_LOCKED)
 
     sev = data.summary
     by_sev = {
@@ -264,12 +292,7 @@ def build_ragnarok_json(
     dark_web = _dark_web_block(data.dark_web_monitoring)
 
     finding_objs = [
-        _finding_block(
-            f,
-            tenant_id=tenant_id,
-            tier=tier,
-            visibility=visibility.get(_g(f, "finding_id", "") or "", VISIBILITY_FULL),
-        )
+        _finding_block(f, tenant_id=tenant_id, tier=tier, visibility=_visibility_for(f))
         for f in findings
     ]
 

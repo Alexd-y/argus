@@ -100,6 +100,7 @@ VISIBILITY_LOCKED: Final[str] = "locked"
 #: Locked card header. Keys absent from the model are skipped.
 _LOCKED_CLEAR: Final[dict[str, Any]] = {
     "description": "",
+    "recommendation": None,
     "exploit_summary": None,
     "proof_of_concept": None,
     "reproducible_steps": None,
