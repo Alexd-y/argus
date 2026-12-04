@@ -93,11 +93,14 @@ def test_report_generate_all_request_empty_formats_list_invalid() -> None:
         ReportGenerateAllRequest.model_validate({"formats": []})
 
 
-def _session_factory_for_generate_all() -> tuple:
+def _session_factory_for_generate_all(scan_profile: str | None = None) -> tuple:
     scan_result = MagicMock()
     mock_scan = MagicMock()
     mock_scan.target_url = "https://example.com"
     mock_scan.options = None
+    # R-01: the single rendered tier is bound to scan_profile (quick/light/deep).
+    # ``None`` exercises the fail-closed default (midgard).
+    mock_scan.scan_profile = scan_profile
     scan_result.scalar_one_or_none.return_value = mock_scan
     added: list[ReportModel] = []
 
@@ -127,12 +130,14 @@ def _session_factory_for_generate_all() -> tuple:
     return factory, added
 
 
-def test_post_generate_all_creates_twelve_rows_and_enqueues_task(
+def test_post_generate_all_creates_single_tier_bundle(
     client: TestClient,
 ) -> None:
+    """R-01: a scan renders EXACTLY ONE tier bound to its scan_profile (deep→valhalla).
+    One Report row carries the five bundle formats + the three documents."""
     scan_id = str(uuid.uuid4())
     tenant_id = "00000000-0000-0000-0000-000000000001"
-    factory, added = _session_factory_for_generate_all()
+    factory, added = _session_factory_for_generate_all(scan_profile="deep")
     celery_result = MagicMock()
     celery_result.id = "task-generate-all-1"
 
@@ -145,30 +150,34 @@ def test_post_generate_all_creates_twelve_rows_and_enqueues_task(
 
     assert resp.status_code == 202, resp.text
     body = resp.json()
-    assert body["count"] == 12
-    assert len(body["report_ids"]) == 12
-    assert len(added) == 12
+    assert body["count"] == 1
+    assert len(body["report_ids"]) == 1
+    assert len(added) == 1
     assert body.get("task_id") == "task-generate-all-1"
-    bundle_ids = {row.report_metadata.get("bundle_id") for row in added if row.report_metadata}
-    assert len(bundle_ids) == 1
-    bundle_id = bundle_ids.pop()
-    assert bundle_id == body["bundle_id"]
-    assert all(row.report_metadata.get("generate_all") is True for row in added)
-    tiers = {row.tier for row in added}
-    assert tiers == {"midgard", "asgard", "valhalla"}
-    fmt_lists = [tuple(row.requested_formats or []) for row in added]
-    assert all(len(fl) == 1 for fl in fmt_lists)
+    row = added[0]
+    assert row.tier == "valhalla"
+    assert row.document == "full_report"
+    assert (row.report_metadata or {}).get("generate_all") is True
+    assert (row.report_metadata or {}).get("bundle_id") == body["bundle_id"]
+    assert list((row.report_metadata or {}).get("documents") or []) == [
+        "fix_actions",
+        "executive_summary",
+        "full_report",
+    ]
+    # Bundle shape (§1): the five bundle formats — xml dropped from the default six.
+    assert set(row.requested_formats or []) == {"pdf", "html", "json", "md", "csv"}
     mock_task.delay.assert_called_once()
     a0, a1, a2, a3 = mock_task.delay.call_args[0]
     assert a0 == tenant_id
     assert a1 == scan_id
-    assert a2 == bundle_id
+    assert a2 == body["bundle_id"]
     assert a3 == body["report_ids"]
 
 
-def test_post_generate_all_custom_formats_count(client: TestClient) -> None:
+def test_post_generate_all_custom_formats_single_tier(client: TestClient) -> None:
+    """Custom formats on a light scan → one asgard row carrying exactly those formats."""
     scan_id = str(uuid.uuid4())
-    factory, added = _session_factory_for_generate_all()
+    factory, added = _session_factory_for_generate_all(scan_profile="light")
     celery_result = MagicMock()
     celery_result.id = "t2"
 
@@ -183,13 +192,16 @@ def test_post_generate_all_custom_formats_count(client: TestClient) -> None:
         )
 
     assert resp.status_code == 202
-    assert resp.json()["count"] == 6
-    assert len(added) == 6
+    assert resp.json()["count"] == 1
+    assert len(added) == 1
+    assert added[0].tier == "asgard"
+    assert list(added[0].requested_formats or []) == ["pdf", "html"]
 
 
-def test_post_generate_all_formats_null_uses_default_twelve(client: TestClient) -> None:
+def test_post_generate_all_formats_null_uses_bundle_default(client: TestClient) -> None:
+    """formats:null → the five-format bundle default (xml dropped), single quick→midgard row."""
     scan_id = str(uuid.uuid4())
-    factory, added = _session_factory_for_generate_all()
+    factory, added = _session_factory_for_generate_all(scan_profile="quick")
     celery_result = MagicMock()
     celery_result.id = "t-null"
 
@@ -204,8 +216,10 @@ def test_post_generate_all_formats_null_uses_default_twelve(client: TestClient) 
         )
 
     assert resp.status_code == 202, resp.text
-    assert resp.json()["count"] == 12
-    assert len(added) == 12
+    assert resp.json()["count"] == 1
+    assert len(added) == 1
+    assert added[0].tier == "midgard"
+    assert set(added[0].requested_formats or []) == {"pdf", "html", "json", "md", "csv"}
 
 
 def test_post_generate_all_empty_formats_array_rejected(app) -> None:
@@ -283,7 +297,8 @@ def test_post_generate_all_distinct_bundles_per_request(client: TestClient) -> N
         assert {row.report_metadata.get("bundle_id") for row in added} == {data["bundle_id"]}
 
     assert bundles[0] != bundles[1]
-    assert len(set(all_ids)) == 24
+    # R-01: one report_id per request (single tier) → 2 distinct ids across 2 requests.
+    assert len(set(all_ids)) == 2
 
 
 def _session_factory_download_with_report_object(
@@ -468,19 +483,17 @@ def test_normalize_generation_formats_requested_formats_string_scalar() -> None:
 
 
 @pytest.mark.asyncio
-async def test_enqueue_generate_all_bundle_creates_one_row_per_tier() -> None:
-    """ONE Report row per tier (3 rows), each carrying ALL its formats — the pipeline
-    renders every requested format from a single row, so a scan ends with exactly one
-    report_id per tier instead of one per (tier×format)."""
+async def test_enqueue_generate_all_bundle_single_tier() -> None:
+    """R-01: exactly ONE Report row, bound to scan_profile (deep→valhalla), carrying
+    the bundle formats + the three documents. Admin may override with explicit tiers."""
     from src.reports.bundle_enqueue import (
-        GENERATE_ALL_REPORT_TIERS,
-        VALHALLA_REPORT_FORMATS,
+        REPORT_DOCUMENTS,
         enqueue_generate_all_bundle,
     )
 
     tenant_id = "00000000-0000-0000-0000-000000000001"
     scan_id = str(uuid.uuid4())
-    factory, added = _session_factory_for_generate_all()
+    factory, added = _session_factory_for_generate_all(scan_profile="deep")
     async with factory() as session:
         out = await enqueue_generate_all_bundle(
             session,
@@ -491,26 +504,35 @@ async def test_enqueue_generate_all_bundle_creates_one_row_per_tier() -> None:
         )
     assert out is not None
     _bundle_id, rids = out
-    assert len(rids) == len(GENERATE_ALL_REPORT_TIERS)  # one report_id per tier
-    assert len(added) == len(GENERATE_ALL_REPORT_TIERS)
-    by_tier = {row.tier: row for row in added}
-    assert set(by_tier) == {"midgard", "asgard", "valhalla"}
-    # Valhalla is pinned to its four-format contract; others carry the requested set.
-    assert tuple(by_tier["valhalla"].requested_formats or []) == VALHALLA_REPORT_FORMATS
-    assert list(by_tier["midgard"].requested_formats or []) == list(DEFAULT_GENERATE_ALL_API)
-    # One object key per (report_id × format); all distinct and well-formed.
+    assert len(rids) == 1  # exactly one tier per scan
+    assert len(added) == 1
+    row = added[0]
+    assert row.tier == "valhalla"
+    assert row.document == "full_report"
+    assert list((row.report_metadata or {}).get("documents") or []) == list(REPORT_DOCUMENTS)
+    # DEFAULT_GENERATE_ALL_API = (pdf,html,json,csv) — all in the bundle set, order kept.
+    assert list(row.requested_formats or []) == list(DEFAULT_GENERATE_ALL_API)
+    # One object key per format; all distinct and well-formed.
     object_keys = [
         build_report_object_key(tenant_id, scan_id, row.tier, row.id, fmt)
-        for row in added
         for fmt in (row.requested_formats or ["json"])
     ]
     assert len(set(object_keys)) == len(object_keys)
     for key in object_keys:
         assert key.startswith(f"{tenant_id}/{scan_id}/reports/")
-        segs = key.split("/")
-        assert len(segs) == 5
-        assert segs[2] == "reports"
-        assert segs[3] in GENERATE_ALL_TIERS
+
+    # Admin "render any tier" override: explicit tiers still produce all three rows.
+    factory2, added2 = _session_factory_for_generate_all(scan_profile="quick")
+    async with factory2() as session2:
+        out2 = await enqueue_generate_all_bundle(
+            session2,
+            tenant_id,
+            scan_id,
+            list(DEFAULT_GENERATE_ALL_API),
+            tiers=["midgard", "asgard", "valhalla"],
+        )
+    assert out2 is not None
+    assert {row.tier for row in added2} == {"midgard", "asgard", "valhalla"}
 
 
 @pytest.mark.asyncio
