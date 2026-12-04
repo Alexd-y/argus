@@ -85,6 +85,79 @@ def _top_n_findings(findings: list[Finding], n: int) -> list[Finding]:
     return sorted(findings, key=_finding_priority_key)[:n]
 
 
+# --------------------------------------------------------------------------- #
+# Ragnarøk §3 — per-finding visibility projection. The three visibility states
+# drive both the renderers (full card / short row / Locked card) and the actual
+# stripping of paid detail from the Finding objects, so NO format can leak the
+# paid content of a non-"full" finding (the leak contract covers rendered bytes).
+# --------------------------------------------------------------------------- #
+VISIBILITY_FULL: Final[str] = "full"
+VISIBILITY_SHORT: Final[str] = "short"
+VISIBILITY_LOCKED: Final[str] = "locked"
+
+#: Paid / sensitive Finding fields cleared on a LOCKED finding (Midgard non-teaser).
+#: Only title/severity/cwe/cvss/weakness-id/risk-score survive to render the
+#: Locked card header. Keys absent from the model are skipped.
+_LOCKED_CLEAR: Final[dict[str, Any]] = {
+    "description": "",
+    "exploit_summary": None,
+    "proof_of_concept": None,
+    "reproducible_steps": None,
+    "raw_request": None,
+    "raw_response": None,
+    "browser_proof_url": None,
+    "manual_validation_result": None,
+    "verification_command": None,
+    "tool_output_excerpt": None,
+    "observed_impact": None,
+    "acceptance_criteria": None,
+    "applicability_notes": None,
+    "evidence_refs": [],
+    "retest_result": None,
+}
+#: SHORT findings (Asgard medium/low/info) keep a truncated description but lose
+#: every step list / proof / fix detail.
+_SHORT_CLEAR: Final[dict[str, Any]] = {k: v for k, v in _LOCKED_CLEAR.items() if k != "description"}
+
+_SHORT_DESC_LIMIT: Final[int] = 240
+
+
+def _apply_clear(f: Finding, clear: dict[str, Any]) -> Finding:
+    """Return a copy of *f* with the given paid fields cleared (model-safe)."""
+    update = {k: v for k, v in clear.items() if k in type(f).model_fields}
+    return f.model_copy(update=update) if update else f
+
+
+def _short_description(text: str | None, limit: int = _SHORT_DESC_LIMIT) -> str:
+    """Collapse whitespace and truncate to one short sentence / ``limit`` chars."""
+    t = " ".join(str(text or "").split())
+    if len(t) <= limit:
+        return t
+    cut = t[:limit]
+    for sep in (". ", "! ", "? "):
+        i = cut.rfind(sep)
+        if i > 60:
+            return cut[: i + 1].strip()
+    return cut.rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _strip_to_locked(f: Finding) -> Finding:
+    return _apply_clear(f, _LOCKED_CLEAR)
+
+
+def _strip_to_short(f: Finding) -> Finding:
+    f2 = _apply_clear(f, _SHORT_CLEAR)
+    if "description" in type(f2).model_fields:
+        short = _short_description(getattr(f2, "description", None))
+        if short != (getattr(f2, "description", None) or ""):
+            f2 = f2.model_copy(update={"description": short})
+    return f2
+
+
+def _is_crit_or_high(f: Finding) -> bool:
+    return _SEVERITY_RANK.get((f.severity or "").lower().strip(), 99) <= 1
+
+
 def classify_for_tier(
     data: ReportData,
     tier: ReportTier,
@@ -145,15 +218,35 @@ def _project_midgard(
     # by source tool before projection.
     visible = [f for f in data.findings if not _is_midgard_excluded_source(f)]
     sanitised = [_sanitise_finding(f, sanitize_ctx=ctx) for f in visible]
-    # NB: exploit_demonstrated/exploit_summary are deliberately LEFT INTACT here.
-    # The free-payload teaser gate (_is_safe_teaser_candidate in midgard_free)
-    # reads exploit_demonstrated to exclude proven-exploit findings from the free
-    # sample — clearing it here would blind that gate (fail-open). The paid-tier
-    # exploit detail is instead stripped where the full finding set is actually
-    # rendered for free: the canonical snapshot (report_pipeline._rgp_canonical_snapshot).
+    # NB: exploit_demonstrated/exploit_summary are deliberately LEFT INTACT on the
+    # candidate set for teaser selection below. The free-payload teaser gate
+    # (_is_safe_teaser_candidate in midgard_free) reads exploit_demonstrated to
+    # exclude proven-exploit findings from the free sample — clearing it before
+    # selection would blind that gate (fail-open).
+    #
+    # §3: the free Midgard tier shows exactly ONE full teaser finding; every other
+    # finding becomes a Locked card (title / severity / weakness-id / risk-score
+    # only). We mark per-finding visibility AND strip the paid detail from the
+    # locked findings right here, so no downstream format can leak it.
+    from src.reports.midgard_free import select_teaser_finding  # lazy: avoid import cycle
+
+    teaser = select_teaser_finding(sanitised)
+    projected: list[Finding] = []
+    visibility: dict[str, str] = {}
+    for f in sanitised:
+        fid = getattr(f, "finding_id", "") or ""
+        # Identity match: select_teaser_finding returns one of these objects, so
+        # this is robust even when finding_id is empty (tests / legacy rows).
+        if teaser is not None and f is teaser:
+            visibility[fid] = VISIBILITY_FULL
+            projected.append(f)
+        else:
+            visibility[fid] = VISIBILITY_LOCKED
+            projected.append(_strip_to_locked(f))
     return replace(
         data,
-        findings=sanitised,
+        findings=projected,
+        finding_visibility=visibility,
         timeline=[],
         phase_outputs=[],
         evidence=[],
@@ -194,9 +287,23 @@ def _project_asgard(
     """
     ctx = sanitize_context or SanitizeContext(target=data.target or "")
     sanitised_findings = [_sanitise_finding(f, sanitize_ctx=ctx) for f in data.findings]
+    # §3: Asgard shows FULL cards for critical + high; medium / low / info collapse
+    # to a title row + short description with NO fix / proof detail. Mark visibility
+    # and strip the paid detail from the short findings in place (leak contract).
+    projected: list[Finding] = []
+    visibility: dict[str, str] = {}
+    for f in sanitised_findings:
+        fid = getattr(f, "finding_id", "") or ""
+        if _is_crit_or_high(f):
+            visibility[fid] = VISIBILITY_FULL
+            projected.append(f)
+        else:
+            visibility[fid] = VISIBILITY_SHORT
+            projected.append(_strip_to_short(f))
     return replace(
         data,
-        findings=sanitised_findings,
+        findings=projected,
+        finding_visibility=visibility,
         # Asgard reads as a customer-facing brief: the pipeline timeline / phase
         # outputs are phase-artefact noise and stay Valhalla-only (prompt §2 /
         # A-asgard-paid §7.2). Drop them by default.
@@ -276,9 +383,14 @@ def _project_valhalla(
     """
     ctx = sanitize_context or SanitizeContext(target=data.target or "")
     sanitised_findings = [_sanitise_finding(f, sanitize_ctx=ctx) for f in data.findings]
+    # §3: Valhalla renders EVERY finding in full (incl. low/info) — all "full".
+    visibility = {
+        (getattr(f, "finding_id", "") or ""): VISIBILITY_FULL for f in sanitised_findings
+    }
     return replace(
         data,
         findings=sanitised_findings,
+        finding_visibility=visibility,
         timeline=list(data.timeline),
         phase_outputs=list(data.phase_outputs),
         evidence=list(data.evidence),
@@ -294,5 +406,8 @@ def _project_valhalla(
 
 __all__ = [
     "MIDGARD_TOP_FINDINGS",
+    "VISIBILITY_FULL",
+    "VISIBILITY_SHORT",
+    "VISIBILITY_LOCKED",
     "classify_for_tier",
 ]
