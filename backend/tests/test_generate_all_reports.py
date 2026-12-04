@@ -14,6 +14,7 @@ from src.core.config import settings
 from src.db.models import Finding as FindingModel
 from src.db.models import Report as ReportModel
 from src.db.models import ReportObject
+from src.db.models import Scan as ScanModelForTest
 from src.reports.report_pipeline import (
     DEFAULT_REPORT_FORMATS,
     normalize_generation_formats,
@@ -314,6 +315,14 @@ def _session_factory_download_with_report_object(
         if "report_objects" in qstr:
             r = MagicMock()
             r.scalar_one_or_none.return_value = report_object
+            return r
+        if "from scans" in qstr:
+            # Customer tier gate loads the Scan; return one whose profile maps to the
+            # report's tier (asgard<-light) so the gate passes for this legacy test.
+            r = MagicMock()
+            r.scalar_one_or_none.return_value = ScanModelForTest(
+                id=report.scan_id, tenant_id=report.tenant_id, scan_profile="light"
+            )
             return r
         if "findings" in qstr:
             r = MagicMock()

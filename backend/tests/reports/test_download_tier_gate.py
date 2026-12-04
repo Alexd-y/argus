@@ -124,3 +124,42 @@ def test_valid_tier_json_is_ragnarok_schema(client: TestClient) -> None:
     doc = json.loads(resp.content)
     assert doc["agent"]["schemaVersion"] == "2.1.0"
     assert len(doc["findings"]) == 2
+
+
+def test_bundle_zip_contains_machine_and_html_files(client: TestClient) -> None:
+    import io as _io
+    import zipfile
+
+    report, scan = _report("valhalla"), _scan("deep")
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/bundle.zip")
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"] == "application/zip"
+    names = zipfile.ZipFile(_io.BytesIO(resp.content)).namelist()
+    # 3 HTML documents + json + md + csv are always present (PDFs when an engine exists).
+    assert sum(n.endswith(".html") for n in names) == 3
+    assert any(n.endswith("_report.json") for n in names)
+    assert any(n.endswith("_report.md") for n in names)
+    assert any(n.endswith("_findings.csv") for n in names)
+
+
+def test_bundle_zip_cross_tier_is_403(client: TestClient) -> None:
+    report, scan = _report("valhalla"), _scan("quick")
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/bundle.zip")
+    assert resp.status_code == 403, resp.text
+
+
+def test_gate_covers_legacy_and_xml_paths(client: TestClient) -> None:
+    """The tier gate must not be bypassable via schema=argus-legacy or format=xml."""
+    report, scan = _report("valhalla"), _scan("quick")  # bound tier = midgard
+    for url in (
+        f"/api/v1/reports/{_REPORT}/download?format=pdf&schema=argus-legacy",
+        f"/api/v1/reports/{_REPORT}/download?format=xml",
+    ):
+        p1, p2, p3, p4 = _patches(report, scan)
+        with p1, p2, p3, p4:
+            resp = client.get(url)
+        assert resp.status_code == 403, f"{url} -> {resp.status_code}: {resp.text}"
