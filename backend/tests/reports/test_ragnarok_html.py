@@ -81,3 +81,13 @@ def test_asgard_plaintext_secret_redacted_in_html() -> None:
     html = render_document_html(classify_for_tier(_data(), ReportTier.ASGARD), tier="asgard", document="full_report")
     assert "Sup3rSecret23" not in html
     assert "Dark-Web Exposures" in html
+
+
+def test_reference_link_scheme_is_allowlisted() -> None:
+    from src.reports.renderers.ragnarok_html import _ref_html
+
+    ok = _ref_html({"title": "NIST", "url": "https://csrc.nist.gov/x"})
+    assert ok.startswith('<a href="https://csrc.nist.gov/x"') and "noopener" in ok
+    bad = _ref_html({"title": "evil", "url": "javascript:alert(1)"})
+    assert "<a " not in bad and "javascript" not in bad
+    assert bad == "evil"

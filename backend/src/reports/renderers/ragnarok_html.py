@@ -15,6 +15,7 @@ from typing import Any
 
 from src.reports.generators import ReportData
 from src.reports.renderers.ragnarok_json import build_ragnarok_json
+from src.reports.renderers.ragnarok_md import _safe_url
 
 ReportDocument = str  # "fix_actions" | "executive_summary" | "full_report"
 
@@ -38,6 +39,18 @@ _SEV_COLORS = {
 
 def _e(value: Any) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
+
+
+def _ref_html(x: Any) -> str:
+    """Render one reference as a link, but ONLY for http/https URLs (same allowlist
+    as the Markdown renderer); anything else degrades to escaped plain text (XSS /
+    unsafe-scheme defence, parity with ragnarok_md)."""
+    if not isinstance(x, dict):
+        return _e(x)
+    url = str(x.get("url") or "")
+    safe = _safe_url(url) if url else None
+    label = _e(x.get("title") or url)
+    return f'<a href="{_e(safe)}" rel="noopener noreferrer">{label}</a>' if safe else label
 
 
 def _css() -> str:
@@ -218,11 +231,7 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
         parts.append(f'<div class="block-label">Compliance Relevance</div><div class="chips">{"".join(chips)}</div>')
     refs = rem.get("references") or []
     if refs:
-        links = ", ".join(
-            f'<a href="{_e(x.get("url"))}">{_e(x.get("title") or x.get("url"))}</a>'
-            if isinstance(x, dict) else _e(x)
-            for x in refs
-        )
+        links = ", ".join(_ref_html(x) for x in refs)
         parts.append(f'<div class="block-label">References</div><p>{links}</p>')
     return f'<div class="finding sev-{_e(sev)}">{"".join(parts)}</div>'
 
