@@ -44,7 +44,10 @@ CSV_COLUMNS: tuple[str, ...] = (
     "locked",
 )
 
-_INJECTION_PREFIXES = ("=", "+", "-", "@")
+# Formula-injection lead chars. Includes the control chars Excel/Sheets also treat
+# as a formula start (tab / CR / LF), and we check the first char AFTER stripping
+# leading whitespace+controls so " =cmd" is caught too.
+_INJECTION_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def _neutralize(value: Any) -> str:
@@ -54,7 +57,11 @@ def _neutralize(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     s = str(value)
-    if s and s[0] in _INJECTION_PREFIXES:
+    if not s:
+        return s
+    lead = s[0]
+    stripped = s.lstrip(" \t\r\n")
+    if lead in _INJECTION_PREFIXES or (stripped and stripped[0] in _INJECTION_PREFIXES):
         return "'" + s
     return s
 

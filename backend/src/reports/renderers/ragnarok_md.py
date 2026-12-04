@@ -8,10 +8,16 @@ proof fenced in code blocks, and NO HTML.
 
 from __future__ import annotations
 
+import re
 from typing import Any
+from urllib.parse import urlparse
 
 from src.reports.generators import ReportData
 from src.reports.renderers.ragnarok_json import build_ragnarok_json
+
+_BACKTICK_RUN = re.compile(r"`+")
+# Characters that would break out of / confuse a Markdown link target.
+_URL_UNSAFE = {"(": "%28", ")": "%29", "<": "%3C", ">": "%3E", " ": "%20", '"': "%22"}
 
 _TIER_LABEL = {"midgard": "Overview", "asgard": "Continuous", "valhalla": "Full Surface"}
 _NEXT_TIER = {"midgard": "Continuous", "asgard": "Full Surface"}
@@ -103,10 +109,11 @@ def _render_md(doc: dict[str, Any], *, tier: str) -> str:
             a("")
             http = ev.get("http") or []
             if http:
-                a("```")
-                for block in http:
-                    a(str(block)[:2000])
-                a("```")
+                body = "\n".join(str(block)[:2000] for block in http)
+                fence = _code_fence(body)
+                a(fence)
+                a(body)
+                a(fence)
                 a("")
         rem = f.get("remediation")
         if rem:
@@ -172,11 +179,29 @@ def _esc_block(text: Any) -> str:
     return s.replace("<", "&lt;").replace(">", "&gt;").strip()
 
 
+def _code_fence(text: str) -> str:
+    """A backtick fence strictly longer than the longest backtick run in *text*."""
+    longest = max((len(m.group(0)) for m in _BACKTICK_RUN.finditer(text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _safe_url(url: str) -> str | None:
+    """Return a percent-encoded http/https URL, or None for any other scheme."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    return "".join(_URL_UNSAFE.get(ch, ch) for ch in url)
+
+
 def _ref_md(ref: Any) -> str:
     if isinstance(ref, dict):
         title = ref.get("title") or ref.get("url") or ""
         url = ref.get("url") or ""
-        return f"[{_esc(title)}]({url})" if url else _esc(title)
+        safe = _safe_url(str(url)) if url else None
+        return f"[{_esc(title)}]({safe})" if safe else _esc(title)
     return _esc(ref)
 
 

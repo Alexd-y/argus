@@ -76,3 +76,22 @@ def test_no_raw_proof_leak_below_valhalla() -> None:
             assert sentinel not in md, f"{sentinel} leaked into {tier_str} markdown"
     vmd = _md("valhalla", ReportTier.VALHALLA)
     assert "SENTINEL-RAW" in vmd
+
+
+def test_code_fence_longer_than_content_backticks() -> None:
+    from src.reports.renderers.ragnarok_md import _code_fence
+
+    assert _code_fence("no backticks") == "```"
+    assert _code_fence("a ``` b") == "````"  # strictly longer than the 3-run
+    assert _code_fence("x ````` y") == "``````"
+
+
+def test_safe_url_rejects_dangerous_schemes() -> None:
+    from src.reports.renderers.ragnarok_md import _ref_md, _safe_url
+
+    assert _safe_url("javascript:alert(1)") is None
+    assert _safe_url("data:text/html,x") is None
+    assert _safe_url("https://example.com/a b") == "https://example.com/a%20b"
+    # a dangerous reference degrades to plain text (no link target emitted).
+    out = _ref_md({"title": "evil", "url": "javascript:alert(1)"})
+    assert "(" not in out and "javascript" not in out

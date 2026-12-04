@@ -71,6 +71,16 @@ def test_csv_injection_neutralised() -> None:
     assert bad[0]["title"].startswith("'="), "formula lead char must be prefixed with '"
 
 
+def test_neutralize_handles_whitespace_and_control_leads() -> None:
+    from src.reports.renderers.ragnarok_csv import _neutralize
+
+    assert _neutralize("=1+1").startswith("'=")
+    assert _neutralize("   =1+1").startswith("'")  # leading spaces then formula
+    assert _neutralize("\t=cmd").startswith("'")  # tab lead
+    assert _neutralize("\r=cmd").startswith("'")  # CR lead
+    assert _neutralize("safe value") == "safe value"
+
+
 def test_midgard_locked_rows_have_empty_paid_columns() -> None:
     text = render_findings_csv(classify_for_tier(_data(), ReportTier.MIDGARD), tier="midgard")
     _, rows = _parse(text)
