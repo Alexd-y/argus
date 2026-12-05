@@ -79,7 +79,7 @@ from src.quick.create import (
 )
 from src.quick.models import QuickScanConfigRow, QuickScanPlanRow
 from src.quick.resolver import UnknownQuickProfileError
-from src.reports.bundle_enqueue import enqueue_generate_all_bundle
+from src.reports.bundle_enqueue import enqueue_generate_all_bundle, report_tier_for_scan
 from src.reports.canonical_findings import apply_canonical_finding_pipeline
 from src.reports.data_collector import finding_rows_from_models
 from src.reports.evidence_partition import reconcile_finding_evidence_view
@@ -1457,35 +1457,48 @@ async def get_scan_report_bundle(
     report-scoped bundle (which enforces the customer tier gate)."""
     async with async_session_factory() as session:
         await set_session_tenant(session, tenant_id)
-        sr = await session.execute(
-            select(Scan).where(
-                cast(Scan.id, String) == scan_id,
-                cast(Scan.tenant_id, String) == tenant_id,
+        scan_row = (
+            await session.execute(
+                select(Scan).where(
+                    cast(Scan.id, String) == scan_id,
+                    cast(Scan.tenant_id, String) == tenant_id,
+                )
             )
-        )
-        if not sr.scalar_one_or_none():
+        ).scalar_one_or_none()
+        if scan_row is None:
             raise HTTPException(status_code=404, detail="Scan not found")
+
+        # Serve the scan's OWN entitled tier. download_report_bundle re-runs the
+        # tier gate (report.tier must equal report_tier_for_scan(scan)), so we must
+        # pick the entitled-tier report row — NOT merely the newest "ready" one.
+        # The entitled-tier report can legitimately be 'draft' (e.g. a Valhalla
+        # report with 0 proven findings) while a lower-tier stub is 'ready'; the
+        # bundle renders on demand regardless of status, so selecting the stub would
+        # make the gate 403 the customer out of their own tier.
+        entitled_tier = report_tier_for_scan(scan_row)
         base_where = (
             cast(ReportModel.scan_id, String) == scan_id,
             cast(ReportModel.tenant_id, String) == tenant_id,
         )
-        report = (
-            await session.execute(
-                select(ReportModel)
-                .where(*base_where, ReportModel.generation_status == "ready")
-                .order_by(desc(ReportModel.created_at))
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if report is None:
-            report = (
+
+        async def _newest_bundle_report(*extra_where: Any) -> ReportModel | None:
+            return (
                 await session.execute(
                     select(ReportModel)
-                    .where(*base_where)
+                    .where(*base_where, *extra_where)
                     .order_by(desc(ReportModel.created_at))
                     .limit(1)
                 )
             ).scalar_one_or_none()
+
+        # 1) the entitled tier (any status — draft Valhalla renders on demand)
+        report = await _newest_bundle_report(ReportModel.tier == entitled_tier)
+        # 2) else a ready report (keeps older/quick scans working)
+        if report is None:
+            report = await _newest_bundle_report(ReportModel.generation_status == "ready")
+        # 3) else the newest row of any tier/status
+        if report is None:
+            report = await _newest_bundle_report()
 
     if report is None:
         raise HTTPException(status_code=404, detail="No report for this scan.")
