@@ -1462,21 +1462,40 @@ _REPORT_EMAIL_ATTACHMENT_CAP_BYTES = 35 * 1024 * 1024
 
 
 def _build_bundle_email_attachments(
-    report_data: Any, *, tier: str, domain: str, date: str
+    report_data: Any, *, tier: str, domain: str, date: str, entitled_tier: str | None = None
 ) -> list[dict[str, str]] | None:
     """Render the nine-file bundle and package the 3 PDFs + one data ZIP (3 HTML +
     JSON + MD + CSV) as Resend base64 attachments (§5.2).
 
-    Returns ``None`` (the email then carries links only) when attachments are
-    disabled, when the render toolchain is unavailable, or when the total encoded
-    payload exceeds the size cap (logs ``report_email_attachments_too_large``).
-    Never raises — attachment problems must degrade to links, not break the email.
+    Returns ``None`` (the email then carries links only — those links route through
+    the tier-gated download endpoints) when attachments are disabled, when the
+    rendered ``tier`` is not the scan's own entitled tier (``entitled_tier`` —
+    mirrors ``_tier_gate_or_403`` so the email never becomes an ungated egress for
+    a higher tier's content), when the render toolchain is unavailable, or when the
+    total encoded payload exceeds the size cap (logs
+    ``report_email_attachments_too_large``). Never raises — attachment problems must
+    degrade to links, not break the email.
     """
     import base64
     import io
     import zipfile
 
     if not getattr(settings, "report_email_attachments_enabled", True):
+        return None
+    tier_l = str(tier or "midgard").lower()
+    # Tier gate: the email is the only tier-content egress that does not pass through
+    # download_report's _tier_gate_or_403. Enforce the same invariant here so an
+    # operator-generated off-tier report can never be emailed as attachments to the
+    # scan owner. On mismatch we fall back to links-only (those ARE gated).
+    if entitled_tier is not None and tier_l != str(entitled_tier).lower():
+        logger.warning(
+            "report_email_attachments_tier_mismatch",
+            extra={
+                "event": "report_email_attachments_tier_mismatch",
+                "rendered_tier": tier_l,
+                "entitled_tier": str(entitled_tier).lower(),
+            },
+        )
         return None
     cap = int(
         getattr(settings, "report_email_attachment_max_bytes", _REPORT_EMAIL_ATTACHMENT_CAP_BYTES)
@@ -1486,7 +1505,6 @@ def _build_bundle_email_attachments(
         from src.reports.report_bundle import ReportTier
         from src.reports.tier_classifier import classify_for_tier
 
-        tier_l = str(tier or "midgard").lower()
         projected = classify_for_tier(report_data, ReportTier(tier_l))
         files = render_ragnarok_bundle(
             projected, tier=tier_l, domain=domain, date=date, context={"domain": domain}
@@ -1600,8 +1618,16 @@ async def _send_bundle_email_safe(
         report_date = ""
         if report is not None and getattr(report, "created_at", None) is not None:
             report_date = report.created_at.date().isoformat()
+        # Only attach the scan's OWN entitled tier (mirror the download tier gate);
+        # a mismatch degrades to links-only, which are themselves tier-gated.
+        from src.reports.bundle_enqueue import report_tier_for_scan as _entitled_tier
+
         attachments = _build_bundle_email_attachments(
-            report_data, tier=tier, domain=domain, date=report_date
+            report_data,
+            tier=tier,
+            domain=domain,
+            date=report_date,
+            entitled_tier=_entitled_tier(scan),
         )
 
         await notify_report_bundle_ready(

@@ -182,3 +182,34 @@ def test_attachments_disabled_by_setting() -> None:
             _report_data(), tier="valhalla", domain="svalbard.ca", date="2026-01-01"
         )
     assert att is None
+
+
+def test_attachments_tier_gate_blocks_off_tier_content() -> None:
+    """Security: the email is the only tier-content egress that bypasses the
+    download tier gate. A rendered tier that is not the scan's entitled tier must
+    NOT be attached (degrades to links-only, which are themselves tier-gated)."""
+    p1, p2 = _patch_bundle(_FAKE_BUNDLE)
+    with p1, p2:
+        # Operator-generated valhalla bundle for a midgard-entitled scan → blocked.
+        att = _build_bundle_email_attachments(
+            _report_data(),
+            tier="valhalla",
+            domain="svalbard.ca",
+            date="2026-01-01",
+            entitled_tier="midgard",
+        )
+    assert att is None
+
+
+def test_attachments_allowed_when_tier_matches_entitlement() -> None:
+    p1, p2 = _patch_bundle(_FAKE_BUNDLE)
+    with p1, p2:
+        att = _build_bundle_email_attachments(
+            _report_data(),
+            tier="valhalla",
+            domain="svalbard.ca",
+            date="2026-01-01",
+            entitled_tier="valhalla",
+        )
+    assert att is not None
+    assert sum(1 for a in att if a["filename"].endswith(".pdf")) == 3
