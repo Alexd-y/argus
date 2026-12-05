@@ -22,7 +22,19 @@ import {
  * Referer, history or an old screenshot) is no longer a standalone download
  * capability. Path-scoped to this scan so it is only sent on its own downloads.
  */
-function attachDownloadCookie(res: NextResponse, scanId: string): void {
+/** True when the client is actually on HTTPS (direct, or via a TLS-terminating
+ * proxy that sets X-Forwarded-Proto). Used to decide the cookie's Secure flag. */
+function requestIsHttps(req: NextRequest): boolean {
+  const xfp = req.headers.get("x-forwarded-proto");
+  if (xfp) return xfp.split(",")[0].trim().toLowerCase() === "https";
+  try {
+    return new URL(req.url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function attachDownloadCookie(req: NextRequest, res: NextResponse, scanId: string): void {
   const token = signScanDownloadToken(scanId);
   if (!token) return;
   res.cookies.set({
@@ -30,7 +42,10 @@ function attachDownloadCookie(res: NextResponse, scanId: string): void {
     value: token,
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    // Secure ONLY when the client is on HTTPS (Vercel / nginx TLS). A plain-HTTP
+    // surface (e.g. the :5000 container) must NOT get a Secure cookie — the
+    // browser would refuse to send it back over HTTP and every download would 401.
+    secure: requestIsHttps(req),
     path: `/api/scans/${scanId}`,
     maxAge: DOWNLOAD_TOKEN_TTL_SECONDS,
   });
@@ -71,7 +86,7 @@ export async function GET(
       }
 
       const res = NextResponse.json(scanData);
-      attachDownloadCookie(res, id);
+      attachDownloadCookie(req, res, id);
       return res;
     } catch (e) {
       const err = e as BackendProxyError;
