@@ -1456,6 +1456,77 @@ def _align_valhalla_wstg_display(
 
 
 _REPORT_EMAIL_OPTION_PREFIX = "_argus_report_email"
+#: Cap on the total base64-encoded attachment payload (§5.2 — Resend's hard limit
+#: is 40 MB; stay under it). Above this the email drops attachments and sends links.
+_REPORT_EMAIL_ATTACHMENT_CAP_BYTES = 35 * 1024 * 1024
+
+
+def _build_bundle_email_attachments(
+    report_data: Any, *, tier: str, domain: str, date: str
+) -> list[dict[str, str]] | None:
+    """Render the nine-file bundle and package the 3 PDFs + one data ZIP (3 HTML +
+    JSON + MD + CSV) as Resend base64 attachments (§5.2).
+
+    Returns ``None`` (the email then carries links only) when attachments are
+    disabled, when the render toolchain is unavailable, or when the total encoded
+    payload exceeds the size cap (logs ``report_email_attachments_too_large``).
+    Never raises — attachment problems must degrade to links, not break the email.
+    """
+    import base64
+    import io
+    import zipfile
+
+    if not getattr(settings, "report_email_attachments_enabled", True):
+        return None
+    cap = int(
+        getattr(settings, "report_email_attachment_max_bytes", _REPORT_EMAIL_ATTACHMENT_CAP_BYTES)
+    )
+    try:
+        from src.reports.ragnarok_bundle import render_ragnarok_bundle, slugify
+        from src.reports.report_bundle import ReportTier
+        from src.reports.tier_classifier import classify_for_tier
+
+        tier_l = str(tier or "midgard").lower()
+        projected = classify_for_tier(report_data, ReportTier(tier_l))
+        files = render_ragnarok_bundle(
+            projected, tier=tier_l, domain=domain, date=date, context={"domain": domain}
+        )
+        pdfs = {n: b for n, b in files.items() if n.lower().endswith(".pdf")}
+        others = {n: b for n, b in files.items() if not n.lower().endswith(".pdf")}
+        if not pdfs:
+            # No render backend produced any PDF — fall back to links only.
+            return None
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in others.items():
+                zf.writestr(name, data)
+        buf.seek(0)
+        data_zip = buf.read()
+
+        attachments: list[dict[str, str]] = []
+        total = 0
+        for name, data in pdfs.items():
+            enc = base64.b64encode(data).decode("ascii")
+            total += len(enc)
+            attachments.append({"filename": name, "content": enc})
+        zip_name = f"{slugify(domain, 'report')}_data.zip"
+        enc_zip = base64.b64encode(data_zip).decode("ascii")
+        total += len(enc_zip)
+        attachments.append({"filename": zip_name, "content": enc_zip})
+
+        if total > cap:
+            logger.warning(
+                "report_email_attachments_too_large",
+                extra={"event": "report_email_attachments_too_large", "encoded_bytes": total},
+            )
+            return None
+        return attachments
+    except Exception:  # noqa: BLE001 — attachments are best-effort; degrade to links
+        logger.warning(
+            "report_email_attachments_render_failed",
+            extra={"event": "report_email_attachments_render_failed"},
+        )
+        return None
 
 
 async def _send_bundle_email_safe(
@@ -1526,6 +1597,13 @@ async def _send_bundle_email_safe(
         scan.options = opts
         await session.commit()
 
+        report_date = ""
+        if report is not None and getattr(report, "created_at", None) is not None:
+            report_date = report.created_at.date().isoformat()
+        attachments = _build_bundle_email_attachments(
+            report_data, tier=tier, domain=domain, date=report_date
+        )
+
         await notify_report_bundle_ready(
             to_email=recipient,
             tier=tier,
@@ -1534,6 +1612,7 @@ async def _send_bundle_email_safe(
             scan_id=scan_id,
             report_id=report_id,
             counts=counts,
+            attachments=attachments,
         )
     except Exception:  # noqa: BLE001 — email is fire-and-forget; never break the pipeline
         logger.warning(

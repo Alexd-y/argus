@@ -157,7 +157,9 @@ from src.recon.vulnerability_analysis.finding_stable_id import (
     compute_stable_finding_id,
 )
 from src.reports.bundle_enqueue import (
+    DEFAULT_REPORT_TIER,
     enqueue_generate_all_bundle,
+    report_tier_for_scan,
     schedule_generate_all_reports_task_safe,
 )
 from src.reports.evidence_materializer import (
@@ -959,11 +961,25 @@ async def _persist_report_and_findings(
     if not technologies and recon_out:
         technologies = list(recon_out.assets)[:20]
 
+    # Tier of the base/finalize report must equal the scan's own tier
+    # (quick→midgard, light→asgard, deep→valhalla). Leaving it at the model
+    # default (``midgard``) made a light/deep scan carry a stray cross-tier
+    # midgard row that the customer tier-gate then 403s — acceptance #1 wants
+    # exactly the scan's own tier and no other-tier rows. The bundle rows
+    # (``enqueue_generate_all_bundle``) already set this; this is the anchor row.
+    from src.db.models import Scan as _ScanModel
+
+    _scan_row = (
+        await session.execute(select(_ScanModel).where(_ScanModel.id == scan_id).limit(1))
+    ).scalar_one_or_none()
+    base_tier = report_tier_for_scan(_scan_row) if _scan_row is not None else DEFAULT_REPORT_TIER
+
     report = Report(
         id=report_id,
         tenant_id=tenant_id,
         scan_id=scan_id,
         target=target,
+        tier=base_tier,
         summary={
             **summary.model_dump(),
             "ai_insights": report_dict.get("ai_insights") or [],

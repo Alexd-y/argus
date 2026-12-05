@@ -43,11 +43,15 @@ async def send_email(
     html: str,
     *,
     text: str | None = None,
+    attachments: list[dict[str, str]] | None = None,
 ) -> bool:
     """Send one email via Resend. Returns True on accepted delivery.
 
     Returns False (no raise) when Resend is not configured or the API rejects
     the request, so callers can fire-and-forget without breaking their flow.
+
+    ``attachments`` is a list of Resend attachment objects
+    (``{"filename": str, "content": <base64 str>}``) forwarded verbatim.
     """
     to = (to or "").strip()
     if not settings.resend_api_key:
@@ -68,6 +72,8 @@ async def send_email(
     }
     if text:
         payload["text"] = text
+    if attachments:
+        payload["attachments"] = attachments
 
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
@@ -131,8 +137,10 @@ async def notify_report_bundle_ready(
     scan_id: str,
     report_id: str,
     counts: dict[str, int],
+    attachments: list[dict[str, str]] | None = None,
 ) -> bool:
-    """Send the bundle-ready email (links to the three documents). Fire-and-forget."""
+    """Send the bundle-ready email (links to the three documents, plus the 3 PDFs
+    and a data ZIP as ``attachments`` when supplied — §5.2). Fire-and-forget."""
     if not to_email:
         return False
     subject, html, text = report_bundle_email(
@@ -142,7 +150,7 @@ async def notify_report_bundle_ready(
         counts=counts,
         links=_bundle_links(scan_id=scan_id, report_id=report_id),
     )
-    return await send_email(to_email, subject, html, text=text)
+    return await send_email(to_email, subject, html, text=text, attachments=attachments)
 
 
 async def notify_quota_low(*, to_email: str | None, target: str, remaining: int) -> bool:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import io
 import logging
-import re
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -43,6 +42,8 @@ from src.reports.generators import (
     generate_valhalla_sections_csv,
     generate_xml,
 )
+from src.reports.ragnarok_bundle import render_ragnarok_bundle as _render_ragnarok_bundle
+from src.reports.ragnarok_bundle import slugify as _slug
 from src.reports.renderers.ragnarok_csv import render_findings_csv as _ragnarok_csv
 from src.reports.renderers.ragnarok_html import render_document_html as _ragnarok_html
 from src.reports.renderers.ragnarok_html import render_document_pdf as _ragnarok_pdf
@@ -636,12 +637,6 @@ async def download_report(
     )
 
 
-def _slug(value: str, default: str = "report") -> str:
-    """Filesystem-safe slug for the bundle filenames (§1 naming)."""
-    out = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or "").strip()).strip("-.")
-    return out or default
-
-
 async def _tier_gate_or_403(session, *, tenant_id: str, scan_id: str | None, report: Report) -> str:
     """Enforce the customer tier gate; return the (lowercased) report tier."""
     tier_str = str(report.tier or "midgard").lower()
@@ -660,27 +655,6 @@ async def _tier_gate_or_403(session, *, tenant_id: str, scan_id: str | None, rep
                 detail="This report tier is not available for the scan's plan.",
             )
     return tier_str
-
-
-def _render_ragnarok_bundle(projected, *, tier: str, domain: str, date: str, context: dict) -> dict[str, bytes]:
-    """Render the full 9-file Ragnarøk bundle in memory (§1 deliverable matrix)."""
-    client_slug = _slug(context.get("clientName") or domain, "client")
-    stem = f"{client_slug}_{_slug(domain, 'domain')}_{_slug(date, 'date')}"
-    files: dict[str, bytes] = {}
-    for doc in REPORT_DOCUMENTS:
-        files[f"{stem}_{doc.replace('_', '-')}.html"] = _ragnarok_html(
-            projected, tier=tier, document=doc, context=context
-        ).encode("utf-8")
-        try:
-            files[f"{stem}_{doc.replace('_', '-')}.pdf"] = _ragnarok_pdf(
-                projected, tier=tier, document=doc, context=context
-            )
-        except RuntimeError:
-            logger.warning("report_pdf_backend_fallback", extra={"tier": tier, "document": doc})
-    files[f"{stem}_report.json"] = _ragnarok_json(projected, tier=tier, context=context).encode("utf-8")
-    files[f"{stem}_report.md"] = _ragnarok_md(projected, tier=tier, context=context).encode("utf-8")
-    files[f"{stem}_findings.csv"] = _ragnarok_csv(projected, tier=tier, context=context).encode("utf-8")
-    return files
 
 
 @router.get("/{report_id}/bundle.zip", response_model=None)
