@@ -21,14 +21,17 @@ export async function GET(
     const { searchParams } = new URL(req.url);
     const format = searchParams.get("format") || "pdf";
     const tier = searchParams.get("tier") || "midgard";
-    const result = await proxyDownloadScanReport(id, { format, tier });
+    const document = searchParams.get("document") || undefined;
+    const schema = searchParams.get("schema") || undefined;
+    const result = await proxyDownloadScanReport(id, { format, tier, document, schema });
     if (result.ok) {
+      const docSuffix = document ? `-${document}` : "";
       return new NextResponse(Buffer.from(result.body), {
         headers: {
           "Content-Type": result.contentType,
           "Content-Disposition":
             result.contentDisposition ??
-            `attachment; filename="argus-report-${id}.${format}"`,
+            `attachment; filename="argus-report-${id}${docSuffix}.${format}"`,
         },
       });
     }

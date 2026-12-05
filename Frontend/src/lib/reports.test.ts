@@ -8,6 +8,11 @@ import {
   isReportGenerationReady,
   resolveValhallaHtmlReportDownloadUrl,
   findValhallaReportRow,
+  reportTierForScanTier,
+  getScanDocumentDownloadUrl,
+  getScanDataExportUrl,
+  getScanBundleUrl,
+  REPORT_DOCUMENT_CARDS,
 } from "./reports";
 import type { Report } from "./types";
 
@@ -242,6 +247,68 @@ describe("reports", () => {
       const rows = await getReportsByTarget("https://example.com");
       expect(rows).toHaveLength(2);
       expect(rows[1].report_id).toBe("rpt-789");
+    });
+  });
+});
+
+describe("Ragnarøk report suite helpers (§5.1)", () => {
+  describe("reportTierForScanTier", () => {
+    it("maps customer tier to report tier", () => {
+      expect(reportTierForScanTier("free")).toBe("midgard");
+      expect(reportTierForScanTier("standard")).toBe("asgard");
+      expect(reportTierForScanTier("premium")).toBe("valhalla");
+    });
+  });
+
+  describe("REPORT_DOCUMENT_CARDS", () => {
+    it("exposes exactly the three Ragnarøk documents in order", () => {
+      expect(REPORT_DOCUMENT_CARDS.map((d) => d.id)).toEqual([
+        "fix_actions",
+        "executive_summary",
+        "full_report",
+      ]);
+    });
+  });
+
+  describe("getScanDocumentDownloadUrl", () => {
+    it("routes through the scan proxy with document, format and mapped tier", () => {
+      const u = getScanDocumentDownloadUrl("scan-9", {
+        document: "fix_actions",
+        format: "pdf",
+        tier: "premium",
+      });
+      expect(u.startsWith("/api/scans/scan-9/report?")).toBe(true);
+      const params = new URLSearchParams(u.split("?")[1]);
+      expect(params.get("format")).toBe("pdf");
+      expect(params.get("document")).toBe("fix_actions");
+      expect(params.get("tier")).toBe("valhalla");
+    });
+
+    it("carries html as a distinct format", () => {
+      const u = getScanDocumentDownloadUrl("scan-9", {
+        document: "executive_summary",
+        format: "html",
+        tier: "standard",
+      });
+      const params = new URLSearchParams(u.split("?")[1]);
+      expect(params.get("format")).toBe("html");
+      expect(params.get("tier")).toBe("asgard");
+    });
+  });
+
+  describe("getScanDataExportUrl", () => {
+    it("omits document for machine formats", () => {
+      const u = getScanDataExportUrl("scan-9", { format: "csv", tier: "free" });
+      const params = new URLSearchParams(u.split("?")[1]);
+      expect(params.get("format")).toBe("csv");
+      expect(params.get("document")).toBeNull();
+      expect(params.get("tier")).toBe("midgard");
+    });
+  });
+
+  describe("getScanBundleUrl", () => {
+    it("points at the scan-scoped bundle proxy", () => {
+      expect(getScanBundleUrl("scan-9")).toBe("/api/scans/scan-9/report/bundle");
     });
   });
 });

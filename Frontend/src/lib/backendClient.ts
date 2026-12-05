@@ -791,7 +791,7 @@ export interface ProxyReportError {
  */
 export async function proxyDownloadScanReport(
   scanId: string,
-  opts?: { format?: string; tier?: string; tenantId?: string }
+  opts?: { format?: string; tier?: string; tenantId?: string; document?: string; schema?: string }
 ): Promise<ProxyReportDownload | ProxyReportError> {
   const base = getBackendBaseUrl();
   if (!base) {
@@ -799,9 +799,16 @@ export async function proxyDownloadScanReport(
   }
   const format = (opts?.format || "pdf").trim();
   const tier = (opts?.tier || "midgard").trim();
+  const params = new URLSearchParams({ format, tier });
+  // Ragnarøk suite §5.1: pdf/html split into three documents; machine formats ignore it.
+  if (opts?.document) {
+    params.set("document", opts.document.trim());
+  }
+  if (opts?.schema) {
+    params.set("schema", opts.schema.trim());
+  }
   const url =
-    `${base}/scans/${encodeURIComponent(scanId)}/report` +
-    `?format=${encodeURIComponent(format)}&tier=${encodeURIComponent(tier)}`;
+    `${base}/scans/${encodeURIComponent(scanId)}/report?${params.toString()}`;
 
   let res: Response;
   try {
@@ -834,6 +841,56 @@ export async function proxyDownloadScanReport(
     ok: true,
     status: res.status,
     contentType: res.headers.get("content-type") || "application/octet-stream",
+    contentDisposition: res.headers.get("content-disposition"),
+    body: await res.arrayBuffer(),
+  };
+}
+
+/**
+ * Stream the scan's nine-file Ragnarøk bundle (§5.1) as a single ZIP. The backend
+ * resolves the scan's own report row and enforces the customer tier gate.
+ */
+export async function proxyDownloadScanBundle(
+  scanId: string,
+  opts?: { tenantId?: string }
+): Promise<ProxyReportDownload | ProxyReportError> {
+  const base = getBackendBaseUrl();
+  if (!base) {
+    return { ok: false, status: 503, code: "backend_unavailable", error: "Backend not configured" };
+  }
+  const url = `${base}/scans/${encodeURIComponent(scanId)}/report/bundle.zip`;
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: {
+        ...backendAuthHeaders(),
+        ...tenantHeader(opts?.tenantId),
+      },
+      cache: "no-store",
+    });
+  } catch {
+    return { ok: false, status: 502, code: "backend_unreachable", error: "Could not reach the report backend" };
+  }
+
+  if (!res.ok) {
+    let code = "report_unavailable";
+    let error = `Report bundle unavailable (${res.status})`;
+    try {
+      const parsed = (await res.json()) as { error?: string; code?: string; message?: string };
+      if (parsed?.error) error = String(parsed.error);
+      if (parsed?.message) error = String(parsed.message);
+      if (parsed?.code) code = String(parsed.code);
+    } catch {
+      // non-JSON backend error — keep the generic message
+    }
+    return { ok: false, status: res.status, code, error };
+  }
+
+  return {
+    ok: true,
+    status: res.status,
+    contentType: res.headers.get("content-type") || "application/zip",
     contentDisposition: res.headers.get("content-disposition"),
     body: await res.arrayBuffer(),
   };
