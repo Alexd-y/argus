@@ -9,6 +9,32 @@ import {
   proxyGetScanStatus,
   type BackendProxyError,
 } from "@/lib/backendClient";
+import {
+  DOWNLOAD_COOKIE_NAME,
+  DOWNLOAD_TOKEN_TTL_SECONDS,
+  signScanDownloadToken,
+} from "@/lib/downloadToken";
+
+/**
+ * Grant this browser a signed, scan-scoped, short-lived report-download
+ * capability (see {@link signScanDownloadToken}). The `/report` and
+ * `/report/bundle.zip` routes require it, so a bare scan UUID (from a log,
+ * Referer, history or an old screenshot) is no longer a standalone download
+ * capability. Path-scoped to this scan so it is only sent on its own downloads.
+ */
+function attachDownloadCookie(res: NextResponse, scanId: string): void {
+  const token = signScanDownloadToken(scanId);
+  if (!token) return;
+  res.cookies.set({
+    name: DOWNLOAD_COOKIE_NAME,
+    value: token,
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: `/api/scans/${scanId}`,
+    maxAge: DOWNLOAD_TOKEN_TTL_SECONDS,
+  });
+}
 
 export async function GET(
   req: NextRequest,
@@ -44,7 +70,9 @@ export async function GET(
         );
       }
 
-      return NextResponse.json(scanData);
+      const res = NextResponse.json(scanData);
+      attachDownloadCookie(res, id);
+      return res;
     } catch (e) {
       const err = e as BackendProxyError;
       return NextResponse.json(

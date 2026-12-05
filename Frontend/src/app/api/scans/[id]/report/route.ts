@@ -3,8 +3,21 @@ import { getScan, isScanUnlocked } from "@/lib/scans";
 import { getTierConfig } from "@/lib/scan-tiers";
 import { buildReportPdf } from "@/lib/report";
 import { isBackendProxyEnabled, proxyDownloadScanReport } from "@/lib/backendClient";
+import { DOWNLOAD_COOKIE_NAME, verifyScanDownloadToken } from "@/lib/downloadToken";
 
 export const runtime = "nodejs";
+
+/** 401 when the request lacks a valid, unexpired, scan-scoped download token. */
+function downloadUnauthorized(): NextResponse {
+  return NextResponse.json(
+    {
+      error:
+        "This download link has expired or is invalid. Reopen the report page and try the download again.",
+      code: "download_unauthorized",
+    },
+    { status: 401 }
+  );
+}
 
 export async function GET(
   req: NextRequest,
@@ -18,6 +31,12 @@ export async function GET(
   // the browser saves as "report.json" ("file not available"). Proxy the actual
   // PDF instead (the backend handles auth, tier fallback and on-demand regen).
   if (isBackendProxyEnabled()) {
+    // Authorization (security review — IDOR): require the signed, scan-scoped
+    // download token the results page grants. A bare UUID no longer downloads a
+    // report. The backend still enforces tenant isolation + the tier gate.
+    if (!verifyScanDownloadToken(req.cookies.get(DOWNLOAD_COOKIE_NAME)?.value, id)) {
+      return downloadUnauthorized();
+    }
     const { searchParams } = new URL(req.url);
     const format = searchParams.get("format") || "pdf";
     const tier = searchParams.get("tier") || "midgard";

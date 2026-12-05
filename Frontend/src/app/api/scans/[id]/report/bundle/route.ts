@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isBackendProxyEnabled, proxyDownloadScanBundle } from "@/lib/backendClient";
+import { DOWNLOAD_COOKIE_NAME, verifyScanDownloadToken } from "@/lib/downloadToken";
 
 export const runtime = "nodejs";
 
@@ -8,7 +9,7 @@ export const runtime = "nodejs";
  * The backend resolves the scan's own tier and enforces the customer tier gate.
  */
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
@@ -17,6 +18,21 @@ export async function GET(
     return NextResponse.json(
       { error: "The downloadable bundle is only available for live scans." },
       { status: 404 }
+    );
+  }
+
+  // Authorization (security review — IDOR): require the signed, scan-scoped
+  // download token the results page grants, so a bare scan UUID (log / Referer /
+  // history) cannot pull the nine-file bundle. The backend still enforces tenant
+  // isolation + the tier gate on top of this.
+  if (!verifyScanDownloadToken(req.cookies.get(DOWNLOAD_COOKIE_NAME)?.value, id)) {
+    return NextResponse.json(
+      {
+        error:
+          "This download link has expired or is invalid. Reopen the report page and try the download again.",
+        code: "download_unauthorized",
+      },
+      { status: 401 }
     );
   }
 
