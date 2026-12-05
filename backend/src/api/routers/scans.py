@@ -1304,11 +1304,19 @@ async def get_scan_report(
     fmt: str = Query(
         "pdf",
         alias="format",
-        description="pdf|html|json|csv|valhalla_sections.csv",
+        description="pdf|html|json|csv|md|valhalla_sections.csv",
     ),
     tier: str = Query("midgard", description="midgard|asgard|valhalla"),
     regenerate: bool = Query(False),
     redirect: bool = Query(False),
+    document: str | None = Query(
+        None,
+        description="fix_actions|executive_summary|full_report — required for pdf/html",
+    ),
+    schema: str = Query(
+        "ragnarok",
+        description="ragnarok (default, schema 2.1.0) | argus-legacy (deprecated)",
+    ),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
     """Scan-first report download (v4); reuses reports download pipeline."""
@@ -1425,7 +1433,66 @@ async def get_scan_report(
 
     from src.api.routers.reports import download_report
 
-    return await download_report(str(report.id), fmt, regenerate, redirect, tenant_id)
+    # Call by keyword: ``download_report`` grew ``document`` and ``schema`` params
+    # (Ragnarøk suite §5.1) between this caller and the signature, so a positional
+    # call would land ``tenant_id`` in ``document`` and break every pdf/html download.
+    return await download_report(
+        str(report.id),
+        format=fmt,
+        regenerate=regenerate,
+        redirect=redirect,
+        document=document,
+        schema=schema,
+        tenant_id=tenant_id,
+    )
+
+
+@router.get("/{scan_id}/report/bundle.zip", response_model=None)
+async def get_scan_report_bundle(
+    scan_id: str,
+    tenant_id: str = Depends(get_current_tenant_id),
+):
+    """Scan-first bundle download (§5.1): all nine Ragnarøk files of the scan's own
+    tier as a single ZIP. Resolves the scan's report row, then delegates to the
+    report-scoped bundle (which enforces the customer tier gate)."""
+    async with async_session_factory() as session:
+        await set_session_tenant(session, tenant_id)
+        sr = await session.execute(
+            select(Scan).where(
+                cast(Scan.id, String) == scan_id,
+                cast(Scan.tenant_id, String) == tenant_id,
+            )
+        )
+        if not sr.scalar_one_or_none():
+            raise HTTPException(status_code=404, detail="Scan not found")
+        base_where = (
+            cast(ReportModel.scan_id, String) == scan_id,
+            cast(ReportModel.tenant_id, String) == tenant_id,
+        )
+        report = (
+            await session.execute(
+                select(ReportModel)
+                .where(*base_where, ReportModel.generation_status == "ready")
+                .order_by(desc(ReportModel.created_at))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if report is None:
+            report = (
+                await session.execute(
+                    select(ReportModel)
+                    .where(*base_where)
+                    .order_by(desc(ReportModel.created_at))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+
+    if report is None:
+        raise HTTPException(status_code=404, detail="No report for this scan.")
+
+    from src.api.routers.reports import download_report_bundle
+
+    return await download_report_bundle(str(report.id), tenant_id=tenant_id)
 
 
 @router.get("/{scan_id}/report-context-debug")

@@ -221,6 +221,12 @@ class ReportData:
     #: Dark Web Monitoring summary (DarkWebReport.to_summary_dict()). None in the
     #: free Midgard tier; kept in Asgard (exec-level counts) and Valhalla (full).
     dark_web_monitoring: dict[str, Any] | None = None
+    #: Per-finding visibility plan set by ``classify_for_tier`` (Ragnarøk §3):
+    #: finding_id → "full" | "short" | "locked". Renderers read this to decide
+    #: between a full card, a title+short-description row, and a Locked card. The
+    #: paid detail of non-"full" findings is ALSO stripped from the Finding objects
+    #: themselves (defence-in-depth) so no format can leak it. None = all full.
+    finding_visibility: dict[str, str] | None = None
 
 
 def summary_dict_to_report_summary(summary: dict[str, Any] | None) -> ReportSummary:

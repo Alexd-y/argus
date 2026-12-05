@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://svalbard.security/schema/ragnarok-2.1.0.schema.json",
+  "title": "Ragnarok external security assessment export",
+  "description": "Canonical machine schema (schemaVersion 2.1.0). Tier-projected exports emit null (objects) or [] (lists) for fields the tier does not grant; metadata.labels.locked marks locked findings. Secrets are always redacted.",
+  "type": "object",
+  "required": ["agent", "report", "summary", "frameworks", "findings", "subdomains", "darkWeb"],
+  "properties": {
+    "agent": {
+      "type": "object",
+      "required": ["name", "schemaVersion", "assessmentType"],
+      "properties": {
+        "name": { "type": "string" },
+        "schemaVersion": { "type": "string", "const": "2.1.0" },
+        "assessmentType": { "type": "string" }
+      }
+    },
+    "report": {
+      "type": "object",
+      "required": ["title", "assessmentName", "client", "scope"],
+      "properties": {
+        "title": { "type": "string" },
+        "assessmentName": { "type": "string" },
+        "client": {
+          "type": "object",
+          "required": ["name"],
+          "properties": { "name": { "type": "string" } }
+        },
+        "initiatedBy": { "type": ["string", "null"] },
+        "startedAt": { "type": ["string", "null"] },
+        "completedAt": { "type": ["string", "null"] },
+        "durationSeconds": { "type": ["integer", "null"] },
+        "scope": {
+          "type": "object",
+          "required": ["domain"],
+          "properties": {
+            "domain": { "type": "string" },
+            "hostsAssessed": { "type": ["integer", "null"] }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total", "open", "bySeverity"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "open": { "type": "integer", "minimum": 0 },
+        "bySeverity": {
+          "type": "object",
+          "required": ["critical", "high", "medium", "low", "info"],
+          "properties": {
+            "critical": { "type": "integer", "minimum": 0 },
+            "high": { "type": "integer", "minimum": 0 },
+            "medium": { "type": "integer", "minimum": 0 },
+            "low": { "type": "integer", "minimum": 0 },
+            "info": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "sourceDerived": { "type": ["integer", "null"] },
+        "syntheticDemo": { "type": ["integer", "null"] },
+        "subdomainsDiscovered": { "type": ["integer", "null"] },
+        "darkWebExposures": { "type": ["integer", "null"] },
+        "assessmentBasis": { "type": ["string", "null"] },
+        "note": { "type": ["string", "null"] }
+      }
+    },
+    "frameworks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "type": { "type": ["string", "null"] },
+          "mappingBasis": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "subdomains": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "target": { "type": ["string", "null"] },
+            "discovered": { "type": ["integer", "null"] },
+            "method": { "type": "array", "items": { "type": "string" } },
+            "hosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "hostname": { "type": ["string", "null"] },
+                  "ipAddress": { "type": ["string", "null"] },
+                  "source": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "darkWeb": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["monitored"],
+          "properties": {
+            "monitored": { "type": "boolean" },
+            "query": { "type": ["string", "null"] },
+            "exposuresFound": { "type": ["boolean", "null"] },
+            "summary": {
+              "type": ["object", "null"],
+              "properties": {
+                "accounts": { "type": ["integer", "null"] },
+                "sources": { "type": ["integer", "null"] },
+                "plaintext": { "type": ["integer", "null"] },
+                "hashed": { "type": ["integer", "null"] }
+              }
+            },
+            "exposures": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": ["string", "null"] },
+                  "identity": { "type": ["string", "null"] },
+                  "identityKind": { "type": ["string", "null"] },
+                  "source": { "type": ["string", "null"] },
+                  "breachedAt": { "type": ["string", "null"] },
+                  "exposed": { "type": "array", "items": { "type": "string" } },
+                  "secretKind": { "type": ["string", "null"] },
+                  "algorithm": { "type": ["string", "null"] },
+                  "secret": { "type": ["string", "null"] },
+                  "severity": { "type": ["string", "null"] },
+                  "notes": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["id", "ragnarok", "target", "classification", "evidence", "remediation", "metadata"],
+      "properties": {
+        "id": { "type": "string" },
+        "ragnarok": {
+          "type": "object",
+          "required": ["title", "weaknessId", "severity", "riskScore"],
+          "properties": {
+            "title": { "type": "string" },
+            "weaknessId": { "type": "string", "pattern": "^RGN-[A-Z]+-[0-9]{4}$" },
+            "weaknessType": { "type": ["string", "null"] },
+            "description": { "type": ["string", "null"] },
+            "summary": { "type": ["string", "null"] },
+            "severity": { "type": "string", "enum": ["critical", "high", "medium", "low", "info", "informational"] },
+            "status": { "type": ["string", "null"] },
+            "category": { "type": ["string", "null"] },
+            "impact": { "type": ["string", "null"] },
+            "recommendation": { "type": ["string", "null"] },
+            "confidence": { "type": ["string", "null"] },
+            "riskScore": { "type": "number", "minimum": 0, "maximum": 10 },
+            "isDuplicate": { "type": ["boolean", "null"] },
+            "duplicateOf": { "type": ["string", "null"] },
+            "falsePositiveProbability": { "type": ["number", "null"] }
+          }
+        },
+        "source": { "type": ["object", "null"] },
+        "target": {
+          "type": "object",
+          "properties": {
+            "assetId": { "type": ["string", "null"] },
+            "host": { "type": ["string", "null"] },
+            "hostname": { "type": ["string", "null"] },
+            "ipAddress": { "type": ["string", "null"] },
+            "port": { "type": ["integer", "string", "null"] },
+            "protocol": { "type": ["string", "null"] },
+            "scheme": { "type": ["string", "null"] },
+            "url": { "type": ["string", "null"] },
+            "path": { "type": ["string", "null"] },
+            "resource": { "type": ["string", "null"] }
+          }
+        },
+        "classification": {
+          "type": "object",
+          "properties": {
+            "owasp": { "type": "array" },
+            "cwe": { "type": "array" },
+            "wasc": { "type": "array" },
+            "cve": { "type": "array" },
+            "tags": { "type": "array" },
+            "frameworkMappings": {
+              "type": ["object", "null"],
+              "properties": {
+                "iso27001": { "type": "array", "items": { "type": "object", "required": ["id", "name"] } },
+                "soc2": { "type": "array", "items": { "type": "object", "required": ["id", "name"] } }
+              }
+            },
+            "impactTypes": { "type": "array" }
+          }
+        },
+        "evidence": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "properties": {
+                "summary": { "type": ["string", "null"] },
+                "matcher": { "type": ["string", "null"] },
+                "matchedAt": { "type": ["string", "null"] },
+                "parameter": { "type": ["string", "null"] },
+                "extractedResults": { "type": "array" },
+                "http": { "type": "array" },
+                "assessmentMethod": { "type": "array" }
+              }
+            }
+          ]
+        },
+        "remediation": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "properties": {
+                "solution": { "type": ["string", "null"] },
+                "steps": { "type": "array" },
+                "suggestedOwner": { "type": ["string", "null"] },
+                "validation": { "type": ["string", "null"] },
+                "priorityRationale": { "type": ["string", "null"] },
+                "references": { "type": "array" }
+              }
+            }
+          ]
+        },
+        "assessment": { "type": ["object", "null"] },
+        "timestamps": { "type": ["object", "null"] },
+        "raw": { "type": ["object", "null"] },
+        "metadata": {
+          "type": "object",
+          "properties": {
+            "schemaVersion": { "type": ["string", "null"] },
+            "normalizedBy": { "type": ["string", "null"] },
+            "synthetic": { "type": ["boolean", "null"] },
+            "labels": { "type": ["object", "null"] }
+          }
+        }
+      }
+    }
+  }
+}

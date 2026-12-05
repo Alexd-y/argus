@@ -1455,6 +1455,198 @@ def _align_valhalla_wstg_display(
         d["coverage_pct"] = auth
 
 
+_REPORT_EMAIL_OPTION_PREFIX = "_argus_report_email"
+#: Cap on the total base64-encoded attachment payload (§5.2 — Resend's hard limit
+#: is 40 MB; stay under it). Above this the email drops attachments and sends links.
+_REPORT_EMAIL_ATTACHMENT_CAP_BYTES = 35 * 1024 * 1024
+
+
+def _build_bundle_email_attachments(
+    report_data: Any, *, tier: str, domain: str, date: str, entitled_tier: str | None = None
+) -> list[dict[str, str]] | None:
+    """Render the nine-file bundle and package the 3 PDFs + one data ZIP (3 HTML +
+    JSON + MD + CSV) as Resend base64 attachments (§5.2).
+
+    Returns ``None`` (the email then carries links only — those links route through
+    the tier-gated download endpoints) when attachments are disabled, when the
+    rendered ``tier`` is not the scan's own entitled tier (``entitled_tier`` —
+    mirrors ``_tier_gate_or_403`` so the email never becomes an ungated egress for
+    a higher tier's content), when the render toolchain is unavailable, or when the
+    total encoded payload exceeds the size cap (logs
+    ``report_email_attachments_too_large``). Never raises — attachment problems must
+    degrade to links, not break the email.
+    """
+    import base64
+    import io
+    import zipfile
+
+    if not getattr(settings, "report_email_attachments_enabled", True):
+        return None
+    tier_l = str(tier or "midgard").lower()
+    # Tier gate: the email is the only tier-content egress that does not pass through
+    # download_report's _tier_gate_or_403. Enforce the same invariant here so an
+    # operator-generated off-tier report can never be emailed as attachments to the
+    # scan owner. On mismatch we fall back to links-only (those ARE gated).
+    if entitled_tier is not None and tier_l != str(entitled_tier).lower():
+        logger.warning(
+            "report_email_attachments_tier_mismatch",
+            extra={
+                "event": "report_email_attachments_tier_mismatch",
+                "rendered_tier": tier_l,
+                "entitled_tier": str(entitled_tier).lower(),
+            },
+        )
+        return None
+    cap = int(
+        getattr(settings, "report_email_attachment_max_bytes", _REPORT_EMAIL_ATTACHMENT_CAP_BYTES)
+    )
+    try:
+        from src.reports.ragnarok_bundle import render_ragnarok_bundle, slugify
+        from src.reports.report_bundle import ReportTier
+        from src.reports.tier_classifier import classify_for_tier
+
+        projected = classify_for_tier(report_data, ReportTier(tier_l))
+        files = render_ragnarok_bundle(
+            projected, tier=tier_l, domain=domain, date=date, context={"domain": domain}
+        )
+        pdfs = {n: b for n, b in files.items() if n.lower().endswith(".pdf")}
+        others = {n: b for n, b in files.items() if not n.lower().endswith(".pdf")}
+        if not pdfs:
+            # No render backend produced any PDF — fall back to links only.
+            return None
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in others.items():
+                zf.writestr(name, data)
+        buf.seek(0)
+        data_zip = buf.read()
+
+        attachments: list[dict[str, str]] = []
+        total = 0
+        for name, data in pdfs.items():
+            enc = base64.b64encode(data).decode("ascii")
+            total += len(enc)
+            attachments.append({"filename": name, "content": enc})
+        zip_name = f"{slugify(domain, 'report')}_data.zip"
+        enc_zip = base64.b64encode(data_zip).decode("ascii")
+        total += len(enc_zip)
+        attachments.append({"filename": zip_name, "content": enc_zip})
+
+        if total > cap:
+            logger.warning(
+                "report_email_attachments_too_large",
+                extra={"event": "report_email_attachments_too_large", "encoded_bytes": total},
+            )
+            return None
+        return attachments
+    except Exception:  # noqa: BLE001 — attachments are best-effort; degrade to links
+        logger.warning(
+            "report_email_attachments_render_failed",
+            extra={"event": "report_email_attachments_render_failed"},
+        )
+        return None
+
+
+async def _send_bundle_email_safe(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    scan_id: str,
+    report_id: str,
+    tier: str,
+    release_status: str,
+    report_data: Any,
+) -> None:
+    """R-02 §5.2 — send the bundle-ready email once, after a successful render.
+
+    Fires only for a ``ready``/``draft`` bundle (the files exist + are downloadable);
+    logs ``report_email_skipped_generation_failed`` and sends nothing on failure.
+    Recipient is ``Scan.email`` (skips the unknown/placeholder + invalid addresses).
+    Idempotent per (scan, bundle) via a ``Scan.options`` flag so a re-render never
+    re-sends. NEVER raises — email problems must not break report generation.
+    """
+    try:
+        if release_status not in ("ready", "draft"):
+            logger.info(
+                "report_email_skipped_generation_failed",
+                extra={"event": "report_email_skipped_generation_failed", "scan_id": scan_id},
+            )
+            return
+        from sqlalchemy import String as _String
+        from sqlalchemy import cast as _cast
+
+        from src.db.models import Report as _Report
+        from src.db.models import Scan as _Scan
+        from src.notifications.resend import notify_report_bundle_ready
+
+        scan = (
+            await session.execute(
+                select(_Scan).where(
+                    _cast(_Scan.id, _String) == scan_id,
+                    _cast(_Scan.tenant_id, _String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if scan is None:
+            return
+        recipient = (getattr(scan, "email", "") or "").strip()
+        if not recipient or "@" not in recipient or recipient.lower() == "unknown@argus.local":
+            return
+
+        report = (
+            await session.execute(select(_Report).where(cast(_Report.id, String) == report_id))
+        ).scalar_one_or_none()
+        meta = getattr(report, "report_metadata", None) or {}
+        bundle_id = str(meta.get("bundle_id") or report_id)
+        email_key = f"{_REPORT_EMAIL_OPTION_PREFIX}:{bundle_id}"
+        opts = dict(getattr(scan, "options", None) or {})
+        if opts.get(email_key):
+            return  # already sent for this bundle (idempotent)
+
+        summary = getattr(report_data, "summary", None)
+        counts = {
+            k: int(getattr(summary, k, 0) or 0)
+            for k in ("critical", "high", "medium", "low", "info")
+        }
+        domain = str(getattr(report_data, "target", "") or getattr(scan, "target_url", "") or "")
+
+        # Mark sent BEFORE dispatch so a transient double-call cannot double-send.
+        opts[email_key] = True
+        scan.options = opts
+        await session.commit()
+
+        report_date = ""
+        if report is not None and getattr(report, "created_at", None) is not None:
+            report_date = report.created_at.date().isoformat()
+        # Only attach the scan's OWN entitled tier (mirror the download tier gate);
+        # a mismatch degrades to links-only, which are themselves tier-gated.
+        from src.reports.bundle_enqueue import report_tier_for_scan as _entitled_tier
+
+        attachments = _build_bundle_email_attachments(
+            report_data,
+            tier=tier,
+            domain=domain,
+            date=report_date,
+            entitled_tier=_entitled_tier(scan),
+        )
+
+        await notify_report_bundle_ready(
+            to_email=recipient,
+            tier=tier,
+            domain=domain,
+            client=domain,
+            scan_id=scan_id,
+            report_id=report_id,
+            counts=counts,
+            attachments=attachments,
+        )
+    except Exception:  # noqa: BLE001 — email is fire-and-forget; never break the pipeline
+        logger.warning(
+            "report_bundle_email_failed",
+            extra={"event": "report_bundle_email_failed", "scan_id": scan_id},
+        )
+
+
 async def run_generate_report_pipeline(
     session: AsyncSession,
     *,
@@ -1804,6 +1996,18 @@ async def run_generate_report_pipeline(
             .values(generation_status=release_status, last_error_message=release_error)
         )
         await session.commit()
+
+        # R-02 §5.2 — fire the bundle-ready email HERE (after every file is stored and
+        # the gates have run), not at scan completion, so the emailed links resolve.
+        await _send_bundle_email_safe(
+            session,
+            tenant_id=tenant_id,
+            scan_id=scan_id,
+            report_id=report_id,
+            tier=tier_str,
+            release_status=release_status,
+            report_data=report_data,
+        )
 
         completed: dict[str, Any] = {
             "status": "completed" if release_status == "ready" else "draft",

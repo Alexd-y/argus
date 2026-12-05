@@ -1,0 +1,164 @@
+"""Customer download tier gate + document contract (§5.1 / acceptance #6)."""
+
+from __future__ import annotations
+
+import json
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from src.api.schemas import Finding
+from src.core.config import settings
+from src.db.models import Report as ReportModel
+from src.db.models import Scan as ScanModel
+from src.reports.generators import ReportData, ReportSummary
+from starlette.testclient import TestClient
+
+_TENANT = settings.default_tenant_id
+_SCAN = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+_REPORT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+def _report(tier: str) -> ReportModel:
+    return ReportModel(
+        id=_REPORT,
+        tenant_id=_TENANT,
+        scan_id=_SCAN,
+        target="svalbard.ca",
+        tier=tier,
+        generation_status="ready",
+        requested_formats=["pdf", "html", "json", "md", "csv"],
+        summary={"critical": 1, "high": 0, "medium": 1, "low": 0, "info": 0},
+        technologies=[],
+        created_at=datetime.now(UTC),
+    )
+
+
+def _scan(scan_profile: str) -> ScanModel:
+    return ScanModel(id=_SCAN, tenant_id=_TENANT, scan_profile=scan_profile)
+
+
+def _report_data() -> ReportData:
+    return ReportData(
+        report_id=_REPORT,
+        target="svalbard.ca",
+        tenant_id=_TENANT,
+        summary=ReportSummary(critical=1, high=0, medium=1, low=0, info=0),
+        findings=[
+            Finding(finding_id="idc", severity="critical", title="Critical RDP exposed", description="d", cwe="CWE-16", cvss=9.1),
+            Finding(finding_id="idm", severity="medium", title="Medium verbose errors", description="d", cwe="CWE-200"),
+        ],
+        technologies=[],
+    )
+
+
+def _factory(report: ReportModel, scan: ScanModel):
+    async def execute_mock(query: object, *a: object, **k: object) -> MagicMock:
+        qstr = str(query).lower()
+        r = MagicMock()
+        if "from scans" in qstr or "scans." in qstr:
+            r.scalar_one_or_none.return_value = scan
+        else:
+            r.scalar_one_or_none.return_value = report
+        return r
+
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=execute_mock)
+    session.commit = AsyncMock()
+    session.__aenter__ = MagicMock(return_value=session)
+    session.__aexit__ = MagicMock(return_value=None)
+
+    @asynccontextmanager
+    async def factory():
+        yield session
+
+    return factory
+
+
+def _patches(report: ReportModel, scan: ScanModel):
+    return (
+        patch("src.api.routers.reports.async_session_factory", _factory(report, scan)),
+        patch("src.api.routers.reports.resolve_scan_id_for_report", AsyncMock(return_value=_SCAN)),
+        patch("src.api.routers.reports.set_session_tenant", AsyncMock()),
+        patch(
+            "src.api.routers.reports.build_report_export_payload",
+            AsyncMock(return_value=(_report_data(), {})),
+        ),
+    )
+
+
+def test_cross_tier_download_is_403(client: TestClient) -> None:
+    # Report claims valhalla but the scan is a quick (midgard) scan → 403.
+    report, scan = _report("valhalla"), _scan("quick")
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/download?format=html&document=full_report")
+    assert resp.status_code == 403, resp.text
+
+
+def test_pdf_without_document_is_400(client: TestClient) -> None:
+    report, scan = _report("valhalla"), _scan("deep")
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/download?format=pdf")
+    assert resp.status_code == 400, resp.text
+
+
+def test_valid_tier_html_renders(client: TestClient) -> None:
+    report, scan = _report("valhalla"), _scan("deep")
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/download?format=html&document=executive_summary")
+    assert resp.status_code == 200, resp.text
+    assert "External Security Assessment" in resp.text
+    assert "Full Surface" in resp.text  # valhalla tier badge
+
+
+def test_valid_tier_json_is_ragnarok_schema(client: TestClient) -> None:
+    report, scan = _report("valhalla"), _scan("deep")
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/download?format=json")
+    assert resp.status_code == 200, resp.text
+    doc = json.loads(resp.content)
+    assert doc["agent"]["schemaVersion"] == "2.1.0"
+    assert len(doc["findings"]) == 2
+
+
+def test_bundle_zip_contains_machine_and_html_files(client: TestClient) -> None:
+    import io as _io
+    import zipfile
+
+    report, scan = _report("valhalla"), _scan("deep")
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/bundle.zip")
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"] == "application/zip"
+    names = zipfile.ZipFile(_io.BytesIO(resp.content)).namelist()
+    # 3 HTML documents + json + md + csv are always present (PDFs when an engine exists).
+    assert sum(n.endswith(".html") for n in names) == 3
+    assert any(n.endswith("_report.json") for n in names)
+    assert any(n.endswith("_report.md") for n in names)
+    assert any(n.endswith("_findings.csv") for n in names)
+
+
+def test_bundle_zip_cross_tier_is_403(client: TestClient) -> None:
+    report, scan = _report("valhalla"), _scan("quick")
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/bundle.zip")
+    assert resp.status_code == 403, resp.text
+
+
+def test_gate_covers_legacy_and_xml_paths(client: TestClient) -> None:
+    """The tier gate must not be bypassable via schema=argus-legacy or format=xml."""
+    report, scan = _report("valhalla"), _scan("quick")  # bound tier = midgard
+    for url in (
+        f"/api/v1/reports/{_REPORT}/download?format=pdf&schema=argus-legacy",
+        f"/api/v1/reports/{_REPORT}/download?format=xml",
+    ):
+        p1, p2, p3, p4 = _patches(report, scan)
+        with p1, p2, p3, p4:
+            resp = client.get(url)
+        assert resp.status_code == 403, f"{url} -> {resp.status_code}: {resp.text}"

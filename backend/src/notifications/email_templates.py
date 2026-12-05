@@ -52,6 +52,69 @@ def report_ready_email(
     return subject, html, text
 
 
+_TIER_NAME = {"midgard": "Overview", "asgard": "Continuous", "valhalla": "Full Surface"}
+
+
+def report_bundle_email(
+    *,
+    tier: str,
+    client: str,
+    domain: str,
+    counts: dict[str, int],
+    links: dict[str, str],
+) -> tuple[str, str, str]:
+    """Email sent once a report BUNDLE is fully rendered and gates passed (§5.2).
+
+    ``links`` maps a label to a signed/absolute URL (the three document PDFs and
+    the results page). Only http(s) links are rendered (defense-in-depth). No
+    findings text is ever put in the subject.
+    """
+    tier_name = _TIER_NAME.get((tier or "").lower(), (tier or "report").title())
+    safe_domain = escape(domain)
+    subject = f"Your {tier_name} security report for {domain} is ready"
+
+    def _sev(n: int, label: str, color: str) -> str:
+        return (
+            f'<span style="display:inline-block;margin:0 10px 6px 0;color:{color};'
+            f'font-weight:600">{int(n or 0)} {escape(label)}</span>'
+        )
+
+    counts_html = (
+        _sev(counts.get("critical", 0), "Critical", "#dc2626")
+        + _sev(counts.get("high", 0), "High", "#ea580c")
+        + _sev(counts.get("medium", 0), "Medium", "#d97706")
+        + _sev(counts.get("low", 0), "Low", "#2563eb")
+        + _sev(counts.get("info", 0), "Info", "#64748b")
+    )
+    btns = []
+    for label, url in (links or {}).items():
+        if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+            continue
+        btns.append(
+            f'<a href="{escape(url, quote=True)}" style="background:#6d28d9;color:#fff;'
+            "text-decoration:none;padding:9px 16px;border-radius:6px;display:inline-block;"
+            f'margin:0 8px 8px 0">{escape(label)}</a>'
+        )
+    prepared = (
+        f" prepared for <strong>{escape(client)}</strong>"
+        if client and client != domain
+        else ""
+    )
+    html = _wrap(
+        f"Your {tier_name} report is ready",
+        f"<p>The <strong>{escape(tier_name)}</strong> security assessment for "
+        f"<strong>{safe_domain}</strong>{prepared} has finished.</p>"
+        f'<p style="margin:14px 0">{counts_html}</p>'
+        f'<p style="margin:20px 0">{"".join(btns)}</p>',
+    )
+    lines = [f"Your {tier_name} security report for {domain} is ready."]
+    for label, url in (links or {}).items():
+        if isinstance(url, str) and url.startswith(("https://", "http://")):
+            lines.append(f"{label}: {url}")
+    text = "\n".join(lines) + "\n"
+    return subject, html, text
+
+
 def quota_low_email(target: str, remaining: int, buy_url: str) -> tuple[str, str, str]:
     """Email sent when a subscriber's scan quota is running low."""
     safe_target = escape(target)
@@ -94,5 +157,6 @@ def purchase_confirmation_email(
 __all__ = [
     "purchase_confirmation_email",
     "quota_low_email",
+    "report_bundle_email",
     "report_ready_email",
 ]

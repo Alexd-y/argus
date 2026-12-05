@@ -477,6 +477,13 @@ class Report(Base):
     )
     target: Mapped[str] = mapped_column(String(2048), nullable=False)
     tier: Mapped[str] = mapped_column(String(32), nullable=False, default="midgard")
+    #: Which document this row represents when a tier is split into the three
+    #: human-facing documents (fix_actions | executive_summary | full_report).
+    #: Customer bundle rows carry all three via ``report_metadata["documents"]`` and
+    #: leave this at the ``full_report`` default; admin single-document rows set it.
+    document: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, server_default=text("'full_report'")
+    )
     generation_status: Mapped[str] = mapped_column(String(32), nullable=False, default="ready")
     template_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -945,6 +952,11 @@ class ReportObject(Base):
         String(36), ForeignKey("reports.id", ondelete="CASCADE"), nullable=False
     )
     format: Mapped[str] = mapped_column(String(48), nullable=False)
+    #: Which of the three documents this object is (fix_actions | executive_summary
+    #: | full_report). Machine formats (json/md/csv/xml) use ``full_report``.
+    document: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, server_default=text("'full_report'")
+    )
     object_key: Mapped[str] = mapped_column(String(512), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

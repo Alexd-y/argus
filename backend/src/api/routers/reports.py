@@ -23,8 +23,10 @@ from src.api.schemas import (
 from src.core.tenant import get_current_tenant_id
 from src.db.models import Finding as FindingModel
 from src.db.models import Report, ReportObject
+from src.db.models import Scan as ScanModel
 from src.db.session import async_session_factory, set_session_tenant
 from src.owasp_top10_2025 import parse_owasp_category
+from src.reports.bundle_enqueue import REPORT_DOCUMENTS, report_tier_for_scan
 from src.reports.finding_metadata import (
     normalize_confidence,
     normalize_evidence_refs,
@@ -40,12 +42,20 @@ from src.reports.generators import (
     generate_valhalla_sections_csv,
     generate_xml,
 )
+from src.reports.ragnarok_bundle import render_ragnarok_bundle as _render_ragnarok_bundle
+from src.reports.ragnarok_bundle import slugify as _slug
+from src.reports.renderers.ragnarok_csv import render_findings_csv as _ragnarok_csv
+from src.reports.renderers.ragnarok_html import render_document_html as _ragnarok_html
+from src.reports.renderers.ragnarok_html import render_document_pdf as _ragnarok_pdf
+from src.reports.renderers.ragnarok_json import render_ragnarok_json_str as _ragnarok_json
+from src.reports.renderers.ragnarok_md import render_markdown as _ragnarok_md
 from src.reports.report_bundle import (
     ReportBundle,
     ReportFormat,
     ReportTier,
     extension_for_logical_format,
 )
+from src.reports.report_bundle import ReportTier as _ReportTier
 from src.reports.report_findings_scope import (
     load_findings_for_report,
     scan_id_hint_for_report_findings,
@@ -63,6 +73,7 @@ from src.reports.storage import download as storage_download
 from src.reports.storage import exists as storage_exists
 from src.reports.storage import get_presigned_url
 from src.reports.tenant_pdf_format import resolve_tenant_pdf_archival_format
+from src.reports.tier_classifier import classify_for_tier as _classify_for_tier
 from src.services.reporting import build_report_export_payload
 from src.storage.s3 import (
     download_by_key,
@@ -349,6 +360,14 @@ async def download_report(
     ),
     regenerate: bool = Query(False, description="Force regeneration, skip cache"),
     redirect: bool = Query(False, description="Redirect to presigned URL instead of streaming"),
+    document: str | None = Query(
+        None,
+        description="fix_actions|executive_summary|full_report — required for pdf/html",
+    ),
+    schema: str = Query(
+        "ragnarok",
+        description="ragnarok (default, schema 2.1.0) | argus-legacy (deprecated legacy renderers)",
+    ),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
     """Download report in specified format. Filtered by tenant (IDOR-safe)."""
@@ -375,6 +394,100 @@ async def download_report(
             session, tenant_id, report_id, report, scan_id_hint=None
         )
         filename = f"report.{fmt}"
+
+        # Customer tier gate applies to EVERY download path — legacy cache, xml,
+        # valhalla_sections, presigned redirect and the Ragnarøk suite alike — so a
+        # customer can never reach another tier's report by switching schema/format
+        # (authz / IDOR, acceptance #6). Admin downloads use a separate router.
+        tier_str = await _tier_gate_or_403(
+            session, tenant_id=tenant_id, scan_id=effective_scan_id, report=report
+        )
+
+        # --- Ragnarøk suite (§5.1): on-demand render of the scan's own tier --------
+        _RAGNAROK_FMTS = {"pdf", "html", "json", "md", "csv"}
+        if schema.lower() != "argus-legacy" and fmt in _RAGNAROK_FMTS:
+            if fmt in ("pdf", "html"):
+                doc = (document or "").strip().lower()
+                if doc not in REPORT_DOCUMENTS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "document is required for pdf/html: "
+                            "fix_actions|executive_summary|full_report"
+                        ),
+                    )
+            else:
+                doc = "full_report"
+            if not effective_scan_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Report export is unavailable: no scan linked to this report.",
+                )
+            try:
+                rd, _jctx = await build_report_export_payload(
+                    session,
+                    tenant_id=tenant_id,
+                    report_id=report_id,
+                    scan_id=effective_scan_id,
+                    tier=tier_str,
+                    include_minio=True,
+                    sync_ai=True,
+                )
+                projected = _classify_for_tier(rd, _ReportTier(tier_str))
+                ctx = {"domain": report.target}
+                if fmt == "html":
+                    body, media, ext = (
+                        _ragnarok_html(projected, tier=tier_str, document=doc, context=ctx).encode("utf-8"),
+                        "text/html; charset=utf-8",
+                        f"{doc}.html",
+                    )
+                elif fmt == "pdf":
+                    try:
+                        body, media, ext = (
+                            _ragnarok_pdf(projected, tier=tier_str, document=doc, context=ctx),
+                            "application/pdf",
+                            f"{doc}.pdf",
+                        )
+                    except RuntimeError:
+                        logger.warning(
+                            "report_pdf_backend_fallback",
+                            extra={"tier": tier_str, "document": doc, "report_id": report_id},
+                        )
+                        body, media, ext = (
+                            _ragnarok_html(projected, tier=tier_str, document=doc, context=ctx).encode("utf-8"),
+                            "text/html; charset=utf-8",
+                            f"{doc}.html",
+                        )
+                elif fmt == "json":
+                    body, media, ext = (
+                        _ragnarok_json(projected, tier=tier_str, context=ctx).encode("utf-8"),
+                        "application/json",
+                        "report.json",
+                    )
+                elif fmt == "md":
+                    body, media, ext = (
+                        _ragnarok_md(projected, tier=tier_str, context=ctx).encode("utf-8"),
+                        "text/markdown; charset=utf-8",
+                        "report.md",
+                    )
+                else:  # csv (string already carries the UTF-8 BOM)
+                    body, media, ext = (
+                        _ragnarok_csv(projected, tier=tier_str, context=ctx).encode("utf-8"),
+                        "text/csv; charset=utf-8",
+                        "findings.csv",
+                    )
+            except HTTPException:
+                raise
+            except Exception:
+                logger.exception("ragnarok_export_failed", extra={"report_id": report_id})
+                raise HTTPException(
+                    status_code=503, detail="Report export is temporarily unavailable."
+                ) from None
+            return StreamingResponse(
+                io.BytesIO(body),
+                media_type=media,
+                headers={"Content-Disposition": _attachment_content_disposition(f"report-{report_id}.{ext}")},
+            )
 
         use_cache = not regenerate
         if use_cache:
@@ -521,6 +634,84 @@ async def download_report(
         io.BytesIO(content),
         media_type=CONTENT_TYPES[fmt],
         headers={"Content-Disposition": _attachment_content_disposition(fname)},
+    )
+
+
+async def _tier_gate_or_403(session, *, tenant_id: str, scan_id: str | None, report: Report) -> str:
+    """Enforce the customer tier gate; return the (lowercased) report tier."""
+    tier_str = str(report.tier or "midgard").lower()
+    if scan_id:
+        scan_row = (
+            await session.execute(
+                select(ScanModel).where(
+                    cast(ScanModel.id, String) == scan_id,
+                    cast(ScanModel.tenant_id, String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if scan_row is not None and tier_str != report_tier_for_scan(scan_row):
+            raise HTTPException(
+                status_code=403,
+                detail="This report tier is not available for the scan's plan.",
+            )
+    return tier_str
+
+
+@router.get("/{report_id}/bundle.zip", response_model=None)
+async def download_report_bundle(
+    report_id: str,
+    tenant_id: str = Depends(get_current_tenant_id),
+):
+    """Download all nine Ragnarøk files for the scan's own tier as a single ZIP (§5.1)."""
+    import zipfile
+
+    async with async_session_factory() as session:
+        await set_session_tenant(session, tenant_id)
+        report = (
+            await session.execute(
+                select(Report).where(
+                    cast(Report.id, String) == report_id,
+                    cast(Report.tenant_id, String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if not report:
+            raise HTTPException(status_code=404, detail="Report not found")
+        effective_scan_id = await resolve_scan_id_for_report(
+            session, tenant_id, report_id, report, scan_id_hint=None
+        )
+        tier_str = await _tier_gate_or_403(
+            session, tenant_id=tenant_id, scan_id=effective_scan_id, report=report
+        )
+        if not effective_scan_id:
+            raise HTTPException(status_code=400, detail="No scan linked to this report.")
+        try:
+            rd, _jctx = await build_report_export_payload(
+                session, tenant_id=tenant_id, report_id=report_id,
+                scan_id=effective_scan_id, tier=tier_str, include_minio=True, sync_ai=True,
+            )
+            projected = _classify_for_tier(rd, _ReportTier(tier_str))
+            domain = str(report.target or "report")
+            date = (report.created_at.date().isoformat() if report.created_at else "")
+            files = _render_ragnarok_bundle(
+                projected, tier=tier_str, domain=domain, date=date, context={"domain": domain}
+            )
+        except HTTPException:
+            raise
+        except Exception:
+            logger.exception("ragnarok_bundle_failed", extra={"report_id": report_id})
+            raise HTTPException(status_code=503, detail="Report bundle is temporarily unavailable.") from None
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    buf.seek(0)
+    zip_name = f"{_slug(domain, 'report')}_security_report.zip"
+    return StreamingResponse(
+        io.BytesIO(buf.read()),
+        media_type="application/zip",
+        headers={"Content-Disposition": _attachment_content_disposition(zip_name)},
     )
 
 

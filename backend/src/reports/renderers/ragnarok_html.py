@@ -1,0 +1,426 @@
+"""Ragnarøk HTML documents (§2/§3) — Fix Actions, Executive Summary, Full Report.
+
+Self-contained single-file HTML (inline CSS + inline SVG, no external JS/fonts
+required) rendered from the tier-projected ragnarok document, so leak gating is
+shared with every other format. ChromiumBackend turns the same HTML into the PDF,
+so HTML and PDF are identical (§2.4). This is the functional first pass; §6.2
+pixel-parity tuning against the reference PDFs is a later refinement.
+"""
+
+from __future__ import annotations
+
+import html
+from pathlib import Path
+from typing import Any
+
+from src.reports.generators import ReportData
+from src.reports.renderers.ragnarok_json import build_ragnarok_json
+from src.reports.renderers.ragnarok_md import _safe_url
+
+ReportDocument = str  # "fix_actions" | "executive_summary" | "full_report"
+
+_CSS_PATH = Path(__file__).resolve().parents[2] / "templates" / "reports" / "_shared" / "ragnarok.css"
+_TIER_BADGE = {"midgard": "Overview", "asgard": "Continuous", "valhalla": "Full Surface"}
+_NEXT_TIER = {"midgard": "Continuous", "asgard": "Full Surface"}
+_DOC_TITLE = {
+    "fix_actions": "Fix Actions",
+    "executive_summary": "Executive Summary",
+    "full_report": "Full Report",
+}
+_SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "informational": 4}
+_SEV_COLORS = {
+    "critical": "#dc2626",
+    "high": "#ea580c",
+    "medium": "#d97706",
+    "low": "#2563eb",
+    "info": "#64748b",
+}
+
+
+def _e(value: Any) -> str:
+    return html.escape(str(value if value is not None else ""), quote=True)
+
+
+def _ref_html(x: Any) -> str:
+    """Render one reference as a link, but ONLY for http/https URLs (same allowlist
+    as the Markdown renderer); anything else degrades to escaped plain text (XSS /
+    unsafe-scheme defence, parity with ragnarok_md)."""
+    if not isinstance(x, dict):
+        return _e(x)
+    url = str(x.get("url") or "")
+    safe = _safe_url(url) if url else None
+    label = _e(x.get("title") or url)
+    return f'<a href="{_e(safe)}" rel="noopener noreferrer">{label}</a>' if safe else label
+
+
+def _css() -> str:
+    try:
+        return _CSS_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _sorted_findings(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    return sorted(
+        doc.get("findings", []) or [],
+        key=lambda f: (
+            _SEV_ORDER.get(str(f.get("ragnarok", {}).get("severity", "")).lower(), 9),
+            -float(f.get("ragnarok", {}).get("riskScore") or 0),
+            str(f.get("ragnarok", {}).get("title", "")),
+        ),
+    )
+
+
+def _pill(r: dict[str, Any]) -> str:
+    sev = str(r.get("severity", "info")).lower()
+    score = r.get("riskScore")
+    label = sev.upper() + (f" {score}" if score is not None else "")
+    return f'<span class="pill {_e(sev)}">{_e(label)}</span>'
+
+
+def _cover(doc: dict[str, Any], *, tier: str, document: str) -> str:
+    report = doc.get("report", {}) or {}
+    scope = report.get("scope", {}) or {}
+    client = (report.get("client") or {}).get("name")
+    return f"""
+<section class="cover">
+  <div class="top">
+    <div class="brand">RAGNARØK</div>
+    <h1>External Security Assessment</h1>
+    <div class="doc-sub">{_e(_DOC_TITLE.get(document, document))}</div>
+    <div class="tier-badge">{_e(_TIER_BADGE.get(tier, tier.title()))}</div>
+    <div class="meta">
+      <div>{_e(report.get('assessmentName'))}</div>
+      <div><b>Client:</b> {_e(client)}</div>
+      <div><b>Domain:</b> {_e(scope.get('domain'))}</div>
+      <div><b>Completed:</b> {_e(report.get('completedAt'))}</div>
+    </div>
+  </div>
+  <div class="bottom">
+    <svg class="wave" viewBox="0 0 600 400" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M0,120 C150,60 300,180 600,100 L600,400 L0,400 Z" fill="rgba(255,255,255,0.06)"/>
+      <path d="M0,200 C180,140 360,260 600,180 L600,400 L0,400 Z" fill="rgba(255,255,255,0.05)"/>
+    </svg>
+    <div class="content">
+      <div class="logo">Svalbard Security</div>
+      <div class="contact">
+        Website · svalbard.ca<br/>Email · security@svalbard.ca
+      </div>
+      <div class="confidential">This document contains confidential security assessment
+        findings prepared for the named client only. Distribution is restricted.</div>
+    </div>
+  </div>
+</section>"""
+
+
+def _kpis(doc: dict[str, Any]) -> str:
+    s = doc.get("summary", {}) or {}
+    by = s.get("bySeverity", {}) or {}
+    crit_high = int(by.get("critical", 0) or 0) + int(by.get("high", 0) or 0)
+    dwe = int(s.get("darkWebExposures", 0) or 0)
+    hosts = (doc.get("report", {}).get("scope", {}) or {}).get("hostsAssessed") or 0
+    tiles = [
+        ("Findings", s.get("total", 0), False),
+        ("Critical + High", crit_high, crit_high > 0),
+        ("Assets Assessed", hosts, False),
+        ("Exposed Identities", dwe, dwe > 0),
+    ]
+    cells = "".join(
+        f'<div class="kpi"><div class="n{" alert" if alert else ""}">{_e(n)}</div>'
+        f'<div class="l">{_e(label)}</div></div>'
+        for label, n, alert in tiles
+    )
+    return f'<div class="kpis">{cells}</div>'
+
+
+def _donut(doc: dict[str, Any]) -> str:
+    by = (doc.get("summary", {}) or {}).get("bySeverity", {}) or {}
+    total = sum(int(by.get(k, 0) or 0) for k in ("critical", "high", "medium", "low", "info")) or 1
+    r, cx, cy, circ = 42, 60, 60, 2 * 3.14159 * 42
+    offset = 0.0
+    segs = []
+    legend = []
+    for sev in ("critical", "high", "medium", "low", "info"):
+        n = int(by.get(sev, 0) or 0)
+        frac = n / total
+        dash = frac * circ
+        segs.append(
+            f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{_SEV_COLORS[sev]}" '
+            f'stroke-width="16" stroke-dasharray="{dash:.2f} {circ - dash:.2f}" '
+            f'stroke-dashoffset="{-offset:.2f}" transform="rotate(-90 {cx} {cy})"/>'
+        )
+        offset += dash
+        legend.append(
+            f'<div class="row"><span class="sw" style="background:{_SEV_COLORS[sev]}"></span>'
+            f'{sev.title()} — {n}</div>'
+        )
+    svg = (
+        '<svg width="120" height="120" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">'
+        + "".join(segs)
+        + f'<text x="{cx}" y="{cy - 2}" text-anchor="middle" font-size="22" font-weight="800" '
+        f'fill="#0f172a">{sum(int(by.get(k,0) or 0) for k in ("critical","high","medium","low","info"))}</text>'
+        f'<text x="{cx}" y="{cy + 14}" text-anchor="middle" font-size="8" fill="#94a3b8">FINDINGS</text></svg>'
+    )
+    return f'<div class="charts"><div>{svg}</div><div class="legend">{"".join(legend)}</div></div>'
+
+
+def _owner_table(doc: dict[str, Any], *, show_start: bool) -> str:
+    buckets: dict[str, dict[str, int]] = {}
+    for f in doc.get("findings", []) or []:
+        owner = (f.get("remediation") or {}).get("suggestedOwner") or "Unassigned"
+        sev = str(f.get("ragnarok", {}).get("severity", "info")).lower()
+        b = buckets.setdefault(owner, dict.fromkeys(("critical", "high", "medium", "low", "info"), 0))
+        b[sev if sev in b else "info"] += 1
+    if not buckets:
+        return ""
+    head = "<tr><th>Owner</th><th>Crit</th><th>High</th><th>Med</th><th>Low</th><th>Info</th><th>Total</th>"
+    head += "<th>Start with</th></tr>" if show_start else "</tr>"
+    rows = []
+    for owner, b in sorted(buckets.items(), key=lambda kv: -sum(kv[1].values())):
+        total = sum(b.values())
+        cells = "".join(
+            f'<td class="{"z" if b[k]==0 else ""}">{b[k]}</td>'
+            for k in ("critical", "high", "medium", "low", "info")
+        )
+        start = ""
+        if show_start:
+            top = "Critical" if b["critical"] else ("High" if b["high"] else "Medium")
+            start = f"<td>{top}</td>"
+        rows.append(f"<tr><td>{_e(owner)}</td>{cells}<td><b>{total}</b></td>{start}</tr>")
+    return f'<table>{head}{"".join(rows)}</table>'
+
+
+def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
+    r = f.get("ragnarok", {}) or {}
+    locked = bool((f.get("metadata", {}) or {}).get("labels", {}).get("locked"))
+    sev = str(r.get("severity", "info")).lower()
+    head = (
+        f'<div class="fhead"><div><h3 class="ftitle">{_e(r.get("weaknessId"))}: '
+        f'{_e(r.get("title"))}</h3>'
+        f'<div class="fmeta">{_e(r.get("weaknessType"))} · {_e(r.get("category"))}</div></div>'
+        f"<div>{_pill(r)}</div></div>"
+    )
+    if locked:
+        nxt = _NEXT_TIER.get(tier, "a higher tier")
+        body = (
+            f'<div class="locked">Available in {_e(nxt)}: evidence, impact and step-by-step fix.'
+            f'<br/><span class="cta">Upgrade to see the full writeup →</span></div>'
+        )
+        return f'<div class="finding sev-{_e(sev)}">{head}{body}</div>'
+
+    parts = [head]
+    if r.get("description"):
+        parts.append(f'<div class="block-label">Details</div><p>{_e(r.get("description"))}</p>')
+    rem = f.get("remediation") or {}
+    if rem.get("solution"):
+        parts.append(f'<div class="block-label">Mitigation</div><p>{_e(rem.get("solution"))}</p>')
+        steps = rem.get("steps") or []
+        if steps:
+            lis = "".join(f"<li>{_e(s)}</li>" for s in steps)
+            parts.append(f"<ol>{lis}</ol>")
+    ev = f.get("evidence") or {}
+    http = ev.get("http") or []
+    if ev.get("summary") and not compact:
+        parts.append(f'<div class="block-label">Proof</div><p>{_e(ev.get("summary"))}</p>')
+        if http:
+            body = "\n".join(str(b)[:1500] for b in http)
+            parts.append(f'<div class="proof">{_e(body)}</div>')
+    fw = (f.get("classification", {}) or {}).get("frameworkMappings") or {}
+    chips = [f'<span class="chip">{_e(c.get("id"))}</span>' for c in (fw.get("iso27001") or []) + (fw.get("soc2") or [])]
+    if chips:
+        parts.append(f'<div class="block-label">Compliance Relevance</div><div class="chips">{"".join(chips)}</div>')
+    refs = rem.get("references") or []
+    if refs:
+        links = ", ".join(_ref_html(x) for x in refs)
+        parts.append(f'<div class="block-label">References</div><p>{links}</p>')
+    return f'<div class="finding sev-{_e(sev)}">{"".join(parts)}</div>'
+
+
+def _weakness_summary_table(findings: list[dict[str, Any]]) -> str:
+    rows = "".join(
+        f"<tr><td>{_pill(f.get('ragnarok', {}))}</td>"
+        f"<td class='mono'>{_e(f.get('ragnarok', {}).get('weaknessId'))}</td>"
+        f"<td>{_e(f.get('ragnarok', {}).get('weaknessType'))}</td>"
+        f"<td>{_e(f.get('ragnarok', {}).get('title'))}</td></tr>"
+        for f in findings
+    )
+    return f"<table><tr><th>Severity</th><th>Weakness ID</th><th>Type</th><th>Name</th></tr>{rows}</table>"
+
+
+def _dark_web_section(doc: dict[str, Any]) -> str:
+    dw = doc.get("darkWeb")
+    if not dw or not (dw.get("exposures") or dw.get("summary")):
+        return ""
+    s = dw.get("summary") or {}
+    rows = "".join(
+        f"<tr><td>{_e(e.get('identity'))}</td><td>{_e(e.get('source'))}</td>"
+        f"<td>{_e(e.get('secretKind'))}</td><td class='mono'>{_e(e.get('secret'))}</td>"
+        f"<td>{_pill({'severity': e.get('severity'), 'riskScore': None})}</td></tr>"
+        for e in (dw.get("exposures") or [])
+    )
+    table = (
+        f"<table><tr><th>Identity</th><th>Source</th><th>Kind</th><th>Secret (redacted)</th>"
+        f"<th>Severity</th></tr>{rows}</table>"
+        if rows
+        else ""
+    )
+    return (
+        f'<div class="section"><h2><span class="num">5.</span>Dark-Web Exposures</h2>'
+        f"<p>Monitored <span class='mono'>{_e(dw.get('query'))}</span> — "
+        f"{_e(s.get('accounts') or 0)} account(s), {_e(s.get('plaintext') or 0)} plaintext, "
+        f"{_e(s.get('hashed') or 0)} hashed.</p>{table}</div>"
+    )
+
+
+def _compliance_section(doc: dict[str, Any]) -> str:
+    fws = doc.get("frameworks") or []
+    if not fws:
+        return ""
+    items = "".join(
+        f"<li><b>{_e(fw.get('name'))}</b> ({_e(fw.get('id'))}) — {_e(fw.get('mappingBasis'))}</li>"
+        for fw in fws
+    )
+    return f'<div class="section"><h2><span class="num">4.</span>Compliance Relevance</h2><ul>{items}</ul></div>'
+
+
+def _summary_section(doc: dict[str, Any], *, numbered: bool) -> str:
+    report = doc.get("report", {}) or {}
+    scope = report.get("scope", {}) or {}
+    s = doc.get("summary", {}) or {}
+    num = '<span class="num">1.</span>' if numbered else ""
+    meta = f"""
+<div class="card"><div class="meta-grid">
+  <div><div class="k">Completed</div><div class="v">{_e(report.get('completedAt'))}</div></div>
+  <div><div class="k">Domain</div><div class="v">{_e(scope.get('domain'))}</div></div>
+  <div><div class="k">Hosts assessed</div><div class="v">{_e(scope.get('hostsAssessed') or '—')}</div></div>
+  <div><div class="k">Initiated by</div><div class="v">{_e(report.get('initiatedBy') or 'Svalbard Security')}</div></div>
+  <div><div class="k">Total findings</div><div class="v">{_e(s.get('total'))}</div></div>
+  <div><div class="k">Schema</div><div class="v">{_e(doc.get('agent', {}).get('schemaVersion'))}</div></div>
+</div></div>"""
+    basis = f'<div class="callout">{_e(s.get("assessmentBasis"))}</div>' if s.get("assessmentBasis") else ""
+    return f'<div class="section"><h2>{num}Executive Summary</h2>{meta}{_kpis(doc)}{_donut(doc)}{basis}</div>'
+
+
+def _render_executive_summary(doc: dict[str, Any], *, tier: str) -> str:
+    top5 = _sorted_findings(doc)[:5]
+    top_rows = "".join(
+        f'<li><b>{_e(f.get("ragnarok", {}).get("weaknessId"))}:</b> '
+        f'{_e(f.get("ragnarok", {}).get("title"))} {_pill(f.get("ragnarok", {}))}</li>'
+        for f in top5
+    )
+    return (
+        _summary_section(doc, numbered=True)
+        + f'<div class="section"><h2><span class="num">2.</span>Top Weaknesses</h2><ul>{top_rows}</ul></div>'
+        + _dark_web_section(doc)
+        + '<div class="section"><h2><span class="num">3.</span>Fix Plan by Owner</h2>'
+        + _owner_table(doc, show_start=(tier != "midgard"))
+        + "</div>"
+    )
+
+
+def _render_fix_actions(doc: dict[str, Any], *, tier: str) -> str:
+    findings = _sorted_findings(doc)
+    cards = "".join(_finding_card(f, tier=tier, compact=True) for f in findings)
+    return (
+        '<div class="section"><h2><span class="num">1.</span>Fix Plan by Owner</h2>'
+        + _owner_table(doc, show_start=(tier != "midgard"))
+        + "</div>"
+        + f'<div class="section"><h2><span class="num">2.</span>Fix Actions</h2>{cards}</div>'
+    )
+
+
+def _render_full_report(doc: dict[str, Any], *, tier: str) -> str:
+    findings = _sorted_findings(doc)
+    details = "".join(_finding_card(f, tier=tier, compact=False) for f in findings)
+    out = [
+        _summary_section(doc, numbered=True),
+        '<div class="section"><h2><span class="num">2.</span>Findings</h2>',
+        "<h3>2.1 Weakness Summary</h3>",
+        _weakness_summary_table(findings),
+        "<h3>2.2 Weakness Details</h3>",
+        details,
+        "</div>",
+        _compliance_section(doc),
+        _dark_web_section(doc),
+    ]
+    sd = doc.get("subdomains")
+    if sd:
+        out.append(
+            f'<div class="section"><h2><span class="num">6.</span>Appendix — Assets &amp; Subdomains</h2>'
+            f"<p>{_e(sd.get('discovered') or 0)} subdomain(s) discovered for "
+            f"<span class='mono'>{_e(sd.get('target'))}</span>.</p></div>"
+        )
+    return "".join(out)
+
+
+_DISPATCH = {
+    "executive_summary": _render_executive_summary,
+    "fix_actions": _render_fix_actions,
+    "full_report": _render_full_report,
+}
+
+
+def render_document_html(
+    data: ReportData, *, tier: str, document: str, context: dict[str, Any] | None = None
+) -> str:
+    """Render one self-contained HTML document for a tier-projected ReportData."""
+    tier = (tier or "midgard").strip().lower()
+    document = (document or "full_report").strip().lower()
+    doc = build_ragnarok_json(data, tier=tier, context=context)
+    body = _DISPATCH.get(document, _render_full_report)(doc, tier=tier)
+    title = f"External Security Assessment — {_DOC_TITLE.get(document, document)}"
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>{_e(title)}</title>
+<style>{_css()}</style></head>
+<body>{_cover(doc, tier=tier, document=document)}
+<main class="screen-wrap">{body}</main></body></html>"""
+
+
+def render_document_pdf(
+    data: ReportData, *, tier: str, document: str, context: dict[str, Any] | None = None
+) -> bytes:
+    """Render a document to PDF bytes from the self-contained HTML.
+
+    Prefers ChromiumBackend (full flex/grid/paged-media; baked into the backend
+    image), falling back to WeasyPrint. Raises RuntimeError with a clear message
+    if no PDF engine is available (e.g. a bare local venv) so callers can surface
+    a 503 rather than a stack trace.
+    """
+    import tempfile
+    from pathlib import Path as _Path
+
+    from src.reports import pdf_backend as _pb
+
+    html_doc = render_document_html(data, tier=tier, document=document, context=context)
+    completed = ((context or {}).get("completedAt")) or (data.created_at or "")
+
+    backends = []
+    if _pb.ChromiumBackend.is_available():
+        backends.append(_pb.ChromiumBackend())
+    if getattr(_pb, "WeasyPrintBackend", None) and _pb.WeasyPrintBackend.is_available():
+        backends.append(_pb.WeasyPrintBackend())
+    if not backends:
+        raise RuntimeError("No PDF backend available (need chromium/playwright or WeasyPrint)")
+
+    with tempfile.TemporaryDirectory() as td:
+        out = _Path(td) / f"{document}.pdf"
+        last_err: Exception | None = None
+        for backend in backends:
+            try:
+                ok = backend.render(
+                    html_content=html_doc,
+                    output_path=out,
+                    scan_completed_at=str(completed),
+                    base_url=None,
+                )
+            except Exception as exc:  # noqa: BLE001 — try the next backend
+                last_err = exc
+                continue
+            if ok and out.exists() and out.stat().st_size > 0:
+                return out.read_bytes()
+        raise RuntimeError(f"PDF render failed across backends: {last_err}")
+
+
+__all__ = ["render_document_html", "render_document_pdf", "ReportDocument"]

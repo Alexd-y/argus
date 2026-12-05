@@ -17,6 +17,7 @@ from src.core.config import settings
 from src.notifications.email_templates import (
     purchase_confirmation_email,
     quota_low_email,
+    report_bundle_email,
     report_ready_email,
 )
 
@@ -42,11 +43,15 @@ async def send_email(
     html: str,
     *,
     text: str | None = None,
+    attachments: list[dict[str, str]] | None = None,
 ) -> bool:
     """Send one email via Resend. Returns True on accepted delivery.
 
     Returns False (no raise) when Resend is not configured or the API rejects
     the request, so callers can fire-and-forget without breaking their flow.
+
+    ``attachments`` is a list of Resend attachment objects
+    (``{"filename": str, "content": <base64 str>}``) forwarded verbatim.
     """
     to = (to or "").strip()
     if not settings.resend_api_key:
@@ -67,6 +72,8 @@ async def send_email(
     }
     if text:
         payload["text"] = text
+    if attachments:
+        payload["attachments"] = attachments
 
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
@@ -107,6 +114,45 @@ async def notify_report_ready(*, to_email: str | None, target: str, scan_id: str
     return await send_email(to_email, subject, html, text=text)
 
 
+def _bundle_links(*, scan_id: str, report_id: str) -> dict[str, str]:
+    """Absolute links to the three document PDFs + the results page (§5.2)."""
+    base = (settings.public_report_base_url or settings.vercel_frontend_url or "").rstrip("/")
+    if not base:
+        return {}
+    dl = f"{base}/api/v1/reports/{report_id}/download?format=pdf&document="
+    return {
+        "Fix Actions (PDF)": f"{dl}fix_actions",
+        "Executive Summary (PDF)": f"{dl}executive_summary",
+        "Full Report (PDF)": f"{dl}full_report",
+        "View results online": f"{base}/scan/{scan_id}",
+    }
+
+
+async def notify_report_bundle_ready(
+    *,
+    to_email: str | None,
+    tier: str,
+    domain: str,
+    client: str,
+    scan_id: str,
+    report_id: str,
+    counts: dict[str, int],
+    attachments: list[dict[str, str]] | None = None,
+) -> bool:
+    """Send the bundle-ready email (links to the three documents, plus the 3 PDFs
+    and a data ZIP as ``attachments`` when supplied — §5.2). Fire-and-forget."""
+    if not to_email:
+        return False
+    subject, html, text = report_bundle_email(
+        tier=tier,
+        client=client,
+        domain=domain,
+        counts=counts,
+        links=_bundle_links(scan_id=scan_id, report_id=report_id),
+    )
+    return await send_email(to_email, subject, html, text=text, attachments=attachments)
+
+
 async def notify_quota_low(*, to_email: str | None, target: str, remaining: int) -> bool:
     """Send the 'quota running low' email (fire-and-forget)."""
     if not to_email:
@@ -128,6 +174,7 @@ async def notify_purchase(
 __all__ = [
     "notify_purchase",
     "notify_quota_low",
+    "notify_report_bundle_ready",
     "notify_report_ready",
     "send_email",
 ]
