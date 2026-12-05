@@ -7,8 +7,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from src.notifications.email_templates import report_bundle_email
+from src.reports import report_pipeline as rp
 from src.reports.generators import ReportData, ReportSummary
-from src.reports.report_pipeline import _send_bundle_email_safe
+from src.reports.report_pipeline import _build_bundle_email_attachments, _send_bundle_email_safe
 
 _TENANT = "00000000-0000-0000-0000-000000000001"
 _SCAN = "scan-1"
@@ -106,3 +107,78 @@ async def test_skips_placeholder_recipient() -> None:
             tier="valhalla", release_status="ready", report_data=_report_data(),
         )
         mock_send.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# §5.2 attachments: 3 PDFs + one data ZIP, size-gated, fail-soft to links-only
+# ---------------------------------------------------------------------------
+
+
+_FAKE_BUNDLE = {
+    "C_d_2026-01-01_fix-actions.html": b"<html>fix</html>",
+    "C_d_2026-01-01_fix-actions.pdf": b"%PDF-1 fix",
+    "C_d_2026-01-01_executive-summary.html": b"<html>exec</html>",
+    "C_d_2026-01-01_executive-summary.pdf": b"%PDF-1 exec",
+    "C_d_2026-01-01_full-report.html": b"<html>full</html>",
+    "C_d_2026-01-01_full-report.pdf": b"%PDF-1 full",
+    "C_d_2026-01-01_report.json": b"{}",
+    "C_d_2026-01-01_report.md": b"# report",
+    "C_d_2026-01-01_findings.csv": b"weakness_id,title\n",
+}
+
+
+def _patch_bundle(files: dict) -> tuple:
+    return (
+        patch("src.reports.ragnarok_bundle.render_ragnarok_bundle", return_value=files),
+        patch("src.reports.tier_classifier.classify_for_tier", side_effect=lambda rd, tier: rd),
+    )
+
+
+def test_attachments_three_pdfs_and_one_data_zip() -> None:
+    import base64
+
+    p1, p2 = _patch_bundle(_FAKE_BUNDLE)
+    with p1, p2:
+        att = _build_bundle_email_attachments(
+            _report_data(), tier="valhalla", domain="svalbard.ca", date="2026-01-01"
+        )
+    assert att is not None
+    names = [a["filename"] for a in att]
+    pdfs = [n for n in names if n.endswith(".pdf")]
+    zips = [n for n in names if n.endswith("_data.zip")]
+    assert len(pdfs) == 3 and len(zips) == 1
+    # every attachment carries valid base64 content
+    for a in att:
+        base64.b64decode(a["content"], validate=True)
+
+
+def test_attachments_dropped_when_over_size_cap() -> None:
+    p1, p2 = _patch_bundle(_FAKE_BUNDLE)
+    # Settings has no override attr → the helper uses the module fallback cap; shrink it.
+    with p1, p2, patch.object(rp, "_REPORT_EMAIL_ATTACHMENT_CAP_BYTES", 4):
+        att = _build_bundle_email_attachments(
+            _report_data(), tier="valhalla", domain="svalbard.ca", date="2026-01-01"
+        )
+    assert att is None  # falls back to links-only
+
+
+def test_attachments_none_when_no_pdf_backend() -> None:
+    html_only = {n: b for n, b in _FAKE_BUNDLE.items() if not n.endswith(".pdf")}
+    p1, p2 = _patch_bundle(html_only)
+    with p1, p2:
+        att = _build_bundle_email_attachments(
+            _report_data(), tier="valhalla", domain="svalbard.ca", date="2026-01-01"
+        )
+    assert att is None
+
+
+def test_attachments_disabled_by_setting() -> None:
+    p1, p2 = _patch_bundle(_FAKE_BUNDLE)
+    # Settings is a frozen pydantic model; swap the module reference for a stand-in
+    # that carries the opt-out flag.
+    stub = SimpleNamespace(report_email_attachments_enabled=False)
+    with p1, p2, patch.object(rp, "settings", stub):
+        att = _build_bundle_email_attachments(
+            _report_data(), tier="valhalla", domain="svalbard.ca", date="2026-01-01"
+        )
+    assert att is None
