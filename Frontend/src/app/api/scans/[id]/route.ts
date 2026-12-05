@@ -22,19 +22,26 @@ import {
  * Referer, history or an old screenshot) is no longer a standalone download
  * capability. Path-scoped to this scan so it is only sent on its own downloads.
  */
-/** True when the client is actually on HTTPS (direct, or via a TLS-terminating
- * proxy that sets X-Forwarded-Proto). Used to decide the cookie's Secure flag. */
-function requestIsHttps(req: NextRequest): boolean {
-  const xfp = req.headers.get("x-forwarded-proto");
-  if (xfp) return xfp.split(",")[0].trim().toLowerCase() === "https";
-  try {
-    return new URL(req.url).protocol === "https:";
-  } catch {
+/**
+ * Whether the download-token cookie is marked Secure.
+ *
+ * Default: Secure in production (so the real HTTPS deployment is never
+ * downgraded). This is NOT derived from any client-controllable header like
+ * X-Forwarded-Proto — a client could otherwise send `X-Forwarded-Proto: http`
+ * to strip Secure. A deployment that is deliberately served over plain HTTP
+ * (the :5000 container on the box) opts out explicitly with the server-side
+ * `ALLOW_INSECURE_DOWNLOAD_COOKIE` env flag; otherwise a browser would refuse to
+ * send the Secure cookie back over HTTP and every download would 401.
+ */
+function downloadCookieIsSecure(): boolean {
+  const optOut = (process.env.ALLOW_INSECURE_DOWNLOAD_COOKIE || "").trim().toLowerCase();
+  if (optOut === "1" || optOut === "true" || optOut === "yes" || optOut === "on") {
     return false;
   }
+  return process.env.NODE_ENV === "production";
 }
 
-function attachDownloadCookie(req: NextRequest, res: NextResponse, scanId: string): void {
+function attachDownloadCookie(res: NextResponse, scanId: string): void {
   const token = signScanDownloadToken(scanId);
   if (!token) return;
   res.cookies.set({
@@ -42,10 +49,7 @@ function attachDownloadCookie(req: NextRequest, res: NextResponse, scanId: strin
     value: token,
     httpOnly: true,
     sameSite: "lax",
-    // Secure ONLY when the client is on HTTPS (Vercel / nginx TLS). A plain-HTTP
-    // surface (e.g. the :5000 container) must NOT get a Secure cookie — the
-    // browser would refuse to send it back over HTTP and every download would 401.
-    secure: requestIsHttps(req),
+    secure: downloadCookieIsSecure(),
     path: `/api/scans/${scanId}`,
     maxAge: DOWNLOAD_TOKEN_TTL_SECONDS,
   });
@@ -86,7 +90,7 @@ export async function GET(
       }
 
       const res = NextResponse.json(scanData);
-      attachDownloadCookie(req, res, id);
+      attachDownloadCookie(res, id);
       return res;
     } catch (e) {
       const err = e as BackendProxyError;
