@@ -1,0 +1,233 @@
+"""Self-contained Ragnarøk report stylesheet (§2 visual system).
+
+The stylesheet — and the Inter web-fonts it needs — are returned as ONE inlined
+string that ships *inside the Python package*. A prior design loaded the CSS from
+``templates/reports/_shared/ragnarok.css`` at render time and swallowed a missing
+file into ``""``; combined with an off-by-one path (``parents[2]`` →
+``backend/src/templates`` instead of ``backend/templates``) this meant every
+report rendered with an EMPTY ``<style>`` — the new Ragnarøk structure but no
+design at all. This module removes that whole failure class: the renderer and its
+styling can never be deployed apart, and there is no path to get wrong.
+
+Fonts are embedded best-effort from ``templates/reports/_fonts/*.woff2``; when
+those assets are absent the design degrades to a clean system-sans stack — never
+to "no CSS".
+"""
+
+from __future__ import annotations
+
+import base64
+import functools
+import logging
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# backend/src/reports/renderers/ragnarok_css.py → parents[3] == backend/
+_FONTS_DIR = Path(__file__).resolve().parents[3] / "templates" / "reports" / "_fonts"
+
+# (family, weight, style, filename)
+_FONT_FILES: tuple[tuple[str, int, str, str], ...] = (
+    ("Inter", 400, "normal", "Inter-Regular.woff2"),
+    ("Inter", 700, "normal", "Inter-Bold.woff2"),
+    ("Inter", 400, "italic", "Inter-Italic.woff2"),
+)
+
+
+def _font_faces() -> str:
+    """Return ``@font-face`` rules with base64-embedded woff2, or '' if unavailable."""
+    faces: list[str] = []
+    for family, weight, style, fname in _FONT_FILES:
+        try:
+            raw = (_FONTS_DIR / fname).read_bytes()
+        except OSError:
+            continue
+        b64 = base64.b64encode(raw).decode("ascii")
+        faces.append(
+            f"@font-face{{font-family:'{family}';font-style:{style};font-weight:{weight};"
+            f"font-display:swap;"
+            f"src:url(data:font/woff2;base64,{b64}) format('woff2');}}"
+        )
+    if not faces:
+        logger.info(
+            "ragnarok_fonts_unavailable",
+            extra={"event": "ragnarok_fonts_unavailable", "dir": str(_FONTS_DIR)},
+        )
+    return "".join(faces)
+
+
+# --------------------------------------------------------------------------- #
+# The stylesheet (single source of truth — kept in sync with the reference §2). #
+# --------------------------------------------------------------------------- #
+_RAGNAROK_CSS = r"""
+:root{
+  --ink:#0f172a; --ink-2:#475569; --muted:#94a3b8;
+  --heading:#393a84; --accent:#a855f7; --accent-2:#6d28d9;
+  --panel:#f4f1fb; --panel-2:#f7f5fc; --chip:#efe6fd; --line:#e2e8f0;
+  --sev-critical:#dc2626; --sev-critical-bg:#fdecec;
+  --sev-high:#ea580c; --sev-high-bg:#fff1e6;
+  --sev-medium:#d97706; --sev-medium-bg:#fef6e0;
+  --sev-low:#2563eb; --sev-low-bg:#e8f0fe;
+  --sev-info:#64748b; --sev-info-bg:#f1f5f9;
+  --cover-1:#171850; --cover-2:#2c2d84; --cover-3:#6247c1; --cover-glow:#d4ccfc;
+  --font:'Inter',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  --mono:'JetBrains Mono',ui-monospace,'DejaVu Sans Mono',Menlo,Consolas,monospace;
+}
+
+*{box-sizing:border-box;}
+html,body{margin:0;padding:0;}
+body{font-family:var(--font);color:var(--ink);font-size:10pt;line-height:1.5;
+  background:#eef1f6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
+
+@page{size:A4 portrait;margin:18mm 20mm;
+  @bottom-left{content:"ARGUS by Svalbard Security · Confidential";font-size:7pt;color:#94a3b8;}
+  @bottom-right{content:counter(page);font-size:7pt;color:#94a3b8;}
+}
+@page cover{margin:0;}
+
+/* Screen: a centred A4 "sheet" with a soft shadow; print: edge to edge. */
+.screen-wrap{max-width:210mm;margin:0 auto 18mm;padding:16mm 20mm;background:#fff;
+  box-shadow:0 1px 3px rgba(15,23,42,.08),0 12px 40px rgba(15,23,42,.10);}
+
+h1{font-size:26pt;font-weight:800;color:var(--ink);margin:0 0 6pt;line-height:1.14;letter-spacing:-.01em;}
+h2{font-size:17pt;font-weight:700;color:var(--heading);margin:22pt 0 9pt;line-height:1.2;}
+h2 .num{color:var(--accent);font-weight:800;margin-right:.45em;}
+h3{font-size:12.5pt;font-weight:700;color:var(--heading);margin:14pt 0 6pt;}
+p{margin:0 0 7pt;}
+a{color:var(--accent);text-decoration:none;}
+a:hover{text-decoration:underline;}
+small,.muted{color:var(--muted);}
+.mono{font-family:var(--mono);}
+hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
+
+/* Cover ------------------------------------------------------------------ */
+.cover{position:relative;height:297mm;width:100%;page:cover;overflow:hidden;color:var(--ink);
+  display:flex;flex-direction:column;background:#fff;page-break-after:always;margin:0 auto;}
+.cover .top{flex:0 0 55%;padding:30mm 24mm 0;}
+.cover .brand{font-size:11pt;font-weight:800;letter-spacing:.32em;color:var(--accent);text-transform:uppercase;}
+.cover .top h1{font-size:30pt;margin:16pt 0 2pt;}
+.cover .doc-sub{font-size:17pt;color:var(--accent);font-weight:400;}
+.cover .tier-badge{display:inline-block;margin-top:16pt;padding:5pt 14pt;border-radius:999px;
+  background:var(--chip);color:var(--accent-2);font-weight:700;font-size:9pt;letter-spacing:.06em;text-transform:uppercase;}
+.cover .meta{margin-top:22pt;color:var(--ink-2);font-size:10.5pt;line-height:1.9;}
+.cover .meta b{color:var(--ink);font-weight:700;}
+.cover .bottom{flex:1 1 45%;position:relative;color:#fff;overflow:hidden;
+  background:
+    radial-gradient(120% 90% at 18% 0%, var(--cover-glow) 0%, rgba(212,204,252,0) 42%),
+    linear-gradient(160deg,var(--cover-3) 0%,var(--cover-2) 48%,var(--cover-1) 100%);}
+.cover .bottom .wave{position:absolute;inset:0;width:100%;height:100%;}
+.cover .bottom .content{position:absolute;left:24mm;right:24mm;bottom:16mm;top:14mm;
+  display:flex;flex-direction:column;justify-content:flex-end;}
+.cover .logo{font-size:16pt;font-weight:800;letter-spacing:.02em;}
+.cover .contact{margin-top:9pt;font-size:8.5pt;line-height:1.8;opacity:.92;}
+.cover .confidential{margin-top:14pt;font-size:7pt;opacity:.82;max-width:120mm;line-height:1.5;}
+
+/* Cards & panels --------------------------------------------------------- */
+.card{border:1px solid var(--line);border-radius:12px;padding:13pt 16pt;margin:11pt 0;background:#fff;}
+.panel{background:var(--panel);border-radius:10px;padding:10pt 13pt;margin:9pt 0;}
+.callout{background:var(--panel);border-left:3px solid var(--accent);border-radius:8px;
+  padding:9pt 13pt;margin:10pt 0;font-size:9pt;color:var(--ink-2);}
+.meta-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11pt 18pt;}
+.meta-grid .k{font-size:7.5pt;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:1pt;}
+.meta-grid .v{font-size:10.5pt;font-weight:600;color:var(--ink);}
+
+/* KPI tiles -------------------------------------------------------------- */
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:11pt;margin:14pt 0;}
+.kpi{border:1px solid var(--line);border-radius:12px;padding:14pt 10pt;text-align:center;background:#fff;}
+.kpi .n{font-size:26pt;font-weight:800;color:var(--ink);line-height:1;}
+.kpi .n.alert{color:var(--sev-critical);}
+.kpi .l{font-size:8pt;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-top:6pt;}
+
+/* Severity pills --------------------------------------------------------- */
+.pill{display:inline-block;padding:2.5pt 9pt;border-radius:999px;font-size:8pt;font-weight:700;
+  letter-spacing:.04em;text-transform:uppercase;white-space:nowrap;}
+.pill.critical{background:var(--sev-critical-bg);color:var(--sev-critical);}
+.pill.high{background:var(--sev-high-bg);color:var(--sev-high);}
+.pill.medium{background:var(--sev-medium-bg);color:var(--sev-medium);}
+.pill.low{background:var(--sev-low-bg);color:var(--sev-low);}
+.pill.info,.pill.informational{background:var(--sev-info-bg);color:var(--sev-info);}
+
+/* Charts ----------------------------------------------------------------- */
+.charts{display:flex;gap:26pt;align-items:center;flex-wrap:wrap;margin:12pt 0;}
+.charts .donut-wrap{flex:0 0 auto;}
+.legend{font-size:9pt;color:var(--ink-2);}
+.legend .row{display:flex;align-items:center;gap:7pt;margin:3pt 0;}
+.legend .sw{width:11pt;height:11pt;border-radius:3px;display:inline-block;flex:0 0 auto;}
+.legend .lv{margin-left:auto;font-weight:700;color:var(--ink);padding-left:16pt;}
+.bars{flex:1 1 230pt;min-width:200pt;}
+.bars .bar-row{display:flex;align-items:center;gap:9pt;margin:5pt 0;font-size:8.5pt;}
+.bars .bar-row .cat{flex:0 0 34%;color:var(--ink-2);text-align:right;}
+.bars .bar-track{flex:1 1 auto;background:var(--panel-2);border-radius:999px;height:10pt;overflow:hidden;}
+.bars .bar{height:10pt;border-radius:999px;background:var(--accent);}
+.bars .bar-row .cnt{flex:0 0 auto;font-weight:700;color:var(--ink);}
+
+/* Exposure gauge --------------------------------------------------------- */
+.gauge{display:flex;align-items:center;gap:20pt;margin:12pt 0;flex-wrap:wrap;}
+.gauge .lvl{font-size:8pt;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);}
+.gauge .lvl b{display:block;font-size:17pt;font-weight:800;letter-spacing:0;margin-top:2pt;}
+.gauge p{flex:1 1 220pt;min-width:200pt;font-size:9pt;color:var(--ink-2);margin:0;}
+
+/* Tables ----------------------------------------------------------------- */
+table{width:100%;border-collapse:collapse;font-size:8.8pt;margin:9pt 0;}
+th{background:var(--panel-2);text-align:left;font-weight:700;color:var(--ink-2);
+  padding:6.5pt 9pt;border-bottom:1.5px solid var(--line);font-size:7.5pt;text-transform:uppercase;letter-spacing:.05em;}
+td{padding:6.5pt 9pt;border-bottom:1px solid var(--line);vertical-align:top;}
+tr:last-child td{border-bottom:none;}
+td .z,td.z{color:var(--muted);}
+
+/* Top-weakness / list ---------------------------------------------------- */
+.toplist{list-style:none;margin:8pt 0;padding:0;}
+.toplist li{padding:7pt 0;border-bottom:1px solid var(--line);font-size:9.5pt;display:flex;
+  align-items:baseline;gap:8pt;}
+.toplist li:last-child{border-bottom:none;}
+.toplist .wid{font-family:var(--mono);color:var(--accent-2);font-size:8.5pt;}
+.toplist .pill{margin-left:auto;}
+
+/* Finding cards ---------------------------------------------------------- */
+.finding{border:1px solid var(--line);border-radius:12px;padding:14pt 16pt;margin:12pt 0;
+  break-inside:avoid;background:#fff;}
+.finding .fhead{display:flex;justify-content:space-between;align-items:flex-start;gap:14pt;}
+.finding .ftitle{font-size:12.5pt;font-weight:700;color:var(--heading);margin:0;line-height:1.3;}
+.finding .fmeta{font-size:8pt;color:var(--muted);margin:4pt 0 9pt;font-family:var(--mono);letter-spacing:.01em;}
+.finding ol,.finding ul{margin:4pt 0 7pt 1.1em;padding:0;}
+.finding li{margin:2.5pt 0;font-size:9pt;}
+.finding .chips{margin:8pt 0 2pt;}
+.chip{display:inline-block;background:var(--chip);color:var(--accent-2);border-radius:7px;
+  padding:2.5pt 9pt;font-size:8pt;font-weight:600;margin:0 5pt 5pt 0;}
+.block-label{font-size:7.5pt;font-weight:800;text-transform:uppercase;letter-spacing:.08em;
+  color:var(--accent);margin:11pt 0 3pt;}
+.proof{background:#0f172a;color:#e2e8f0;border-radius:9px;padding:10pt 12pt;font-family:var(--mono);
+  font-size:7.5pt;line-height:1.55;white-space:pre-wrap;word-break:break-word;overflow:hidden;margin:4pt 0;}
+.proof .k{color:var(--accent);}
+.locked{background:var(--panel);border:1px dashed #d8cdf4;border-radius:9px;padding:11pt 13pt;
+  color:var(--ink-2);font-size:9pt;}
+.locked .cta{display:inline-block;margin-top:7pt;color:var(--accent-2);font-weight:700;}
+
+/* TOC / sections --------------------------------------------------------- */
+.toc{list-style:none;margin:8pt 0;padding:0;}
+.toc li{margin:4pt 0;border-bottom:1px dotted var(--line);padding-bottom:3pt;}
+.toc .pg{float:right;color:var(--muted);}
+.section{page-break-inside:auto;}
+
+/* Document footer (in-flow, so it also appears in Chromium PDFs where
+   @page margin-boxes are not honoured). */
+.doc-footer{margin-top:22pt;padding-top:9pt;border-top:1px solid var(--line);
+  font-size:7.5pt;color:var(--muted);display:flex;justify-content:space-between;gap:12pt;}
+
+/* Print refinements ------------------------------------------------------ */
+@media print{
+  body{background:#fff;}
+  .screen-wrap{box-shadow:none;margin:0 auto;padding:0;max-width:none;}
+  .finding.sev-critical,.finding.sev-high{break-before:page;}
+  h2,h3{break-after:avoid;}
+}
+"""
+
+
+@functools.lru_cache(maxsize=1)
+def build_css() -> str:
+    """Return the complete inline stylesheet (embedded fonts + design tokens)."""
+    return _font_faces() + _RAGNAROK_CSS
+
+
+__all__ = ["build_css"]

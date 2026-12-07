@@ -1,121 +1,18 @@
-/* Ragnarøk unified report design system (§2). Shared by all tiers and all three
-   documents (Fix Actions / Executive Summary / Full Report), PDF and HTML.
-   Inlined into every self-contained HTML document by ragnarok_html.py. This is
-   the functional first pass — tokens and components per §2.1-2.3; pixel-level
-   SSIM tuning against the reference PDFs is a later refinement. */
+/* ───────────────────────────────────────────────────────────────────────────
+   MOVED. The Ragnarøk report stylesheet (§2 visual system) is no longer loaded
+   from this file at render time.
 
-:root{
-  --ink:#0f172a; --ink-2:#475569; --muted:#94a3b8;
-  --heading:#393a84; --accent:#a855f7; --accent-2:#6d28d9;
-  --panel:#f4f1fb; --panel-2:#f7f5fc; --chip:#efe6fd; --line:#e2e8f0;
-  --sev-critical:#dc2626; --sev-critical-bg:#fdecec;
-  --sev-high:#ea580c; --sev-high-bg:#fff1e6;
-  --sev-medium:#d97706; --sev-medium-bg:#fef6e0;
-  --sev-low:#2563eb; --sev-low-bg:#e8f0fe;
-  --sev-info:#64748b; --sev-info-bg:#f1f5f9;
-  --cover-1:#171850; --cover-2:#2c2d84; --cover-3:#6247c1; --cover-glow:#d4ccfc;
-  --font:'Inter',system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-  --mono:'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace;
-}
+   It is now packaged *inside* the renderer as the single source of truth:
 
-*{box-sizing:border-box;}
-html,body{margin:0;padding:0;}
-body{font-family:var(--font);color:var(--ink);font-size:10pt;line-height:1.5;
-  background:#fff;-webkit-font-smoothing:antialiased;}
+       backend/src/reports/renderers/ragnarok_css.py  →  build_css()
 
-@page{size:A4 portrait;margin:18mm 20mm;
-  @bottom-left{content:"ARGUS by Svalbard Security · Confidential";font-size:7pt;color:#94a3b8;}
-  @bottom-right{content:counter(page);font-size:7pt;color:#94a3b8;}
-}
-@page cover{margin:0;}
+   Why: loading the CSS from this external path silently degraded to an empty
+   <style> whenever the file was missing (a surgical prod deploy dropped it) and
+   the lookup path was off by one level (backend/src/templates instead of
+   backend/templates), so every report rendered UNSTYLED. Shipping the CSS with
+   the Python module removes that entire failure class — the renderer and its
+   styling can never be deployed apart.
 
-.screen-wrap{max-width:210mm;margin:0 auto;padding:0 6mm;}
-
-h1{font-size:26pt;font-weight:800;color:var(--ink);margin:0 0 6pt;line-height:1.15;}
-h2{font-size:18pt;font-weight:700;color:var(--heading);margin:22pt 0 8pt;}
-h2 .num{color:var(--accent);font-weight:800;margin-right:.4em;}
-h3{font-size:13pt;font-weight:700;color:var(--heading);margin:14pt 0 6pt;}
-p{margin:0 0 7pt;}
-a{color:var(--accent);text-decoration:none;}
-small,.muted{color:var(--muted);}
-.mono{font-family:var(--mono);}
-
-/* Cover ------------------------------------------------------------------ */
-.cover{position:relative;height:297mm;page:cover;overflow:hidden;color:var(--ink);
-  display:flex;flex-direction:column;page-break-after:always;}
-.cover .top{flex:0 0 55%;padding:26mm 22mm 0;}
-.cover .brand{font-size:11pt;font-weight:700;letter-spacing:.28em;color:var(--accent);text-transform:uppercase;}
-.cover .doc-sub{font-size:16pt;color:var(--accent);font-weight:300;margin-top:2pt;}
-.cover .tier-badge{display:inline-block;margin-top:14pt;padding:4pt 12pt;border-radius:999px;
-  background:var(--chip);color:var(--accent-2);font-weight:700;font-size:9pt;letter-spacing:.04em;}
-.cover .meta{margin-top:18pt;color:var(--ink-2);font-size:10.5pt;}
-.cover .meta b{color:var(--ink);}
-.cover .bottom{flex:1 1 45%;position:relative;color:#fff;
-  background:linear-gradient(160deg,var(--cover-glow) 0%,var(--cover-3) 32%,var(--cover-2) 66%,var(--cover-1) 100%);}
-.cover .bottom .wave{position:absolute;inset:0;}
-.cover .bottom .content{position:absolute;left:22mm;right:22mm;bottom:16mm;top:16mm;
-  display:flex;flex-direction:column;justify-content:flex-end;}
-.cover .logo{font-size:15pt;font-weight:800;letter-spacing:.04em;}
-.cover .contact{margin-top:8pt;font-size:8.5pt;line-height:1.7;opacity:.92;}
-.cover .confidential{margin-top:12pt;font-size:7pt;opacity:.8;max-width:120mm;}
-
-/* Cards & panels --------------------------------------------------------- */
-.card{border:1px solid var(--line);border-radius:10px;padding:12pt 14pt;margin:10pt 0;background:#fff;}
-.panel{background:var(--panel);border-radius:8px;padding:9pt 12pt;margin:8pt 0;}
-.callout{background:var(--panel);border-left:3px solid var(--accent);border-radius:6px;
-  padding:8pt 12pt;margin:8pt 0;font-size:9pt;color:var(--ink-2);}
-.meta-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8pt 16pt;}
-.meta-grid .k{font-size:7.5pt;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);}
-.meta-grid .v{font-size:10pt;font-weight:600;color:var(--ink);}
-
-/* KPI tiles -------------------------------------------------------------- */
-.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10pt;margin:12pt 0;}
-.kpi{border:1px solid var(--line);border-radius:10px;padding:12pt;text-align:center;}
-.kpi .n{font-size:24pt;font-weight:800;color:var(--ink);line-height:1;}
-.kpi .n.alert{color:var(--sev-critical);}
-.kpi .l{font-size:8pt;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-top:4pt;}
-
-/* Severity pills --------------------------------------------------------- */
-.pill{display:inline-block;padding:2pt 8pt;border-radius:999px;font-size:8pt;font-weight:700;
-  letter-spacing:.03em;text-transform:uppercase;}
-.pill.critical{background:var(--sev-critical-bg);color:var(--sev-critical);}
-.pill.high{background:var(--sev-high-bg);color:var(--sev-high);}
-.pill.medium{background:var(--sev-medium-bg);color:var(--sev-medium);}
-.pill.low{background:var(--sev-low-bg);color:var(--sev-low);}
-.pill.info,.pill.informational{background:var(--sev-info-bg);color:var(--sev-info);}
-
-/* Tables ----------------------------------------------------------------- */
-table{width:100%;border-collapse:collapse;font-size:8.5pt;margin:8pt 0;}
-th{background:var(--panel-2);text-align:left;font-weight:700;color:var(--ink-2);
-  padding:6pt 8pt;border-bottom:1px solid var(--line);font-size:7.5pt;text-transform:uppercase;letter-spacing:.04em;}
-td{padding:6pt 8pt;border-bottom:1px solid var(--line);vertical-align:top;}
-td .z{color:var(--muted);}
-
-/* Finding cards ---------------------------------------------------------- */
-.finding{border:1px solid var(--line);border-radius:10px;padding:13pt 15pt;margin:11pt 0;}
-.finding.sev-critical,.finding.sev-high{break-before:page;}
-.finding .fhead{display:flex;justify-content:space-between;align-items:flex-start;gap:12pt;}
-.finding .ftitle{font-size:12.5pt;font-weight:700;color:var(--heading);margin:0;}
-.finding .fmeta{font-size:8pt;color:var(--muted);margin:3pt 0 8pt;font-family:var(--mono);}
-.finding .chips{margin:8pt 0;}
-.chip{display:inline-block;background:var(--chip);color:var(--accent-2);border-radius:6px;
-  padding:2pt 8pt;font-size:8pt;font-weight:600;margin:0 4pt 4pt 0;}
-.block-label{font-size:8pt;font-weight:700;text-transform:uppercase;letter-spacing:.06em;
-  color:var(--accent);margin:9pt 0 3pt;}
-.proof{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:9pt 11pt;font-family:var(--mono);
-  font-size:7.5pt;white-space:pre-wrap;word-break:break-word;overflow:hidden;}
-.proof .k{color:var(--accent);}
-.locked{background:var(--panel);border-radius:8px;padding:10pt 12pt;color:var(--ink-2);font-size:9pt;}
-.locked .cta{display:inline-block;margin-top:6pt;color:var(--accent-2);font-weight:700;}
-
-/* Charts ----------------------------------------------------------------- */
-.charts{display:flex;gap:18pt;align-items:center;flex-wrap:wrap;margin:10pt 0;}
-.legend{font-size:8.5pt;}
-.legend .row{display:flex;align-items:center;gap:6pt;margin:2pt 0;}
-.legend .sw{width:10pt;height:10pt;border-radius:3px;display:inline-block;}
-.bars .bar-row{display:flex;align-items:center;gap:8pt;margin:3pt 0;font-size:8.5pt;}
-.bars .bar{height:9pt;border-radius:3px;background:var(--accent);}
-.toc li{margin:3pt 0;}
-.toc .pg{float:right;color:var(--muted);}
-.section{page-break-inside:auto;}
-hr{border:none;border-top:1px solid var(--line);margin:14pt 0;}
+   Edit the stylesheet (and the embedded @font-face fonts) in ragnarok_css.py.
+   This file is kept only so old references resolve; it is intentionally empty.
+   ─────────────────────────────────────────────────────────────────────────── */

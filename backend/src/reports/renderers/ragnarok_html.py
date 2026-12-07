@@ -10,16 +10,15 @@ pixel-parity tuning against the reference PDFs is a later refinement.
 from __future__ import annotations
 
 import html
-from pathlib import Path
 from typing import Any
 
 from src.reports.generators import ReportData
+from src.reports.renderers.ragnarok_css import build_css
 from src.reports.renderers.ragnarok_json import build_ragnarok_json
 from src.reports.renderers.ragnarok_md import _safe_url
 
 ReportDocument = str  # "fix_actions" | "executive_summary" | "full_report"
 
-_CSS_PATH = Path(__file__).resolve().parents[2] / "templates" / "reports" / "_shared" / "ragnarok.css"
 _TIER_BADGE = {"midgard": "Overview", "asgard": "Continuous", "valhalla": "Full Surface"}
 _NEXT_TIER = {"midgard": "Continuous", "asgard": "Full Surface"}
 _DOC_TITLE = {
@@ -54,10 +53,9 @@ def _ref_html(x: Any) -> str:
 
 
 def _css() -> str:
-    try:
-        return _CSS_PATH.read_text(encoding="utf-8")
-    except OSError:
-        return ""
+    """Inline stylesheet — packaged with the renderer so it can never be missing
+    (see :mod:`src.reports.renderers.ragnarok_css`)."""
+    return build_css()
 
 
 def _sorted_findings(doc: dict[str, Any]) -> list[dict[str, Any]]:
@@ -161,7 +159,62 @@ def _donut(doc: dict[str, Any]) -> str:
         f'fill="#0f172a">{sum(int(by.get(k,0) or 0) for k in ("critical","high","medium","low","info"))}</text>'
         f'<text x="{cx}" y="{cy + 14}" text-anchor="middle" font-size="8" fill="#94a3b8">FINDINGS</text></svg>'
     )
-    return f'<div class="charts"><div>{svg}</div><div class="legend">{"".join(legend)}</div></div>'
+    return (
+        f'<div class="charts"><div class="donut-wrap">{svg}</div>'
+        f'<div class="legend">{"".join(legend)}</div>{_category_bars(doc)}</div>'
+    )
+
+
+def _category_bars(doc: dict[str, Any]) -> str:
+    """Horizontal 'Findings by category' bar chart (§2.3.5), derived from findings."""
+    counts: dict[str, int] = {}
+    for f in doc.get("findings", []) or []:
+        cat = str((f.get("ragnarok", {}) or {}).get("category") or "other")
+        counts[cat] = counts.get(cat, 0) + 1
+    if not counts:
+        return ""
+    top = sorted(counts.items(), key=lambda kv: -kv[1])[:6]
+    mx = max(c for _, c in top) or 1
+    rows = "".join(
+        f'<div class="bar-row"><span class="cat">{_e(cat)}</span>'
+        f'<span class="bar-track"><span class="bar" style="width:{max(6, round(c / mx * 100))}%"></span></span>'
+        f'<span class="cnt">{c}</span></div>'
+        for cat, c in top
+    )
+    return f'<div class="bars">{rows}</div>'
+
+
+def _exposure_gauge(doc: dict[str, Any]) -> str:
+    """Semicircle exposure gauge + deterministic level paragraph (§2.3.4 / §4.4)."""
+    by = (doc.get("summary", {}) or {}).get("bySeverity", {}) or {}
+    order = ("critical", "high", "medium", "low", "info")
+    level = next((s for s in order if int(by.get(s, 0) or 0) > 0), "info")
+    crit_high = int(by.get("critical", 0) or 0) + int(by.get("high", 0) or 0)
+    max_risk = max(
+        [float((f.get("ragnarok", {}) or {}).get("riskScore") or 0) for f in doc.get("findings", []) or []]
+        or [0.0]
+    )
+    if crit_high >= 10 or max_risk >= 9.5:
+        level = order[max(0, order.index(level) - 1)]
+    label = {"critical": "CRITICAL", "high": "HIGH", "medium": "MEDIUM", "low": "LOW", "info": "LOW"}[level]
+    color = _SEV_COLORS.get(level, "#64748b")
+    frac = {"critical": 1.0, "high": 0.72, "medium": 0.5, "low": 0.28, "info": 0.14}[level]
+    val = frac * 157.08  # π·50 ≈ semicircle arc length
+    svg = (
+        '<svg width="132" height="74" viewBox="0 0 120 70" xmlns="http://www.w3.org/2000/svg">'
+        '<path d="M10,60 A50,50 0 0 1 110,60" fill="none" stroke="#e2e8f0" stroke-width="12" stroke-linecap="round"/>'
+        f'<path d="M10,60 A50,50 0 0 1 110,60" fill="none" stroke="{color}" stroke-width="12" '
+        f'stroke-linecap="round" stroke-dasharray="{val:.1f} 999"/>'
+        f'<text x="60" y="56" text-anchor="middle" font-size="15" font-weight="800" fill="{color}">{label}</text>'
+        "</svg>"
+    )
+    return (
+        f'<div class="gauge"><div style="text-align:center"><div>{svg}</div>'
+        f'<div class="lvl">Exposure level</div></div>'
+        f"<p>Overall exposure level: <b>{label}</b>. This reflects the highest-severity "
+        f"weaknesses observed on the external attack surface and the concentration of "
+        f"critical and high findings.</p></div>"
+    )
 
 
 def _owner_table(doc: dict[str, Any], *, show_start: bool) -> str:
@@ -298,7 +351,10 @@ def _summary_section(doc: dict[str, Any], *, numbered: bool) -> str:
   <div><div class="k">Schema</div><div class="v">{_e(doc.get('agent', {}).get('schemaVersion'))}</div></div>
 </div></div>"""
     basis = f'<div class="callout">{_e(s.get("assessmentBasis"))}</div>' if s.get("assessmentBasis") else ""
-    return f'<div class="section"><h2>{num}Executive Summary</h2>{meta}{_kpis(doc)}{_donut(doc)}{basis}</div>'
+    return (
+        f'<div class="section"><h2>{num}Executive Summary</h2>'
+        f"{meta}{_kpis(doc)}{_exposure_gauge(doc)}{_donut(doc)}{basis}</div>"
+    )
 
 
 def _render_executive_summary(doc: dict[str, Any], *, tier: str) -> str:
@@ -369,13 +425,19 @@ def render_document_html(
     doc = build_ragnarok_json(data, tier=tier, context=context)
     body = _DISPATCH.get(document, _render_full_report)(doc, tier=tier)
     title = f"External Security Assessment — {_DOC_TITLE.get(document, document)}"
+    footer = (
+        '<div class="doc-footer">'
+        "<span>ARGUS by Svalbard Security · Confidential — prepared for the named client only.</span>"
+        f'<span>{_e(_DOC_TITLE.get(document, document))} · {_e(_TIER_BADGE.get(tier, tier.title()))}</span>'
+        "</div>"
+    )
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>{_e(title)}</title>
 <style>{_css()}</style></head>
 <body>{_cover(doc, tier=tier, document=document)}
-<main class="screen-wrap">{body}</main></body></html>"""
+<main class="screen-wrap">{body}{footer}</main></body></html>"""
 
 
 def render_document_pdf(
