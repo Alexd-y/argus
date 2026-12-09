@@ -810,10 +810,15 @@ async def generate_report_bundle(
     # EXP-DL-08 / REAL-PIPE-10 — fail-closed tier gate on the customer generate path:
     # a caller may not render another tier than the one bound to the scan's profile.
     # Any-tier rendering stays on the admin router only.
+    #
+    # The gate MUST key off the SAME record ``ReportService`` will load. Its
+    # ``_load_report`` prefers ``report_id`` (report_id wins), so when report_id is
+    # present we resolve the gate scan from THAT report's own scan — never a
+    # caller-supplied scan_id that might belong to a cheaper tier — and reject a
+    # mismatched scan_id outright (authz field-mismatch / TOCTOU defence).
     async with async_session_factory() as _gate_session:
         await set_session_tenant(_gate_session, tenant_id)
-        gate_scan_id: str | None = req.scan_id
-        if not gate_scan_id and req.report_id:
+        if req.report_id:
             rep = (
                 await _gate_session.execute(
                     select(Report).where(
@@ -824,9 +829,16 @@ async def generate_report_bundle(
             ).scalar_one_or_none()
             if rep is None:
                 raise HTTPException(status_code=404, detail="Report not found")
-            gate_scan_id = await resolve_scan_id_for_report(
+            gate_scan_id: str | None = await resolve_scan_id_for_report(
                 _gate_session, tenant_id, str(rep.id), rep, scan_id_hint=None
             )
+            if req.scan_id and str(req.scan_id) != str(gate_scan_id or ""):
+                raise HTTPException(
+                    status_code=403,
+                    detail="scan_id does not match the report's scan.",
+                )
+        else:
+            gate_scan_id = req.scan_id
         await assert_report_tier_entitled(
             _gate_session, tenant_id=tenant_id, scan_id=gate_scan_id, tier=req.tier.value
         )

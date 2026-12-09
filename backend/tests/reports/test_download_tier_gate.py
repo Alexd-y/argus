@@ -199,6 +199,33 @@ def test_generate_bundle_off_tier_is_403(client: TestClient) -> None:
     assert resp.status_code == 403, resp.text
 
 
+def test_generate_by_report_id_off_tier_is_403(client: TestClient) -> None:
+    """The gate keys off the SAME record the service loads (report_id wins), so a
+    Valhalla render for a report whose scan is a quick (midgard) scan is 403."""
+    report, scan = _report("valhalla"), _scan("quick")  # entitled tier = midgard
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.post(
+            "/api/v1/reports/generate",
+            json={"report_id": _REPORT, "tier": "valhalla", "format": "json"},
+        )
+    assert resp.status_code == 403, resp.text
+
+
+def test_generate_scan_id_report_id_mismatch_is_403(client: TestClient) -> None:
+    """A caller may not pass an entitled scan_id alongside a report_id that resolves
+    to a different scan (authz field-mismatch / TOCTOU): the mismatch is rejected."""
+    report, scan = _report("midgard"), _scan("quick")
+    p1, p2, p3, p4 = _patches(report, scan)  # resolve_scan_id_for_report -> _SCAN
+    with p1, p2, p3, p4:
+        resp = client.post(
+            "/api/v1/reports/generate",
+            json={"scan_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                  "report_id": _REPORT, "tier": "midgard", "format": "json"},
+        )
+    assert resp.status_code == 403, resp.text
+
+
 def _scans_factory(scan: ScanModel):
     async def execute_mock(query: object, *a: object, **k: object) -> MagicMock:
         r = MagicMock()
