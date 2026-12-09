@@ -23,10 +23,12 @@ from src.api.schemas import (
 from src.core.tenant import get_current_tenant_id
 from src.db.models import Finding as FindingModel
 from src.db.models import Report, ReportObject
-from src.db.models import Scan as ScanModel
 from src.db.session import async_session_factory, set_session_tenant
 from src.owasp_top10_2025 import parse_owasp_category
-from src.reports.bundle_enqueue import REPORT_DOCUMENTS, report_tier_for_scan
+from src.reports.bundle_enqueue import (
+    REPORT_DOCUMENTS,
+    assert_report_tier_entitled,
+)
 from src.reports.finding_metadata import (
     normalize_confidence,
     normalize_evidence_refs,
@@ -130,6 +132,14 @@ VALID_FORMATS = {
     VALHALLA_SECTIONS_CSV_FORMAT,
     *_VALHALLA_LLM_FORMATS,
 }
+
+# F0.2 / REAL-PIPE-09 — the CUSTOMER download router serves only the Ragnarøk suite
+# (§1). Internal operator artifacts (valhalla_sections.csv, valhalla_llm_*,
+# verification_kit) are admin-only; ``xml`` is on demand for Full Surface only
+# (enforced after the tier gate). The legacy ``schema=argus-legacy`` bypass is gone.
+_CUSTOMER_DOWNLOAD_FORMATS: frozenset[str] = frozenset(
+    {"pdf", "html", "json", "md", "csv", "xml"}
+)
 CONTENT_TYPES = {
     "pdf": "application/pdf",
     "html": "text/html; charset=utf-8",
@@ -364,17 +374,20 @@ async def download_report(
         None,
         description="fix_actions|executive_summary|full_report — required for pdf/html",
     ),
-    schema: str = Query(
+    schema: str = Query(  # noqa: ARG001 — kept for backward-compat; the customer router ignores it
         "ragnarok",
-        description="ragnarok (default, schema 2.1.0) | argus-legacy (deprecated legacy renderers)",
+        description="Deprecated/ignored — the customer router always serves the Ragnarøk suite (schema 2.1.0).",
     ),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
     """Download report in specified format. Filtered by tenant (IDOR-safe)."""
     fmt = format.lower()
-    if fmt not in VALID_FORMATS:
+    # F0.2 / REAL-PIPE-09 — reject internal operator formats on the customer router
+    # (valhalla_sections.csv, valhalla_llm_*, verification_kit). Those are admin-only.
+    if fmt not in _CUSTOMER_DOWNLOAD_FORMATS:
         raise HTTPException(
-            status_code=400, detail=f"Invalid format. Use: {', '.join(VALID_FORMATS)}"
+            status_code=400,
+            detail=f"Invalid format. Use: {', '.join(sorted(_CUSTOMER_DOWNLOAD_FORMATS))}",
         )
 
     async with async_session_factory() as session:
@@ -404,8 +417,16 @@ async def download_report(
         )
 
         # --- Ragnarøk suite (§5.1): on-demand render of the scan's own tier --------
+        # F0.2 / REAL-PIPE-09: the legacy ``schema=argus-legacy`` bypass is removed —
+        # the five core formats ALWAYS render through the Ragnarøk renderers.
         _RAGNAROK_FMTS = {"pdf", "html", "json", "md", "csv"}
-        if schema.lower() != "argus-legacy" and fmt in _RAGNAROK_FMTS:
+        if fmt == "xml" and tier_str != "valhalla":
+            # xml is on demand for Full Surface only (§1).
+            raise HTTPException(
+                status_code=400,
+                detail="xml export is only available for Full Surface reports.",
+            )
+        if fmt in _RAGNAROK_FMTS:
             if fmt in ("pdf", "html"):
                 doc = (document or "").strip().lower()
                 if doc not in REPORT_DOCUMENTS:
@@ -638,23 +659,18 @@ async def download_report(
 
 
 async def _tier_gate_or_403(session, *, tenant_id: str, scan_id: str | None, report: Report) -> str:
-    """Enforce the customer tier gate; return the (lowercased) report tier."""
+    """Enforce the customer tier gate FAIL-CLOSED; return the (lowercased) tier.
+
+    EXP-DL-08 — previously this skipped the check when the scan was missing or the
+    scan row could not be resolved, so a report whose scan was deleted (``scan_id``
+    set null) streamed ungated. Now a missing/unresolvable scan is a 403, and the
+    tier must equal ``report_tier_for_scan(scan)`` (shared with the generate
+    endpoints via ``assert_report_tier_entitled``).
+    """
     tier_str = str(report.tier or "midgard").lower()
-    if scan_id:
-        scan_row = (
-            await session.execute(
-                select(ScanModel).where(
-                    cast(ScanModel.id, String) == scan_id,
-                    cast(ScanModel.tenant_id, String) == tenant_id,
-                )
-            )
-        ).scalar_one_or_none()
-        if scan_row is not None and tier_str != report_tier_for_scan(scan_row):
-            raise HTTPException(
-                status_code=403,
-                detail="This report tier is not available for the scan's plan.",
-            )
-    return tier_str
+    return await assert_report_tier_entitled(
+        session, tenant_id=tenant_id, scan_id=scan_id, tier=tier_str
+    )
 
 
 @router.get("/{report_id}/bundle.zip", response_model=None)
@@ -789,6 +805,30 @@ async def generate_report_bundle(
         raise HTTPException(
             status_code=400,
             detail="At least one of scan_id or report_id must be provided",
+        )
+
+    # EXP-DL-08 / REAL-PIPE-10 — fail-closed tier gate on the customer generate path:
+    # a caller may not render another tier than the one bound to the scan's profile.
+    # Any-tier rendering stays on the admin router only.
+    async with async_session_factory() as _gate_session:
+        await set_session_tenant(_gate_session, tenant_id)
+        gate_scan_id: str | None = req.scan_id
+        if not gate_scan_id and req.report_id:
+            rep = (
+                await _gate_session.execute(
+                    select(Report).where(
+                        cast(Report.id, String) == req.report_id,
+                        cast(Report.tenant_id, String) == tenant_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if rep is None:
+                raise HTTPException(status_code=404, detail="Report not found")
+            gate_scan_id = await resolve_scan_id_for_report(
+                _gate_session, tenant_id, str(rep.id), rep, scan_id_hint=None
+            )
+        await assert_report_tier_entitled(
+            _gate_session, tenant_id=tenant_id, scan_id=gate_scan_id, tier=req.tier.value
         )
 
     service = ReportService()

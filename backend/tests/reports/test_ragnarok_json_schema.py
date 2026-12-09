@@ -114,12 +114,28 @@ def test_midgard_gating_and_locked_labels() -> None:
         assert f["ragnarok"]["riskScore"] >= 0
 
 
-def test_asgard_has_frameworks_and_redacted_secret() -> None:
+def test_asgard_has_frameworks_and_no_secret() -> None:
+    # DES-ES-14 / TIER-ASG-03 — Continuous (asgard) keeps the exposure identity and
+    # frameworks but NEVER a secret value (masked or not); the secret column is Full
+    # Surface (valhalla) only.
     projected = classify_for_tier(_report_data(), ReportTier.ASGARD)
     doc = build_ragnarok_json(projected, tier="asgard")
     assert [fw["id"] for fw in doc["frameworks"]] == ["iso27001", "soc2"]
     assert doc["darkWeb"] is not None
+    exposure = doc["darkWeb"]["exposures"][0]
+    assert exposure["secret"] is None
+    assert exposure["algorithm"] is None
+    # A plaintext exposure drops its secretKind on Continuous; a hashed one keeps it.
+    assert exposure["secretKind"] != "plaintext"
+    assert exposure["identity"]  # identity still surfaced
+
+
+def test_valhalla_keeps_redacted_secret() -> None:
+    # Positive control: Full Surface still renders the masked secret.
+    projected = classify_for_tier(_report_data(), ReportTier.VALHALLA)
+    doc = build_ragnarok_json(projected, tier="valhalla")
     secret = doc["darkWeb"]["exposures"][0]["secret"]
+    assert secret is not None
     assert "Sup3rSecret23" not in secret
     assert "•" in secret
 

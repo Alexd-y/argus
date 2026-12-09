@@ -20,7 +20,27 @@ from typing import Any
 
 from src.reports import ragnarok_mapping as rm
 from src.reports.generators import ReportData
+from src.reports.renderers._redact import redact_internal_paths
 from src.reports.tier_classifier import VISIBILITY_FULL, VISIBILITY_LOCKED
+
+#: Brand default used as the source name on a LOCKED finding so the detecting tool
+#: never leaks on the free tier (F1.6 makes this settings-driven).
+_BRAND_SOURCE_NAME = "ARGUS"
+
+#: All-null target block emitted for a LOCKED finding — the affected host / IP / URL
+#: is the paid writeup's location and MUST NOT appear in any free-tier format.
+_NULL_TARGET: dict[str, Any] = {
+    "assetId": None,
+    "host": None,
+    "hostname": None,
+    "ipAddress": None,
+    "port": None,
+    "protocol": None,
+    "scheme": None,
+    "url": None,
+    "path": None,
+    "resource": None,
+}
 
 SCHEMA_VERSION = "2.1.0"
 _ASSESSMENT_TYPE = "external-compliance-control-assessment"
@@ -179,18 +199,40 @@ def _finding_block(f: Any, *, tenant_id: str | None, tier: str, visibility: str)
         "falsePositiveProbability": None,
     }
 
+    # F0.4 / MISS-LOCKED-TARGET-02 / TIER-MID-05 — a LOCKED (Overview non-teaser)
+    # finding exposes ONLY title/severity/weakness-id/risk-score (+ CWE/OWASP, D7).
+    # The affected asset, detecting tool and tags are the paid writeup and are
+    # emitted as an all-null target / empty tags / brand source name here too, so no
+    # format leaks them even on the admin/raw path where projection did not clear them.
+    if is_locked:
+        target = dict(_NULL_TARGET)
+        classification = {
+            "owasp": _as_list(_g(f, "owasp_category")),
+            "cwe": _as_list(_g(f, "cwe")),
+            "wasc": [],
+            "cve": [],
+            "tags": [],
+            "frameworkMappings": None,
+            "impactTypes": [],
+        }
+        source_name = _BRAND_SOURCE_NAME
+    else:
+        target = _target_block(f)
+        classification = _classification_block(f, with_frameworks=with_frameworks)
+        source_name = _g(f, "tool_name") or _BRAND_SOURCE_NAME
+
     return {
         "id": _g(f, "finding_id") or rm.weakness_id(tenant_id, f),
         "ragnarok": ragnarok,
         "source": {
             "provider": "argus",
-            "name": _g(f, "tool_name") or "ARGUS",
+            "name": source_name,
             "type": "external-scan",
-            "version": _g(f, "tool_version"),
+            "version": None if is_locked else _g(f, "tool_version"),
             "findingId": _g(f, "finding_id"),
         },
-        "target": _target_block(f),
-        "classification": _classification_block(f, with_frameworks=with_frameworks),
+        "target": target,
+        "classification": classification,
         # Proof / fix are PAID: only "full" findings expose them, and raw proof /
         # numbered steps are further gated to Valhalla (see block builders).
         "evidence": _evidence_block(f, raw_ok=is_valhalla) if is_full else None,
@@ -219,9 +261,17 @@ def _finding_block(f: Any, *, tenant_id: str | None, tier: str, visibility: str)
 # --------------------------------------------------------------------------- #
 # Top-level builder
 # --------------------------------------------------------------------------- #
-def _dark_web_block(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+def _dark_web_block(raw: dict[str, Any] | None, *, tier: str = "valhalla") -> dict[str, Any] | None:
+    """Tier-aware dark-web block (DES-ES-14 / TIER-ASG-03).
+
+    Only Full Surface (``valhalla``) renders a secret value, and even then masked.
+    Continuous (``asgard``) and the Overview add-on keep the identity / source /
+    date / severity but NEVER a secret value (masked or not) and never a
+    ``secretKind`` of ``plaintext``: for a hashed exposure only ``hash`` survives.
+    """
     if not raw or not isinstance(raw, dict):
         return None
+    is_valhalla = (tier or "").strip().lower() == "valhalla"
     summary_src = raw.get("summary") if isinstance(raw.get("summary"), dict) else raw
     summary = {
         "accounts": _int_or_none(summary_src.get("accounts") or raw.get("total_tracked")),
@@ -233,6 +283,18 @@ def _dark_web_block(raw: dict[str, Any] | None) -> dict[str, Any] | None:
     for row in _as_list(raw.get("exposures") or raw.get("rows")):
         if not isinstance(row, dict):
             continue
+        kind = row.get("secretKind") or row.get("secret_kind")
+        is_hash = str(kind or "").strip().lower() in ("hash", "hashed")
+        if is_valhalla:
+            secret = redact_secret(row.get("secret"), kind)
+            algorithm = row.get("algorithm")
+            secret_kind = kind
+        else:
+            # Continuous / Overview add-on: no secret value in any form; keep the
+            # secret KIND only for hashes (never "plaintext").
+            secret = None
+            algorithm = None
+            secret_kind = kind if is_hash else None
         exposures.append(
             {
                 "id": row.get("id"),
@@ -241,9 +303,9 @@ def _dark_web_block(raw: dict[str, Any] | None) -> dict[str, Any] | None:
                 "source": row.get("source") or row.get("source_ref"),
                 "breachedAt": row.get("breachedAt") or row.get("breached_at"),
                 "exposed": _as_list(row.get("exposed")),
-                "secretKind": row.get("secretKind") or row.get("secret_kind"),
-                "algorithm": row.get("algorithm"),
-                "secret": redact_secret(row.get("secret"), row.get("secretKind") or row.get("secret_kind")),
+                "secretKind": secret_kind,
+                "algorithm": algorithm,
+                "secret": secret,
                 "severity": row.get("severity"),
                 "notes": row.get("notes") or row.get("summary"),
             }
@@ -288,8 +350,9 @@ def build_ragnarok_json(
     }
     domain = ctx.get("domain") or data.target or _NOT_ASSESSED
     # dark_web_monitoring is already tier-projected (None for free Midgard unless the
-    # dark-web add-on was purchased), so we just render whatever survived projection.
-    dark_web = _dark_web_block(data.dark_web_monitoring)
+    # dark-web add-on was purchased); the block builder then applies per-tier secret
+    # gating so no secret value / plaintext kind leaks below Full Surface.
+    dark_web = _dark_web_block(data.dark_web_monitoring, tier=tier)
 
     finding_objs = [
         _finding_block(f, tenant_id=tenant_id, tier=tier, visibility=_visibility_for(f))
@@ -343,7 +406,11 @@ def build_ragnarok_json(
 
 
 def render_ragnarok_json_str(data: ReportData, *, tier: str, context: dict[str, Any] | None = None) -> str:
-    return json.dumps(build_ragnarok_json(data, tier=tier, context=context), indent=2, ensure_ascii=False)
+    # C-29 / F0.5 — strip any leaked internal storage key (``<tenant>/<scan>/…/<uuid>.json``)
+    # to its basename, exactly as the legacy client-facing renderers do.
+    return redact_internal_paths(
+        json.dumps(build_ragnarok_json(data, tier=tier, context=context), indent=2, ensure_ascii=False)
+    )
 
 
 __all__ = ["build_ragnarok_json", "render_ragnarok_json_str", "load_schema", "redact_secret", "SCHEMA_VERSION"]

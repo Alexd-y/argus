@@ -45,11 +45,28 @@ from typing import Any, Final
 
 from src.api.schemas import Finding
 from src.reports.generators import ReportData
+from src.reports.renderers._redact import redact_evidence_text
 from src.reports.replay_command_sanitizer import (
     SanitizeContext,
     sanitize_replay_command,
 )
 from src.reports.report_bundle import ReportTier
+
+#: PoC dict keys and Finding string fields whose values may carry the tester's own
+#: secrets (cookies, bearer/basic tokens, API keys) once the evidence fields are
+#: populated. Redacted once here so no format can leak them (F0.5 / CRIT-REDACT-03).
+_POC_REDACT_KEYS: Final[tuple[str, ...]] = (
+    "request",
+    "response",
+    "raw_request",
+    "raw_response",
+    "extracted",
+)
+_FINDING_REDACT_FIELDS: Final[tuple[str, ...]] = (
+    "raw_request",
+    "raw_response",
+    "tool_output_excerpt",
+)
 
 # Midgard "top-N critical" cap. Backlog/dev1_md §15 says top-10; we keep the
 # constant here so Asgard / Valhalla can raise it without touching tests.
@@ -115,10 +132,43 @@ _LOCKED_CLEAR: Final[dict[str, Any]] = {
     "applicability_notes": None,
     "evidence_refs": [],
     "retest_result": None,
+    # F0.4 / MISS-LOCKED-TARGET-02 / TIER-MID-05 — the affected asset, the detecting
+    # tool and the HTTP exchange are the paid writeup's location/evidence and MUST NOT
+    # survive on a locked (Overview non-teaser) finding. Keys absent from the model are
+    # skipped by ``_apply_clear``; the JSON builder also emits an all-null target block
+    # for locked findings (defence in depth, admin/raw path included).
+    "affected_asset": None,
+    "affected_endpoint": None,
+    "affected_parameter": None,
+    "tool_name": None,
+    "tool_command": None,
+    "http_method": None,
+    "response_status": None,
+    "response_headers": None,
 }
-#: SHORT findings (Asgard medium/low/info) keep a truncated description but lose
-#: every step list / proof / fix detail.
-_SHORT_CLEAR: Final[dict[str, Any]] = {k: v for k, v in _LOCKED_CLEAR.items() if k != "description"}
+#: Keys cleared ONLY on a LOCKED finding (free-tier non-teaser): the affected asset,
+#: the detecting tool and the HTTP exchange. A SHORT finding is a PAID (Asgard
+#: medium/low/info) finding, so the customer is entitled to its own affected asset —
+#: SHORT loses the proof/fix detail but keeps the target.
+_LOCKED_ONLY_CLEAR_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "affected_asset",
+        "affected_endpoint",
+        "affected_parameter",
+        "tool_name",
+        "tool_command",
+        "http_method",
+        "response_status",
+        "response_headers",
+    }
+)
+#: SHORT findings (Asgard medium/low/info) keep a truncated description AND their own
+#: target, but lose every step list / proof / fix detail.
+_SHORT_CLEAR: Final[dict[str, Any]] = {
+    k: v
+    for k, v in _LOCKED_CLEAR.items()
+    if k != "description" and k not in _LOCKED_ONLY_CLEAR_KEYS
+}
 
 _SHORT_DESC_LIMIT: Final[int] = 240
 
@@ -354,10 +404,39 @@ def _sanitise_finding(f: Finding, *, sanitize_ctx: SanitizeContext) -> Finding:
             if new_text != text:
                 new_poc["reproducer"] = new_text
                 needs_clone = True
+        # F0.5 / CRIT-REDACT-03 — redact any secret (cookie, bearer/basic token,
+        # API key, password) that the HTTP proof / extracted results carry. The
+        # Ragnarøk renderers print these verbatim and never call a redactor.
+        for key in _POC_REDACT_KEYS:
+            val = new_poc.get(key)
+            if isinstance(val, str) and val:
+                red = redact_evidence_text(val)
+                if red != val:
+                    new_poc[key] = red
+                    needs_clone = True
+            elif isinstance(val, list) and any(isinstance(v, str) for v in val):
+                red_list = [redact_evidence_text(v) if isinstance(v, str) else v for v in val]
+                if red_list != val:
+                    new_poc[key] = red_list
+                    needs_clone = True
 
-    if not needs_clone:
+    update: dict[str, Any] = {}
+    if needs_clone and new_poc is not None:
+        update["proof_of_concept"] = new_poc
+    # F0.5 — redact the top-level evidence string fields too (raw_request /
+    # raw_response / tool_output_excerpt), which the Full Report proof block prints.
+    fields = type(f).model_fields
+    for field in _FINDING_REDACT_FIELDS:
+        if field in fields:
+            val = getattr(f, field, None)
+            if isinstance(val, str) and val:
+                red = redact_evidence_text(val)
+                if red != val:
+                    update[field] = red
+
+    if not update:
         return f
-    return f.model_copy(update={"proof_of_concept": new_poc})
+    return f.model_copy(update=update)
 
 
 def _project_valhalla(

@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from src.reports.generators import ReportData
+from src.reports.renderers._redact import redact_internal_paths
 from src.reports.renderers.ragnarok_json import build_ragnarok_json
 
 _BACKTICK_RUN = re.compile(r"`+")
@@ -151,6 +152,8 @@ def _render_md(doc: dict[str, Any], *, tier: str) -> str:
     # 4. Dark-Web Exposures
     dw = doc.get("darkWeb")
     if dw and (dw.get("exposures") or dw.get("summary")):
+        # DES-ES-14 / TIER-ASG-03 — the Secret column is Full Surface only.
+        show_secret = (tier or "").strip().lower() == "valhalla"
         a("## 4. Dark-Web Exposures")
         a("")
         s = dw.get("summary") or {}
@@ -162,13 +165,22 @@ def _render_md(doc: dict[str, Any], *, tier: str) -> str:
         a("")
         exposures = dw.get("exposures") or []
         if exposures:
-            a("| Identity | Source | Kind | Secret (redacted) | Severity |")
-            a("| --- | --- | --- | --- | --- |")
-            for e in exposures:
-                a(
-                    f"| {_esc(e.get('identity'))} | {_esc(e.get('source'))} | {_esc(e.get('secretKind'))} "
-                    f"| `{_esc(e.get('secret'))}` | {_esc(e.get('severity'))} |"
-                )
+            if show_secret:
+                a("| Identity | Source | Kind | Secret (redacted) | Severity |")
+                a("| --- | --- | --- | --- | --- |")
+                for e in exposures:
+                    a(
+                        f"| {_esc(e.get('identity'))} | {_esc(e.get('source'))} | {_esc(e.get('secretKind'))} "
+                        f"| `{_esc(e.get('secret'))}` | {_esc(e.get('severity'))} |"
+                    )
+            else:
+                a("| Identity | Source | Kind | Severity |")
+                a("| --- | --- | --- | --- |")
+                for e in exposures:
+                    a(
+                        f"| {_esc(e.get('identity'))} | {_esc(e.get('source'))} | {_esc(e.get('secretKind'))} "
+                        f"| {_esc(e.get('severity'))} |"
+                    )
             a("")
 
     # 5. Appendix — Subdomains (valhalla)
@@ -225,7 +237,8 @@ def _ref_md(ref: Any) -> str:
 def render_markdown(data: ReportData, *, tier: str, context: dict[str, Any] | None = None) -> str:
     """Render the tier's readable Markdown report from a projected ReportData."""
     doc = build_ragnarok_json(data, tier=tier, context=context)
-    return _render_md(doc, tier=(tier or "midgard").strip().lower())
+    # C-29 / F0.5 — redact any leaked internal storage key to its basename.
+    return redact_internal_paths(_render_md(doc, tier=(tier or "midgard").strip().lower()))
 
 
 __all__ = ["render_markdown"]

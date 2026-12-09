@@ -213,6 +213,7 @@ export interface ProxyCreateScanInput {
   target: string;
   email: string;
   tier: ScanTier;
+  darkWebMonitoring?: boolean;
   engagementId?: string;
   labLeaseId?: string;
   tenantId?: string;
@@ -265,6 +266,11 @@ export async function proxyCreateScan(
   if (scanProfile === "deep") {
     if (input.engagementId) body.engagement_id = input.engagementId;
     if (input.labLeaseId) body.lab_lease_id = input.labLeaseId;
+  }
+  if (input.darkWebMonitoring) {
+    // Dark Web Monitoring opt-in — backend still gates it on the global flag +
+    // per-tenant entitlement; output lands in Asgard/Valhalla, never free Midgard.
+    body.options = { dark_web: { enabled: true } };
   }
 
   let res: Response;
@@ -997,8 +1003,18 @@ export function mapBackendFindingsToResults(
     };
   });
 
-  const census = censusFromFindings(full);
-  const findings = withTierAccess(full, tier, midgardWriteupId(full));
+  // F0.6 (FE-LEAK-01) — hot-fix until the web consumes the tier-projected
+  // report.json: on the free (Overview) tier, strip evidence / remediation /
+  // compliance from EVERY finding and select NO web writeup, so no exploit
+  // evidence or fix text ships to a free-tier browser. The PDF teaser (chosen by
+  // select_teaser_finding on the backend) stays the single safe sample.
+  const safeFull: Finding[] =
+    tier === "free"
+      ? full.map((f) => ({ ...f, evidence: "", remediation: "", compliance: undefined }))
+      : full;
+  const census = censusFromFindings(safeFull);
+  const writeupId = tier === "free" ? null : midgardWriteupId(safeFull);
+  const findings = withTierAccess(safeFull, tier, writeupId);
 
   return {
     critical: census.critical,

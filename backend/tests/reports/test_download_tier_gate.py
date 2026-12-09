@@ -162,3 +162,71 @@ def test_gate_covers_legacy_and_xml_paths(client: TestClient) -> None:
         with p1, p2, p3, p4:
             resp = client.get(url)
         assert resp.status_code == 403, f"{url} -> {resp.status_code}: {resp.text}"
+
+
+def test_missing_scan_is_403(client: TestClient) -> None:
+    """EXP-DL-08 — fail closed: a report whose scan can no longer be resolved is 403,
+    not served ungated (previously ``_tier_gate_or_403`` skipped the check)."""
+    report = _report("valhalla")
+    # Scan row lookup returns None → the entitlement gate denies the download.
+    p1, p2, p3, p4 = _patches(report, None)  # type: ignore[arg-type]
+    with p1, p2, p3, p4:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/download?format=json")
+    assert resp.status_code == 403, resp.text
+
+
+def test_internal_operator_format_rejected(client: TestClient) -> None:
+    """REAL-PIPE-09 — the customer router must not serve internal operator formats
+    (valhalla_sections.csv, valhalla_llm_*, verification_kit)."""
+    report, scan = _report("valhalla"), _scan("deep")
+    for fmt in ("valhalla_sections.csv", "valhalla_llm_manifest", "valhalla_verification_kit"):
+        p1, p2, p3, p4 = _patches(report, scan)
+        with p1, p2, p3, p4:
+            resp = client.get(f"/api/v1/reports/{_REPORT}/download?format={fmt}")
+        assert resp.status_code == 400, f"{fmt} -> {resp.status_code}: {resp.text}"
+
+
+def test_generate_bundle_off_tier_is_403(client: TestClient) -> None:
+    """REAL-PIPE-10 — POST /reports/generate may not render another tier than the
+    scan's own (a quick scan can never generate a Valhalla bundle)."""
+    report, scan = _report("midgard"), _scan("quick")  # entitled tier = midgard
+    p1, p2, p3, p4 = _patches(report, scan)
+    with p1, p2, p3, p4:
+        resp = client.post(
+            "/api/v1/reports/generate",
+            json={"scan_id": _SCAN, "tier": "valhalla", "format": "json"},
+        )
+    assert resp.status_code == 403, resp.text
+
+
+def _scans_factory(scan: ScanModel):
+    async def execute_mock(query: object, *a: object, **k: object) -> MagicMock:
+        r = MagicMock()
+        r.scalar_one_or_none.return_value = scan
+        return r
+
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=execute_mock)
+    session.commit = AsyncMock()
+    session.add = MagicMock()
+
+    @asynccontextmanager
+    async def factory():
+        yield session
+
+    return factory
+
+
+def test_scan_generate_off_tier_is_403(client: TestClient) -> None:
+    """REAL-PIPE-10 / EXP-DL-08 — POST /scans/{id}/reports/generate must not create
+    an off-tier Report row (a quick scan can never spawn a Valhalla report)."""
+    scan = _scan("quick")  # entitled tier = midgard
+    with (
+        patch("src.api.routers.scans.async_session_factory", _scans_factory(scan)),
+        patch("src.api.routers.scans.set_session_tenant", AsyncMock()),
+    ):
+        resp = client.post(
+            f"/api/v1/scans/{_SCAN}/reports/generate",
+            json={"type": "valhalla", "formats": ["json"]},
+        )
+    assert resp.status_code == 403, resp.text

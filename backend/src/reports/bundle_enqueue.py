@@ -263,6 +263,52 @@ def report_tiers_for_scan(scan: Scan) -> tuple[str, ...]:
     return (report_tier_for_scan(scan),)
 
 
+async def assert_report_tier_entitled(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    scan_id: str | None,
+    tier: str,
+) -> str:
+    """Fail-closed customer tier gate (EXP-DL-08 / REAL-PIPE-10).
+
+    Raise ``HTTPException(403)`` when the scan is missing/unresolvable OR the
+    requested ``tier`` is not the one bound to the scan's profile
+    (``report_tier_for_scan``). A customer endpoint can therefore never render or
+    generate another tier's report, and a report whose scan was deleted
+    (``scan_id`` set null) is denied rather than served ungated. Returns the
+    entitled tier string on success. Any-tier rendering stays admin-only.
+    """
+    from fastapi import HTTPException  # local import: keep fastapi out of worker import path
+
+    want = str(tier or "").strip().lower()
+    if not scan_id:
+        raise HTTPException(
+            status_code=403,
+            detail="This report is not available: no scan is linked to it.",
+        )
+    scan = (
+        await session.execute(
+            select(Scan).where(
+                cast(Scan.id, String) == scan_id,
+                cast(Scan.tenant_id, String) == tenant_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if scan is None:
+        raise HTTPException(
+            status_code=403,
+            detail="This report is not available for the scan's plan.",
+        )
+    entitled = report_tier_for_scan(scan)
+    if want != entitled:
+        raise HTTPException(
+            status_code=403,
+            detail="This report tier is not available for the scan's plan.",
+        )
+    return entitled
+
+
 async def enqueue_generate_all_bundle(
     session: AsyncSession,
     tenant_id: str,

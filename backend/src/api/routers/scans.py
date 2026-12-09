@@ -1830,6 +1830,17 @@ async def generate_scan_report(
         if not scan:
             raise HTTPException(status_code=404, detail="Scan not found")
 
+        # EXP-DL-08 / REAL-PIPE-10 — a customer may generate ONLY the tier bound to
+        # the scan's profile. A quick scan can never create an Asgard/Valhalla row
+        # (acceptance #1: no other-tier rows exist for a scan). Any-tier generation
+        # stays on the admin router.
+        entitled_tier = report_tier_for_scan(scan)
+        if str(req.type).strip().lower() != entitled_tier:
+            raise HTTPException(
+                status_code=403,
+                detail="This report tier is not available for the scan's plan.",
+            )
+
         row = ReportModel(
             id=report_id,
             tenant_id=tenant_id,

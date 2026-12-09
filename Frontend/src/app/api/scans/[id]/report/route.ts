@@ -38,11 +38,21 @@ export async function GET(
       return downloadUnauthorized();
     }
     const { searchParams } = new URL(req.url);
-    const format = searchParams.get("format") || "pdf";
+    // F0.2 (REAL-PIPE-09) — whitelist the customer formats and never forward the
+    // deprecated `schema` bypass or the internal operator formats
+    // (valhalla_sections.csv, valhalla_llm_*, verification_kit). The backend serves
+    // only the Ragnarøk suite and re-enforces the tier gate.
+    const CUSTOMER_FORMATS = new Set(["pdf", "html", "json", "md", "csv"]);
+    const format = (searchParams.get("format") || "pdf").toLowerCase();
+    if (!CUSTOMER_FORMATS.has(format)) {
+      return NextResponse.json(
+        { error: "Unsupported report format.", code: "invalid_format" },
+        { status: 400 }
+      );
+    }
     const tier = searchParams.get("tier") || "midgard";
     const document = searchParams.get("document") || undefined;
-    const schema = searchParams.get("schema") || undefined;
-    const result = await proxyDownloadScanReport(id, { format, tier, document, schema });
+    const result = await proxyDownloadScanReport(id, { format, tier, document });
     if (result.ok) {
       const docSuffix = document ? `-${document}` : "";
       return new NextResponse(Buffer.from(result.body), {

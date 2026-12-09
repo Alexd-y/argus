@@ -37,6 +37,19 @@ RAW_PROOF_SENTINELS = (
 )
 PLAINTEXT_SECRET = "Sup3rSecretPlain99"  # raw plaintext — redacted at every tier
 
+# F0.5 / CRIT-REDACT-03 — secret sentinels placed in HTTP proof / extracted results.
+# Redacted ONCE in the projection, so they are absent from EVERY tier × file (incl.
+# Valhalla, which renders the proof but with the secret value redacted).
+SECRET_SENTINELS = (
+    "SENTINELBEARERTOKEN",      # Authorization: Bearer
+    "SENTINELCOOKIEVALUE",      # Cookie: session=
+    "SENTINELSETCOOKIEVALUE",   # Set-Cookie
+    "AKIASENTINELKEY00000",     # AWS access key id (AKIA + 16)
+)
+# Internal object key (tenant-UUID-prefixed) — stripped to its basename by
+# redact_internal_paths, so the slashed form never leaks.
+INTERNAL_KEY_PREFIX = "00000000-0000-0000-0000-000000000001/"
+
 _TIERS = {
     "midgard": ReportTier.MIDGARD,
     "asgard": ReportTier.ASGARD,
@@ -61,20 +74,39 @@ def _leaky_report() -> ReportData:
                 cwe="CWE-16",
                 cvss=9.8,
                 recommendation="Restrict RDP and apply hardening.",
-                raw_request="GET /SENTINEL-RAW-REQUEST HTTP/1.1",
-                raw_response="HTTP/1.1 200 SENTINEL-RAW-RESPONSE",
+                affected_asset="HOST-idc.internal",
+                affected_endpoint="https://HOST-idc.internal/rdp",
+                raw_request=(
+                    "GET /SENTINEL-RAW-REQUEST HTTP/1.1\r\n"
+                    "Authorization: Bearer SENTINELBEARERTOKEN\r\n"
+                    "Cookie: session=SENTINELCOOKIEVALUE\r\n"
+                ),
+                raw_response=(
+                    "HTTP/1.1 200 SENTINEL-RAW-RESPONSE\r\n"
+                    "Set-Cookie: sid=SENTINELSETCOOKIEVALUE\r\n"
+                ),
                 verification_command="curl --SENTINEL-VERIFY-CMD https://x.test",
                 reproducible_steps="1. SENTINEL-REPRO-STEP then observe",
-                proof_of_concept={"reproducer": "curl --SENTINEL-VERIFY-CMD https://x.test"},
+                proof_of_concept={
+                    "reproducer": "curl --SENTINEL-VERIFY-CMD https://x.test",
+                    "extracted": [
+                        "AKIASENTINELKEY00000",
+                        INTERNAL_KEY_PREFIX + "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/poc/SENTINELKEY.json",
+                    ],
+                },
             ),
             Finding(finding_id="idh", severity="high", title="High missing CSP header",
-                    description="d", recommendation="Add a strict CSP."),
+                    description="d", recommendation="Add a strict CSP.",
+                    affected_asset="HOST-idh.internal", affected_endpoint="https://HOST-idh.internal/"),
             Finding(finding_id="idm", severity="medium", title="Medium verbose errors",
-                    description="d", recommendation="Disable stack traces."),
+                    description="d", recommendation="Disable stack traces.",
+                    affected_asset="HOST-idm.internal", affected_endpoint="https://HOST-idm.internal/err"),
             Finding(finding_id="idl", severity="low", title="Low cookie flags",
-                    description="d", recommendation="Set Secure/HttpOnly."),
+                    description="d", recommendation="Set Secure/HttpOnly.",
+                    affected_asset="HOST-idl.internal", affected_endpoint="https://HOST-idl.internal/c"),
             Finding(finding_id="idi", severity="info", title="Info server banner",
-                    description="d", recommendation="Suppress the banner."),
+                    description="d", recommendation="Suppress the banner.",
+                    affected_asset="HOST-idi.internal", affected_endpoint="https://HOST-idi.internal/b"),
         ],
         technologies=[],
         dark_web_monitoring={
@@ -137,6 +169,77 @@ def test_valhalla_carries_raw_proof() -> None:
     # At least the raw request/response survive projection into the Valhalla bytes.
     assert "SENTINEL-RAW-REQUEST" in joined
     assert "SENTINEL-RAW-RESPONSE" in joined
+
+
+@pytest.mark.parametrize("tier", ["midgard", "asgard", "valhalla"])
+def test_secrets_in_evidence_redacted_in_every_format(tier: str) -> None:
+    """F0.5 / CRIT-REDACT-03 — a session cookie, bearer token, Set-Cookie value or
+    AWS key sitting in the HTTP proof / extracted results is redacted ONCE in the
+    projection, so the raw value appears in no format at any tier (Valhalla renders
+    the proof block but with the secret redacted)."""
+    rendered = _render_all_formats(tier)
+    for fmt, blob in rendered.items():
+        for sentinel in SECRET_SENTINELS:
+            assert sentinel not in blob, f"secret {sentinel} leaked into {tier}/{fmt}"
+
+
+@pytest.mark.parametrize("tier", ["midgard", "asgard", "valhalla"])
+def test_internal_object_key_stripped_in_every_format(tier: str) -> None:
+    """The tenant-UUID-prefixed internal storage key is reduced to its basename by
+    redact_internal_paths, so the slashed internal path never leaks (C-29)."""
+    rendered = _render_all_formats(tier)
+    for fmt, blob in rendered.items():
+        assert INTERNAL_KEY_PREFIX not in blob, f"internal key leaked into {tier}/{fmt}"
+
+
+def test_valhalla_proof_survives_but_redacted() -> None:
+    """Positive control for redaction: Valhalla DOES render the HTTP proof (so the
+    redaction test proves gating, not mere absence), but the secret value is gone."""
+    rendered = _render_all_formats("valhalla")
+    joined = "\n".join(rendered.values())
+    assert "SENTINEL-RAW-REQUEST" in joined  # the proof block is rendered…
+    assert "SENTINELBEARERTOKEN" not in joined  # …but the bearer token is redacted
+
+
+def test_locked_finding_target_absent_in_midgard() -> None:
+    """F0.4 / MISS-LOCKED-TARGET-02 / TIER-MID-05 — a LOCKED (Overview non-teaser)
+    finding leaks no affected host / URL in ANY of the nine Midgard files."""
+    import json as _json
+
+    rendered = _render_all_formats("midgard")
+    doc = _json.loads(rendered["json"])
+    locked_ids = {
+        f["id"] for f in doc["findings"] if f["metadata"]["labels"]["locked"]
+    }
+    assert locked_ids, "fixture must produce at least one locked finding"
+    for fid in locked_ids:
+        host = f"HOST-{fid}.internal"
+        for fmt, blob in rendered.items():
+            assert host not in blob, f"locked target {host} leaked into midgard/{fmt}"
+
+
+@pytest.mark.parametrize("tier", ["midgard", "asgard"])
+def test_dark_web_secret_and_plaintext_kind_absent(tier: str) -> None:
+    """DES-ES-14 / TIER-ASG-03 — below Full Surface, a dark-web exposure shows no
+    secret value (masked or not) and no ``plaintext`` secret kind in any file.
+
+    (The word ``plaintext`` legitimately appears in the summary count line
+    "N plaintext, M hashed" — we check the exposure's ``secretKind`` FIELD, not
+    the count word.)"""
+    import json as _json
+
+    rendered = _render_all_formats(tier)
+    # The fixture's plaintext secret masks to ``Su••••••••99`` on Valhalla; neither
+    # the raw nor the masked fragment may appear below Full Surface.
+    masked_fragment = PLAINTEXT_SECRET[:2] + "•"
+    for fmt, blob in rendered.items():
+        assert PLAINTEXT_SECRET not in blob, f"raw secret leaked into {tier}/{fmt}"
+        assert masked_fragment not in blob, f"masked secret leaked into {tier}/{fmt}"
+
+    doc = _json.loads(rendered["json"])
+    for exposure in (doc.get("darkWeb") or {}).get("exposures", []):
+        assert exposure.get("secret") is None, f"{tier} exposure keeps a secret value"
+        assert exposure.get("secretKind") != "plaintext", f"{tier} keeps plaintext secretKind"
 
 
 def test_midgard_locks_non_teaser_remediation() -> None:

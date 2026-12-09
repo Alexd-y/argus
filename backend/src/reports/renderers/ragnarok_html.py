@@ -13,6 +13,7 @@ import html
 from typing import Any
 
 from src.reports.generators import ReportData
+from src.reports.renderers._redact import redact_internal_paths
 from src.reports.renderers.ragnarok_css import build_css
 from src.reports.renderers.ragnarok_json import build_ragnarok_json
 from src.reports.renderers.ragnarok_md import _safe_url
@@ -300,19 +301,24 @@ def _weakness_summary_table(findings: list[dict[str, Any]]) -> str:
     return f"<table><tr><th>Severity</th><th>Weakness ID</th><th>Type</th><th>Name</th></tr>{rows}</table>"
 
 
-def _dark_web_section(doc: dict[str, Any]) -> str:
+def _dark_web_section(doc: dict[str, Any], *, tier: str) -> str:
     dw = doc.get("darkWeb")
     if not dw or not (dw.get("exposures") or dw.get("summary")):
         return ""
+    # DES-ES-14 / TIER-ASG-03 — the "Secret (redacted)" column is Full Surface only;
+    # Continuous / Overview show identity + source + kind + severity, never a secret.
+    show_secret = (tier or "").strip().lower() == "valhalla"
     s = dw.get("summary") or {}
     rows = "".join(
         f"<tr><td>{_e(e.get('identity'))}</td><td>{_e(e.get('source'))}</td>"
-        f"<td>{_e(e.get('secretKind'))}</td><td class='mono'>{_e(e.get('secret'))}</td>"
-        f"<td>{_pill({'severity': e.get('severity'), 'riskScore': None})}</td></tr>"
+        f"<td>{_e(e.get('secretKind'))}</td>"
+        + (f"<td class='mono'>{_e(e.get('secret'))}</td>" if show_secret else "")
+        + f"<td>{_pill({'severity': e.get('severity'), 'riskScore': None})}</td></tr>"
         for e in (dw.get("exposures") or [])
     )
+    secret_head = "<th>Secret (redacted)</th>" if show_secret else ""
     table = (
-        f"<table><tr><th>Identity</th><th>Source</th><th>Kind</th><th>Secret (redacted)</th>"
+        f"<table><tr><th>Identity</th><th>Source</th><th>Kind</th>{secret_head}"
         f"<th>Severity</th></tr>{rows}</table>"
         if rows
         else ""
@@ -367,7 +373,7 @@ def _render_executive_summary(doc: dict[str, Any], *, tier: str) -> str:
     return (
         _summary_section(doc, numbered=True)
         + f'<div class="section"><h2><span class="num">2.</span>Top Weaknesses</h2><ul>{top_rows}</ul></div>'
-        + _dark_web_section(doc)
+        + _dark_web_section(doc, tier=tier)
         + '<div class="section"><h2><span class="num">3.</span>Fix Plan by Owner</h2>'
         + _owner_table(doc, show_start=(tier != "midgard"))
         + "</div>"
@@ -397,7 +403,7 @@ def _render_full_report(doc: dict[str, Any], *, tier: str) -> str:
         details,
         "</div>",
         _compliance_section(doc),
-        _dark_web_section(doc),
+        _dark_web_section(doc, tier=tier),
     ]
     sd = doc.get("subdomains")
     if sd:
@@ -431,13 +437,18 @@ def render_document_html(
         f'<span>{_e(_DOC_TITLE.get(document, document))} · {_e(_TIER_BADGE.get(tier, tier.title()))}</span>'
         "</div>"
     )
-    return f"""<!DOCTYPE html>
+    # C-29 / F0.5 — redact any leaked internal storage key to its basename (parity
+    # with every legacy client-facing renderer). CSS is static and path-free, so this
+    # only ever shortens an internal object key that slipped into finding text.
+    return redact_internal_paths(
+        f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>{_e(title)}</title>
 <style>{_css()}</style></head>
 <body>{_cover(doc, tier=tier, document=document)}
 <main class="screen-wrap">{body}{footer}</main></body></html>"""
+    )
 
 
 def render_document_pdf(

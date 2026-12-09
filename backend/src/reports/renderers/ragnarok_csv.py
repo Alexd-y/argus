@@ -16,6 +16,7 @@ import io
 from typing import Any
 
 from src.reports.generators import ReportData
+from src.reports.renderers._redact import redact_internal_paths
 from src.reports.renderers.ragnarok_json import build_ragnarok_json
 
 CSV_COLUMNS: tuple[str, ...] = (
@@ -123,8 +124,9 @@ def render_findings_csv_doc(doc: dict[str, Any]) -> str:
     for finding in doc.get("findings", []) or []:
         row = _row_for(finding)
         writer.writerow([_neutralize(row[col]) for col in CSV_COLUMNS])
-    # UTF-8 BOM so Excel detects UTF-8.
-    return "﻿" + buf.getvalue()
+    # UTF-8 BOM so Excel detects UTF-8. C-29 / F0.5: redact any leaked internal
+    # storage key to its basename (applied after the BOM so the BOM is preserved).
+    return "﻿" + redact_internal_paths(buf.getvalue())
 
 
 def render_findings_csv(
