@@ -24,8 +24,9 @@ from src.reports.renderers._redact import redact_internal_paths
 from src.reports.tier_classifier import VISIBILITY_FULL, VISIBILITY_LOCKED
 
 #: Brand default used as the source name on a LOCKED finding so the detecting tool
-#: never leaks on the free tier (F1.6 makes this settings-driven).
-_BRAND_SOURCE_NAME = "ARGUS"
+#: never leaks on the free tier. The live value comes from ``ctx["brand"]``
+#: (F1.6); this default is the product name, never the internal codename.
+_BRAND_SOURCE_NAME = "Ragnarøk"
 
 #: All-null target block emitted for a LOCKED finding — the affected host / IP / URL
 #: is the paid writeup's location and MUST NOT appear in any free-tier format.
@@ -173,7 +174,9 @@ def _remediation_block(f: Any, *, steps_ok: bool) -> dict[str, Any]:
     }
 
 
-def _finding_block(f: Any, *, tenant_id: str | None, tier: str, visibility: str) -> dict[str, Any]:
+def _finding_block(
+    f: Any, *, tenant_id: str | None, tier: str, visibility: str, source_brand: str = _BRAND_SOURCE_NAME
+) -> dict[str, Any]:
     is_full = visibility == VISIBILITY_FULL
     is_locked = visibility == VISIBILITY_LOCKED
     is_valhalla = tier == "valhalla"
@@ -215,11 +218,11 @@ def _finding_block(f: Any, *, tenant_id: str | None, tier: str, visibility: str)
             "frameworkMappings": None,
             "impactTypes": [],
         }
-        source_name = _BRAND_SOURCE_NAME
+        source_name = source_brand
     else:
         target = _target_block(f)
         classification = _classification_block(f, with_frameworks=with_frameworks)
-        source_name = _g(f, "tool_name") or _BRAND_SOURCE_NAME
+        source_name = _g(f, "tool_name") or source_brand
 
     return {
         "id": _g(f, "finding_id") or rm.weakness_id(tenant_id, f),
@@ -354,8 +357,15 @@ def build_ragnarok_json(
     # gating so no secret value / plaintext kind leaks below Full Surface.
     dark_web = _dark_web_block(data.dark_web_monitoring, tier=tier)
 
+    brand_source = (ctx.get("brand") or {}).get("product") or _BRAND_SOURCE_NAME
     finding_objs = [
-        _finding_block(f, tenant_id=tenant_id, tier=tier, visibility=_visibility_for(f))
+        _finding_block(
+            f,
+            tenant_id=tenant_id,
+            tier=tier,
+            visibility=_visibility_for(f),
+            source_brand=brand_source,
+        )
         for f in findings
     ]
 

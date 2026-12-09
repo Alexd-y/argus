@@ -53,7 +53,9 @@ def test_renders_every_doc_and_tier(tier_str: str, rt: ReportTier, document: str
     html = render_document_html(classify_for_tier(_data(), rt), tier=tier_str, document=document)
     assert html.startswith("<!DOCTYPE html>")
     assert "External Security Assessment" in html
-    assert "RAGNARØK" in html
+    # Brand product on the cover/footer comes from settings (F1.6); the all-caps
+    # look is presentational CSS, so the source text is the mixed-case product.
+    assert "Ragnarøk" in html
     # tier badge visible on the cover
     assert {"midgard": "Overview", "asgard": "Continuous", "valhalla": "Full Surface"}[tier_str] in html
     # self-contained: no external script/stylesheet references

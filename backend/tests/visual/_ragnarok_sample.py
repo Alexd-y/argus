@@ -143,11 +143,30 @@ def load_sample_report_data() -> ReportData:
 
 
 def sample_context() -> dict[str, Any]:
-    """Renderer context carrying the subdomain appendix data (Valhalla-only)."""
+    """Renderer context mirroring a production ``build_ragnarok_context`` result:
+    every cover/summary key from the sample report plus the resolved brand and
+    the subdomain appendix data (Valhalla-only)."""
+    from src.reports.ragnarok_context import report_brand
+
     data = json.loads(SAMPLE_PATH.read_text(encoding="utf-8"))
+    report = data.get("report") or {}
+    scope = report.get("scope") or {}
+    summary = data.get("summary") or {}
+    client = (report.get("client") or {}).get("name") or "Heimdall-Demo"
     return {
-        "domain": ((data.get("report") or {}).get("scope") or {}).get("domain") or "heimdall.demo",
-        "clientName": (((data.get("report") or {}).get("client")) or {}).get("name") or "Heimdall-Demo",
+        "domain": scope.get("domain") or "heimdall.demo",
+        "clientName": client,
+        "assessmentName": report.get("assessmentName"),
+        "initiatedBy": report.get("initiatedBy"),
+        "startedAt": report.get("startedAt"),
+        "completedAt": report.get("completedAt"),
+        "durationSeconds": report.get("durationSeconds"),
+        "scanId": report.get("scanId") or (data.get("agent") or {}).get("scanId"),
+        "hostsAssessed": scope.get("hostsAssessed"),
+        "subdomainsDiscovered": summary.get("subdomainsDiscovered"),
+        "assessmentBasis": summary.get("assessmentBasis"),
+        "reportDate": report.get("reportDate") or report.get("completedAt"),
+        "brand": report_brand(client=client),
         "subdomains": data.get("subdomains"),
     }
 

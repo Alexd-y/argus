@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import functools
 import logging
+import re
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -80,7 +81,7 @@ body{font-family:var(--font);color:var(--ink);font-size:10pt;line-height:1.5;
   background:#eef1f6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
 
 @page{size:A4 portrait;margin:18mm 20mm;
-  @bottom-left{content:"ARGUS by Svalbard Security · Confidential";font-size:7pt;color:#94a3b8;}
+  @bottom-left{content:"__RGN_FOOTER__";font-size:7pt;color:#94a3b8;}
   @bottom-right{content:counter(page);font-size:7pt;color:#94a3b8;}
 }
 @page cover{margin:0;}
@@ -224,10 +225,35 @@ td .z,td.z{color:var(--muted);}
 """
 
 
-@functools.lru_cache(maxsize=1)
-def build_css() -> str:
-    """Return the complete inline stylesheet (embedded fonts + design tokens)."""
-    return _font_faces() + _RAGNAROK_CSS
+#: Neutral default footer used only when no brand is supplied (tests / admin raw
+#: path). The brand is NOT hard-coded in the stylesheet (F1.6 / DES-SYS-03): the
+#: live footer text comes from ``ctx["brand"]["footer"]`` via ``footer_text``.
+_DEFAULT_FOOTER = "Ragnarøk by Svalbard Security · Confidential"
+
+#: Characters stripped from an operator-supplied footer before it is dropped into
+#: the CSS ``content:"…"`` inside a ``<style>`` element: ``"`` closes the string,
+#: ``\`` starts a CSS escape, and ``<>`` plus newlines could break out of the
+#: style element (D3). The footer is operator-controlled, not user input, so this
+#: is defence-in-depth against a mis-set brand string, not an untrusted sink.
+_FOOTER_UNSAFE = re.compile(r"[\\<>\r\n\t]")
+
+
+def _sanitize_footer(footer_text: str | None) -> str:
+    footer = footer_text or _DEFAULT_FOOTER
+    footer = _FOOTER_UNSAFE.sub("", footer).replace('"', "'")
+    return footer.strip() or _DEFAULT_FOOTER
+
+
+@functools.lru_cache(maxsize=8)
+def build_css(footer_text: str | None = None) -> str:
+    """Return the complete inline stylesheet (embedded fonts + design tokens).
+
+    ``footer_text`` is substituted into the ``@page`` print footer. The cache is
+    keyed on ``footer_text`` so one brand's footer can never be served to
+    another (F1.6 — ``build_css`` must not cache across brands).
+    """
+    footer = _sanitize_footer(footer_text)
+    return _font_faces() + _RAGNAROK_CSS.replace("__RGN_FOOTER__", footer)
 
 
 __all__ = ["build_css"]

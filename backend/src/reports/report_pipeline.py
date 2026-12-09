@@ -1462,7 +1462,13 @@ _REPORT_EMAIL_ATTACHMENT_CAP_BYTES = 35 * 1024 * 1024
 
 
 def _build_bundle_email_attachments(
-    report_data: Any, *, tier: str, domain: str, date: str, entitled_tier: str | None = None
+    report_data: Any,
+    *,
+    tier: str,
+    domain: str,
+    date: str,
+    entitled_tier: str | None = None,
+    context: dict[str, Any] | None = None,
 ) -> list[dict[str, str]] | None:
     """Render the nine-file bundle and package the 3 PDFs + one data ZIP (3 HTML +
     JSON + MD + CSV) as Resend base64 attachments (§5.2).
@@ -1501,13 +1507,16 @@ def _build_bundle_email_attachments(
         getattr(settings, "report_email_attachment_max_bytes", _REPORT_EMAIL_ATTACHMENT_CAP_BYTES)
     )
     try:
-        from src.reports.ragnarok_bundle import render_ragnarok_bundle, slugify
+        from src.reports.ragnarok_bundle import bundle_filename, render_ragnarok_bundle, slugify
         from src.reports.report_bundle import ReportTier
         from src.reports.tier_classifier import classify_for_tier
 
         projected = classify_for_tier(report_data, ReportTier(tier_l))
+        # F1.1 — render with the shared context (brand + F1.4 filenames) when the
+        # caller supplied one; fall back to the bare-domain context otherwise.
+        render_ctx = context if context is not None else {"domain": domain}
         files = render_ragnarok_bundle(
-            projected, tier=tier_l, domain=domain, date=date, context={"domain": domain}
+            projected, tier=tier_l, domain=domain, date=date, context=render_ctx
         )
         pdfs = {n: b for n, b in files.items() if n.lower().endswith(".pdf")}
         others = {n: b for n, b in files.items() if not n.lower().endswith(".pdf")}
@@ -1527,7 +1536,11 @@ def _build_bundle_email_attachments(
             enc = base64.b64encode(data).decode("ascii")
             total += len(enc)
             attachments.append({"filename": name, "content": enc})
-        zip_name = f"{slugify(domain, 'report')}_data.zip"
+        zip_name = (
+            bundle_filename(context, "data", "zip")
+            if context is not None
+            else f"{slugify(domain, 'report')}_data.zip"
+        )
         enc_zip = base64.b64encode(data_zip).decode("ascii")
         total += len(enc_zip)
         attachments.append({"filename": zip_name, "content": enc_zip})
@@ -1621,6 +1634,16 @@ async def _send_bundle_email_safe(
         # Only attach the scan's OWN entitled tier (mirror the download tier gate);
         # a mismatch degrades to links-only, which are themselves tier-gated.
         from src.reports.bundle_enqueue import report_tier_for_scan as _entitled_tier
+        from src.reports.ragnarok_context import build_ragnarok_context
+
+        email_ctx = await build_ragnarok_context(
+            session,
+            scan=scan,
+            report=report,
+            report_data=report_data,
+            tier=tier,
+            scan_id=scan_id,
+        )
 
         attachments = _build_bundle_email_attachments(
             report_data,
@@ -1628,13 +1651,14 @@ async def _send_bundle_email_safe(
             domain=domain,
             date=report_date,
             entitled_tier=_entitled_tier(scan),
+            context=email_ctx,
         )
 
         await notify_report_bundle_ready(
             to_email=recipient,
             tier=tier,
             domain=domain,
-            client=domain,
+            client=email_ctx.get("clientName") or domain,
             scan_id=scan_id,
             report_id=report_id,
             counts=counts,

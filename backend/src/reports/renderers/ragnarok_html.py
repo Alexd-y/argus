@@ -53,10 +53,22 @@ def _ref_html(x: Any) -> str:
     return f'<a href="{_e(safe)}" rel="noopener noreferrer">{label}</a>' if safe else label
 
 
-def _css() -> str:
+def _css(footer_text: str | None = None) -> str:
     """Inline stylesheet — packaged with the renderer so it can never be missing
-    (see :mod:`src.reports.renderers.ragnarok_css`)."""
-    return build_css()
+    (see :mod:`src.reports.renderers.ragnarok_css`). ``footer_text`` carries the
+    resolved brand footer into the ``@page`` print footer (F1.6)."""
+    return build_css(footer_text)
+
+
+def _brand_of(context: dict[str, Any] | None) -> dict[str, Any]:
+    """Resolve the brand block from the renderer context, falling back to the
+    configured defaults so no brand literal lives in this module (F1.6)."""
+    brand = (context or {}).get("brand")
+    if isinstance(brand, dict) and brand.get("product"):
+        return brand
+    from src.reports.ragnarok_context import report_brand
+
+    return report_brand()
 
 
 def _sorted_findings(doc: dict[str, Any]) -> list[dict[str, Any]]:
@@ -77,14 +89,26 @@ def _pill(r: dict[str, Any]) -> str:
     return f'<span class="pill {_e(sev)}">{_e(label)}</span>'
 
 
-def _cover(doc: dict[str, Any], *, tier: str, document: str) -> str:
+def _contact_lines(brand: dict[str, Any]) -> str:
+    rows = [
+        ("Website", brand.get("website")),
+        ("Report", brand.get("productUrl")),
+        ("Email", brand.get("email")),
+        ("LinkedIn", brand.get("linkedin")),
+        ("X", brand.get("x")),
+        ("Instagram", brand.get("instagram")),
+    ]
+    return "<br/>".join(f"{_e(k)} · {_e(v)}" for k, v in rows if v)
+
+
+def _cover(doc: dict[str, Any], *, tier: str, document: str, brand: dict[str, Any]) -> str:
     report = doc.get("report", {}) or {}
     scope = report.get("scope", {}) or {}
     client = (report.get("client") or {}).get("name")
     return f"""
 <section class="cover">
   <div class="top">
-    <div class="brand">RAGNARØK</div>
+    <div class="brand">{_e(brand.get('product'))}</div>
     <h1>External Security Assessment</h1>
     <div class="doc-sub">{_e(_DOC_TITLE.get(document, document))}</div>
     <div class="tier-badge">{_e(_TIER_BADGE.get(tier, tier.title()))}</div>
@@ -101,12 +125,9 @@ def _cover(doc: dict[str, Any], *, tier: str, document: str) -> str:
       <path d="M0,200 C180,140 360,260 600,180 L600,400 L0,400 Z" fill="rgba(255,255,255,0.05)"/>
     </svg>
     <div class="content">
-      <div class="logo">Svalbard Security</div>
-      <div class="contact">
-        Website · svalbard.ca<br/>Email · security@svalbard.ca
-      </div>
-      <div class="confidential">This document contains confidential security assessment
-        findings prepared for the named client only. Distribution is restricted.</div>
+      <div class="logo">{_e(brand.get('company'))}</div>
+      <div class="contact">{_contact_lines(brand)}</div>
+      <div class="confidential">{_e(brand.get('confidentiality'))}</div>
     </div>
   </div>
 </section>"""
@@ -117,11 +138,12 @@ def _kpis(doc: dict[str, Any]) -> str:
     by = s.get("bySeverity", {}) or {}
     crit_high = int(by.get("critical", 0) or 0) + int(by.get("high", 0) or 0)
     dwe = int(s.get("darkWebExposures", 0) or 0)
-    hosts = (doc.get("report", {}).get("scope", {}) or {}).get("hostsAssessed") or 0
+    # Unknown host count renders as an em dash, never a misleading 0 (VAL-META-16).
+    hosts = (doc.get("report", {}).get("scope", {}) or {}).get("hostsAssessed")
     tiles = [
         ("Findings", s.get("total", 0), False),
         ("Critical + High", crit_high, crit_high > 0),
-        ("Assets Assessed", hosts, False),
+        ("Assets Assessed", hosts if hosts is not None else "—", False),
         ("Exposed Identities", dwe, dwe > 0),
     ]
     cells = "".join(
@@ -342,17 +364,18 @@ def _compliance_section(doc: dict[str, Any]) -> str:
     return f'<div class="section"><h2><span class="num">4.</span>Compliance Relevance</h2><ul>{items}</ul></div>'
 
 
-def _summary_section(doc: dict[str, Any], *, numbered: bool) -> str:
+def _summary_section(doc: dict[str, Any], *, numbered: bool, brand: dict[str, Any]) -> str:
     report = doc.get("report", {}) or {}
     scope = report.get("scope", {}) or {}
     s = doc.get("summary", {}) or {}
     num = '<span class="num">1.</span>' if numbered else ""
+    hosts = scope.get("hostsAssessed")
     meta = f"""
 <div class="card"><div class="meta-grid">
   <div><div class="k">Completed</div><div class="v">{_e(report.get('completedAt'))}</div></div>
   <div><div class="k">Domain</div><div class="v">{_e(scope.get('domain'))}</div></div>
-  <div><div class="k">Hosts assessed</div><div class="v">{_e(scope.get('hostsAssessed') or '—')}</div></div>
-  <div><div class="k">Initiated by</div><div class="v">{_e(report.get('initiatedBy') or 'Svalbard Security')}</div></div>
+  <div><div class="k">Hosts assessed</div><div class="v">{_e(hosts if hosts is not None else '—')}</div></div>
+  <div><div class="k">Initiated by</div><div class="v">{_e(report.get('initiatedBy') or brand.get('company'))}</div></div>
   <div><div class="k">Total findings</div><div class="v">{_e(s.get('total'))}</div></div>
   <div><div class="k">Schema</div><div class="v">{_e(doc.get('agent', {}).get('schemaVersion'))}</div></div>
 </div></div>"""
@@ -363,7 +386,7 @@ def _summary_section(doc: dict[str, Any], *, numbered: bool) -> str:
     )
 
 
-def _render_executive_summary(doc: dict[str, Any], *, tier: str) -> str:
+def _render_executive_summary(doc: dict[str, Any], *, tier: str, brand: dict[str, Any]) -> str:
     top5 = _sorted_findings(doc)[:5]
     top_rows = "".join(
         f'<li><b>{_e(f.get("ragnarok", {}).get("weaknessId"))}:</b> '
@@ -371,7 +394,7 @@ def _render_executive_summary(doc: dict[str, Any], *, tier: str) -> str:
         for f in top5
     )
     return (
-        _summary_section(doc, numbered=True)
+        _summary_section(doc, numbered=True, brand=brand)
         + f'<div class="section"><h2><span class="num">2.</span>Top Weaknesses</h2><ul>{top_rows}</ul></div>'
         + _dark_web_section(doc, tier=tier)
         + '<div class="section"><h2><span class="num">3.</span>Fix Plan by Owner</h2>'
@@ -380,7 +403,9 @@ def _render_executive_summary(doc: dict[str, Any], *, tier: str) -> str:
     )
 
 
-def _render_fix_actions(doc: dict[str, Any], *, tier: str) -> str:
+def _render_fix_actions(
+    doc: dict[str, Any], *, tier: str, brand: dict[str, Any]  # noqa: ARG001 — uniform dispatch; F3 uses brand
+) -> str:
     findings = _sorted_findings(doc)
     cards = "".join(_finding_card(f, tier=tier, compact=True) for f in findings)
     return (
@@ -391,11 +416,11 @@ def _render_fix_actions(doc: dict[str, Any], *, tier: str) -> str:
     )
 
 
-def _render_full_report(doc: dict[str, Any], *, tier: str) -> str:
+def _render_full_report(doc: dict[str, Any], *, tier: str, brand: dict[str, Any]) -> str:
     findings = _sorted_findings(doc)
     details = "".join(_finding_card(f, tier=tier, compact=False) for f in findings)
     out = [
-        _summary_section(doc, numbered=True),
+        _summary_section(doc, numbered=True, brand=brand),
         '<div class="section"><h2><span class="num">2.</span>Findings</h2>',
         "<h3>2.1 Weakness Summary</h3>",
         _weakness_summary_table(findings),
@@ -428,12 +453,13 @@ def render_document_html(
     """Render one self-contained HTML document for a tier-projected ReportData."""
     tier = (tier or "midgard").strip().lower()
     document = (document or "full_report").strip().lower()
+    brand = _brand_of(context)
     doc = build_ragnarok_json(data, tier=tier, context=context)
-    body = _DISPATCH.get(document, _render_full_report)(doc, tier=tier)
+    body = _DISPATCH.get(document, _render_full_report)(doc, tier=tier, brand=brand)
     title = f"External Security Assessment — {_DOC_TITLE.get(document, document)}"
     footer = (
         '<div class="doc-footer">'
-        "<span>ARGUS by Svalbard Security · Confidential — prepared for the named client only.</span>"
+        f"<span>{_e(brand.get('footer'))}</span>"
         f'<span>{_e(_DOC_TITLE.get(document, document))} · {_e(_TIER_BADGE.get(tier, tier.title()))}</span>'
         "</div>"
     )
@@ -445,8 +471,8 @@ def render_document_html(
 <html lang="en"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>{_e(title)}</title>
-<style>{_css()}</style></head>
-<body>{_cover(doc, tier=tier, document=document)}
+<style>{_css(brand.get('footer'))}</style></head>
+<body>{_cover(doc, tier=tier, document=document, brand=brand)}
 <main class="screen-wrap">{body}{footer}</main></body></html>"""
     )
 

@@ -44,8 +44,9 @@ from src.reports.generators import (
     generate_valhalla_sections_csv,
     generate_xml,
 )
+from src.reports.ragnarok_bundle import bundle_filename as _bundle_filename
 from src.reports.ragnarok_bundle import render_ragnarok_bundle as _render_ragnarok_bundle
-from src.reports.ragnarok_bundle import slugify as _slug
+from src.reports.ragnarok_context import build_ragnarok_context
 from src.reports.renderers.ragnarok_csv import render_findings_csv as _ragnarok_csv
 from src.reports.renderers.ragnarok_html import render_document_html as _ragnarok_html
 from src.reports.renderers.ragnarok_html import render_document_pdf as _ragnarok_pdf
@@ -445,7 +446,7 @@ async def download_report(
                     detail="Report export is unavailable: no scan linked to this report.",
                 )
             try:
-                rd, _jctx = await build_report_export_payload(
+                rd, jctx = await build_report_export_payload(
                     session,
                     tenant_id=tenant_id,
                     report_id=report_id,
@@ -455,48 +456,57 @@ async def download_report(
                     sync_ai=True,
                 )
                 projected = _classify_for_tier(rd, _ReportTier(tier_str))
-                ctx = {"domain": report.target}
+                # F1.1 — one context builder (client name, dates, hosts, brand,
+                # filenames) instead of the old ``{"domain": report.target}``.
+                ctx = await build_ragnarok_context(
+                    session,
+                    report=report,
+                    report_data=rd,
+                    template_context=jctx,
+                    tier=tier_str,
+                    scan_id=effective_scan_id,
+                )
                 if fmt == "html":
-                    body, media, ext = (
+                    body, media = (
                         _ragnarok_html(projected, tier=tier_str, document=doc, context=ctx).encode("utf-8"),
                         "text/html; charset=utf-8",
-                        f"{doc}.html",
                     )
+                    disp = _bundle_filename(ctx, doc, "html")
                 elif fmt == "pdf":
                     try:
-                        body, media, ext = (
+                        body, media = (
                             _ragnarok_pdf(projected, tier=tier_str, document=doc, context=ctx),
                             "application/pdf",
-                            f"{doc}.pdf",
                         )
+                        disp = _bundle_filename(ctx, doc, "pdf")
                     except RuntimeError:
                         logger.warning(
                             "report_pdf_backend_fallback",
                             extra={"tier": tier_str, "document": doc, "report_id": report_id},
                         )
-                        body, media, ext = (
+                        body, media = (
                             _ragnarok_html(projected, tier=tier_str, document=doc, context=ctx).encode("utf-8"),
                             "text/html; charset=utf-8",
-                            f"{doc}.html",
                         )
+                        disp = _bundle_filename(ctx, doc, "html")
                 elif fmt == "json":
-                    body, media, ext = (
+                    body, media = (
                         _ragnarok_json(projected, tier=tier_str, context=ctx).encode("utf-8"),
                         "application/json",
-                        "report.json",
                     )
+                    disp = _bundle_filename(ctx, "report", "json")
                 elif fmt == "md":
-                    body, media, ext = (
+                    body, media = (
                         _ragnarok_md(projected, tier=tier_str, context=ctx).encode("utf-8"),
                         "text/markdown; charset=utf-8",
-                        "report.md",
                     )
+                    disp = _bundle_filename(ctx, "report", "md")
                 else:  # csv (string already carries the UTF-8 BOM)
-                    body, media, ext = (
+                    body, media = (
                         _ragnarok_csv(projected, tier=tier_str, context=ctx).encode("utf-8"),
                         "text/csv; charset=utf-8",
-                        "findings.csv",
                     )
+                    disp = _bundle_filename(ctx, "findings", "csv")
             except HTTPException:
                 raise
             except Exception:
@@ -507,7 +517,7 @@ async def download_report(
             return StreamingResponse(
                 io.BytesIO(body),
                 media_type=media,
-                headers={"Content-Disposition": _attachment_content_disposition(f"report-{report_id}.{ext}")},
+                headers={"Content-Disposition": _attachment_content_disposition(disp)},
             )
 
         use_cache = not regenerate
@@ -702,15 +712,24 @@ async def download_report_bundle(
         if not effective_scan_id:
             raise HTTPException(status_code=400, detail="No scan linked to this report.")
         try:
-            rd, _jctx = await build_report_export_payload(
+            rd, jctx = await build_report_export_payload(
                 session, tenant_id=tenant_id, report_id=report_id,
                 scan_id=effective_scan_id, tier=tier_str, include_minio=True, sync_ai=True,
             )
             projected = _classify_for_tier(rd, _ReportTier(tier_str))
-            domain = str(report.target or "report")
+            # F1.1 — one shared context drives cover meta, brand and filenames.
+            ctx = await build_ragnarok_context(
+                session,
+                report=report,
+                report_data=rd,
+                template_context=jctx,
+                tier=tier_str,
+                scan_id=effective_scan_id,
+            )
+            domain = ctx.get("domain") or str(report.target or "report")
             date = (report.created_at.date().isoformat() if report.created_at else "")
             files = _render_ragnarok_bundle(
-                projected, tier=tier_str, domain=domain, date=date, context={"domain": domain}
+                projected, tier=tier_str, domain=domain, date=date, context=ctx
             )
         except HTTPException:
             raise
@@ -723,7 +742,7 @@ async def download_report_bundle(
         for name, data in files.items():
             zf.writestr(name, data)
     buf.seek(0)
-    zip_name = f"{_slug(domain, 'report')}_security_report.zip"
+    zip_name = _bundle_filename(ctx, "bundle", "zip")
     return StreamingResponse(
         io.BytesIO(buf.read()),
         media_type="application/zip",

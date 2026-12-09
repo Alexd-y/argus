@@ -1508,6 +1508,26 @@ class Settings(BaseSettings):
     # RPT / Valhalla — отображаемое имя исполнителя на титульном листе отчёта.
     # Env: REPORT_EXECUTOR_DISPLAY_NAME
     report_executor_display_name: str = "Ragnarok Security"
+    # ── Ragnarøk report brand (F1.6 / D4) ──────────────────────────────────
+    # Customer-visible product/company identity on every document cover, page
+    # footer and email. Defaults mirror the reference deliverables; tenant
+    # overrides are layered in ``build_ragnarok_context``. No brand literal may
+    # remain in the renderers — they read ``ctx["brand"]`` only. Env vars are the
+    # upper-cased field names (e.g. REPORT_BRAND_PRODUCT).
+    report_brand_product: str = "Ragnarøk"
+    report_brand_company: str = "Svalbard Security"
+    report_brand_website: str = "svalbard.ca"
+    report_brand_product_url: str = "ragnarok.svalbard.ca"
+    report_brand_email: str = "info@svalbard.ca"
+    report_brand_linkedin: str = "wearesvalbard"
+    report_brand_x: str = "@wearesvalbard"
+    report_brand_instagram: str = "@wearesvalbard"
+    #: Confidentiality paragraph printed on every cover; ``{client}`` is filled
+    #: with the resolved client name at render time.
+    report_brand_confidentiality: str = (
+        "This document contains confidential security assessment findings prepared "
+        "for {client} only. Distribution is restricted."
+    )
     # Phase 14.3 — require every factual report paragraph to carry a [CL-…]/[E-…]
     # evidence reference (enforced by prose_gate). Default False: references are
     # minted (evidence_references) but not yet emitted into free LLM prose, so
