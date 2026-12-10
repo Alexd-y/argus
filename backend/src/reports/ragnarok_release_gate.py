@@ -98,6 +98,22 @@ _FORBIDDEN_SUBSTRINGS: tuple[str, ...] = (
     "recon:",
 )
 
+#: Internal QA / telemetry phrasing that must never reach customer bytes
+#: (REAL-MID-06 / REAL-ASG-11 / REAL-ASG-12 / REAL-VAL-23). These are specific
+#: operator-diagnostic strings — kept tight so a legitimate finding that mentions,
+#: say, "429" is never a false positive. Matched as case-insensitive substrings.
+_FORBIDDEN_TELEMETRY: tuple[str, ...] = (
+    "wstg coverage",
+    "tool health",
+    "evidence confidence",
+    "evidence quality is weak unless",
+    "narrative aligned to verified metrics",
+    "parsed_from_fallback",
+    "raw_meta_exit_code",
+    "replaced ai pattern",
+    "replaced unsupported certainty",
+)
+
 _CODENAME_RE = re.compile(r"\b(" + "|".join(_FORBIDDEN_CODENAMES) + r")\b", re.IGNORECASE)
 _TOOL_RE = re.compile(
     r"\b(" + "|".join(re.escape(t) for t in _FORBIDDEN_TOOLS) + r")\b", re.IGNORECASE
@@ -301,6 +317,9 @@ def _scan_forbidden(label: str, text: str, *, tenant_id: str | None) -> list[str
     for sub in _FORBIDDEN_SUBSTRINGS:
         if sub in low:
             out.append(f"LEAK: {label}: forbidden token '{sub}'")
+    for phrase in _FORBIDDEN_TELEMETRY:
+        if phrase in low:
+            out.append(f"LEAK: {label}: internal telemetry phrase '{phrase}'")
     if _AWS_KEY_RE.search(text):
         out.append(f"LEAK: {label}: AWS access key")
     if _COMPOSED_POC_RE.search(text):
