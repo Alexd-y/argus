@@ -68,8 +68,9 @@ def test_full_report_dark_web_kpi_tiles_and_columns() -> None:
     # 4 KPI tiles.
     for label in ("Exposed Identities", "Sources", "Plaintext", "Hashed"):
         assert label in html_fr
-    # Full table columns (ID · Date · Exposed are new in F3-E2).
-    for col in ("<th>ID</th>", "<th>Date</th>", "<th>Exposed</th>"):
+    # Full table columns (ID · Date · Exposed are new in F3-E2). F4.17 added the
+    # scope="col" a11y attribute to every column header.
+    for col in ('<th scope="col">ID</th>', '<th scope="col">Date</th>', '<th scope="col">Exposed</th>'):
         assert col in html_fr
     # Closing callout.
     assert "advisory" in html_fr

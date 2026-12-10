@@ -75,11 +75,16 @@ _RAGNAROK_CSS = r"""
   --ink:#0f172a; --ink-2:#475569; --muted:#94a3b8;
   --heading:#393a84; --accent:#a855f7; --accent-2:#6d28d9;
   --panel:#f4f1fb; --panel-2:#f7f5fc; --chip:#efe6fd; --line:#e2e8f0;
+  /* F4.12 — fills for charts/backgrounds (solid on white / in the donut & bars). */
   --sev-critical:#dc2626; --sev-critical-bg:#fdecec;
   --sev-high:#ea580c; --sev-high-bg:#fff1e6;
   --sev-medium:#d97706; --sev-medium-bg:#fef6e0;
   --sev-low:#2563eb; --sev-low-bg:#e8f0fe;
   --sev-info:#64748b; --sev-info-bg:#f1f5f9;
+  /* F4.12 — darker text tones for pills/chips so text on the pastel bg clears WCAG
+     AA (>=4.5:1); the fills above are too light as text on their own pastel. */
+  --sev-critical-tx:#b91c1c; --sev-high-tx:#c2410c; --sev-medium-tx:#b45309;
+  --sev-low-tx:#1d4ed8; --sev-info-tx:#475569;
   --cover-1:#171850; --cover-2:#2c2d84; --cover-3:#6247c1; --cover-glow:#d4ccfc;
   --font:'Inter',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
   --mono:'JetBrains Mono',ui-monospace,'DejaVu Sans Mono',Menlo,Consolas,monospace;
@@ -152,11 +157,11 @@ hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
 /* Severity pills --------------------------------------------------------- */
 .pill{display:inline-block;padding:2.5pt 9pt;border-radius:999px;font-size:8pt;font-weight:700;
   letter-spacing:.04em;text-transform:uppercase;white-space:nowrap;}
-.pill.critical{background:var(--sev-critical-bg);color:var(--sev-critical);}
-.pill.high{background:var(--sev-high-bg);color:var(--sev-high);}
-.pill.medium{background:var(--sev-medium-bg);color:var(--sev-medium);}
-.pill.low{background:var(--sev-low-bg);color:var(--sev-low);}
-.pill.info,.pill.informational{background:var(--sev-info-bg);color:var(--sev-info);}
+.pill.critical{background:var(--sev-critical-bg);color:var(--sev-critical-tx);}
+.pill.high{background:var(--sev-high-bg);color:var(--sev-high-tx);}
+.pill.medium{background:var(--sev-medium-bg);color:var(--sev-medium-tx);}
+.pill.low{background:var(--sev-low-bg);color:var(--sev-low-tx);}
+.pill.info,.pill.informational{background:var(--sev-info-bg);color:var(--sev-info-tx);}
 
 /* Charts ----------------------------------------------------------------- */
 .charts{display:flex;gap:26pt;align-items:center;flex-wrap:wrap;margin:12pt 0;}
@@ -207,8 +212,8 @@ td .z,td.z{color:var(--muted);}
   padding:2.5pt 9pt;font-size:8pt;font-weight:600;margin:0 5pt 5pt 0;}
 /* Hardening-review status chips (F3.6). */
 .chip.ok{background:#e7f6ec;color:#15803d;}
-.chip.warn{background:var(--sev-medium-bg);color:var(--sev-medium);}
-.chip.bad{background:var(--sev-critical-bg);color:var(--sev-critical);}
+.chip.warn{background:var(--sev-medium-bg);color:var(--sev-medium-tx);}
+.chip.bad{background:var(--sev-critical-bg);color:var(--sev-critical-tx);}
 .chip.muted{background:var(--panel-2);color:var(--muted);}
 .block-label{font-size:7.5pt;font-weight:800;text-transform:uppercase;letter-spacing:.08em;
   color:var(--accent);margin:11pt 0 3pt;}

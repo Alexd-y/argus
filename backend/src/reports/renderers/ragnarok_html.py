@@ -10,6 +10,7 @@ pixel-parity tuning against the reference PDFs is a later refinement.
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 
 from src.reports import ragnarok_mapping as rm
@@ -189,7 +190,7 @@ def _cover(doc: dict[str, Any], *, tier: str, document: str, brand: dict[str, An
     </div>
   </div>
   <div class="bottom">
-    <svg class="wave" viewBox="0 0 600 400" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+    <svg class="wave" aria-hidden="true" viewBox="0 0 600 400" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
       <path d="M0,120 C150,60 300,180 600,100 L600,400 L0,400 Z" fill="rgba(255,255,255,0.06)"/>
       <path d="M0,200 C180,140 360,260 600,180 L600,400 L0,400 Z" fill="rgba(255,255,255,0.05)"/>
     </svg>
@@ -251,11 +252,20 @@ def _donut(doc: dict[str, Any]) -> str:
             f'<div class="row"><span class="sw" style="background:{_SEV_COLORS[sev]}"></span>'
             f"{sev.title()} — {n}</div>"
         )
+    grand = sum(int(by.get(k, 0) or 0) for k in ("critical", "high", "medium", "low", "info"))
+    # F4.17 — the donut is informative (not decorative): expose the data to AT.
+    aria = (
+        f'role="img" aria-label="Findings by severity: {grand} total — '
+        + ", ".join(
+            f"{int(by.get(k, 0) or 0)} {k}" for k in ("critical", "high", "medium", "low", "info")
+        )
+        + '."'
+    )
     svg = (
-        '<svg width="120" height="120" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">'
+        f'<svg {aria} width="120" height="120" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">'
         + "".join(segs)
         + f'<text x="{cx}" y="{cy - 2}" text-anchor="middle" font-size="22" font-weight="800" '
-        f'fill="#0f172a">{sum(int(by.get(k,0) or 0) for k in ("critical","high","medium","low","info"))}</text>'
+        f'fill="#0f172a">{grand}</text>'
         f'<text x="{cx}" y="{cy + 14}" text-anchor="middle" font-size="8" fill="#94a3b8">FINDINGS</text></svg>'
     )
     return (
@@ -310,7 +320,8 @@ def _exposure_gauge(doc: dict[str, Any]) -> str:
     val = float(exp["fill"]) * 157.08  # π·50 ≈ semicircle arc length
     arc = _GAUGE_ARC.get(level, "LOW")
     svg = (
-        '<svg width="132" height="74" viewBox="0 0 120 70" xmlns="http://www.w3.org/2000/svg">'
+        f'<svg role="img" aria-label="Overall exposure level: {html.escape(label)}." '
+        'width="132" height="74" viewBox="0 0 120 70" xmlns="http://www.w3.org/2000/svg">'
         '<path d="M10,60 A50,50 0 0 1 110,60" fill="none" stroke="#e2e8f0" stroke-width="12" stroke-linecap="round"/>'
         f'<path d="M10,60 A50,50 0 0 1 110,60" fill="none" stroke="{color}" stroke-width="12" '
         f'stroke-linecap="round" stroke-dasharray="{val:.1f} 999"/>'
@@ -607,7 +618,10 @@ def _pt_hashed_donut(plaintext: int, hashed: int) -> str:
         f'stroke-width="13" stroke-dasharray="{circ - pt_dash:.2f} {pt_dash:.2f}" '
         f'stroke-dashoffset="{-pt_dash:.2f}" transform="rotate(-90 {cx} {cy})"/>'
     )
-    svg = f'<svg width="96" height="96" viewBox="0 0 96 96" xmlns="http://www.w3.org/2000/svg">{segs}</svg>'
+    svg = (
+        f'<svg role="img" aria-label="Exposed secrets: {plaintext} plaintext, {hashed} hashed." '
+        f'width="96" height="96" viewBox="0 0 96 96" xmlns="http://www.w3.org/2000/svg">{segs}</svg>'
+    )
     legend = (
         f'<div class="legend"><div class="row"><span class="sw" style="background:{_SEV_COLORS["critical"]}"></span>'
         f"Plaintext — {plaintext}</div>"
@@ -951,7 +965,9 @@ def _assets_appendix_body(doc: dict[str, Any]) -> str:
 # never silently shown as ``0`` (FA-MD / "no invented data"). No collector/tool name is
 # ever surfaced here: ``_provenance`` was already stripped by ``_public_argus``.
 def _kv_table_html(pairs: list[tuple[str, Any]]) -> str:
-    rows = "".join(f"<tr><th>{_e(k)}</th><td>{_e(v)}</td></tr>" for k, v in pairs)
+    # Vertical key/value table: the <th> is a ROW header (scope="row"), not a column
+    # header, so screen readers announce it as the label for the value to its right.
+    rows = "".join(f'<tr><th scope="row">{_e(k)}</th><td>{_e(v)}</td></tr>' for k, v in pairs)
     return f"<table>{rows}</table>"
 
 
@@ -1131,6 +1147,13 @@ def render_document_html(
     doc = build_ragnarok_json(data, tier=tier, context=context)
     sections = build_sections(doc, tier, document, context)
     body = "".join(_render_section_html(s, doc, tier, brand) for s in sections)
+    # F4.17 — accessibility: give every column header an explicit scope so the
+    # PDF/outline a11y tree (and screen readers) associate columns correctly. The
+    # column-header emitters write bare <th>…</th>; row-header cells already declare
+    # scope="row" at the source, so the lookahead below leaves them untouched. The
+    # regex is idempotent (skips any <th> that already carries a scope) and never
+    # matches <thead>. Safe on `body` alone: base64 font data lives in <style>.
+    body = re.sub(r"<th(?=[\s>])(?![^>]*\sscope=)", '<th scope="col"', body)
     title = f"External Security Assessment — {_DOC_TITLE.get(document, document)}"
     footer = (
         '<div class="doc-footer">'
