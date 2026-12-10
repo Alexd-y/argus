@@ -394,6 +394,10 @@ def _finding_row_to_schema(row: FindingRow) -> Finding:
         evidence_classification=_effective_evidence_classification(row),
         is_provable=bool(getattr(row, "is_provable", True)),
         unconfirmed_reason=getattr(row, "unconfirmed_reason", None),
+        # MAP-STAT-17 — canonical lifecycle / dedup state → ragnarok.status / isDuplicate.
+        lifecycle=getattr(row, "lifecycle", None),
+        false_positive=bool(getattr(row, "false_positive", False)),
+        dedup_status=getattr(row, "dedup_status", None),
         provenance=prov,
         # Non-sensitive pass-throughs + PoC-derived asset fields (existing Finding
         # fields; see VAL-PIPE-01 fix 2 — raw_request/raw_response are NOT set here).

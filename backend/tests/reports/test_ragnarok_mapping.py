@@ -72,8 +72,66 @@ def test_risk_score_cvss_overrides_and_clamps() -> None:
     assert rm.risk_score({"severity": "nonsense"}) == 1.0
 
 
+def test_risk_score_bands_with_modifiers() -> None:
+    # MAP-RISK-16 — no CVSS: a plain finding sits on the band floor; proven exploit +
+    # KEV push it toward the ceiling (and past the 9.5 escalation threshold); the
+    # score always stays inside the band.
+    assert rm.risk_score({"severity": "critical"}) == 9.0
+    strong = rm.risk_score(
+        {"severity": "critical", "exploit_demonstrated": True, "kev_listed": True}
+    )
+    assert 9.5 <= strong <= 10.0
+    # EPSS nudges a medium within its band without leaving it.
+    med = rm.risk_score({"severity": "medium", "epss_score": 1.0})
+    assert 4.0 < med <= 6.9
+    # A CVSS base is used verbatim even when it sits below the severity band floor.
+    assert rm.risk_score({"severity": "critical", "cvss_score": 9.9}) == 9.9
+
+
+def _xb(sev: str, risk: float, cat: str) -> dict:
+    return {"ragnarok": {"severity": sev, "riskScore": risk, "category": cat}}
+
+
+def test_exposure_level_no_findings_state() -> None:
+    exp = rm.exposure_level([])
+    assert exp["level"] == "none"
+    assert exp["label"] == "No findings"
+    assert "No findings" in exp["summary"]
+
+
+def test_exposure_level_info_only_distinct_from_none() -> None:
+    exp = rm.exposure_level([_xb("info", 1.2, "web-security")])
+    assert exp["level"] == "info"
+    assert exp["label"] == "Informational"
+    assert exp["fill"] != rm.exposure_level([])["fill"]
+
+
+def test_exposure_level_escalates_on_crit_high_count() -> None:
+    # Highest severity present is medium, but 10+ crit/high would escalate; here we
+    # test the risk-score escalation: a single high with max risk >= 9.5 → critical.
+    blocks = [_xb("high", 9.7, "network-exposure")]
+    assert rm.exposure_level(blocks)["level"] == "critical"
+    # 10+ combined critical+high escalates one level (already critical stays critical).
+    many = [_xb("high", 8.0, "web-security")] * 10
+    assert rm.exposure_level(many)["level"] == "critical"
+    # Below the thresholds, the level is the highest severity present (no escalation).
+    calm = [_xb("medium", 5.0, "web-security"), _xb("low", 2.0, "dns-domain-security")]
+    assert rm.exposure_level(calm)["level"] == "medium"
+
+
+def test_exposure_level_summary_counts_and_top_category() -> None:
+    blocks = [_xb("critical", 9.9, "web-security")] * 3 + [_xb("high", 8.0, "network-exposure")] * 2
+    summary = rm.exposure_level(blocks)["summary"]
+    assert "3 critical and 2 high" in summary
+    assert "highest observed risk score of 9.9" in summary
+    assert "HTTP / web security (3 findings)" in summary
+
+
 def test_weakness_type_buckets() -> None:
-    assert rm.weakness_type({"title": "nginx CVE-2021-23017", "cve": "CVE-2021-23017"}) == "vulnerability"
+    assert (
+        rm.weakness_type({"title": "nginx CVE-2021-23017", "cve": "CVE-2021-23017"})
+        == "vulnerability"
+    )
     assert rm.weakness_type({"title": "Remote Desktop exposed to internet"}) == "exposure"
     assert rm.weakness_type({"title": "Missing CSP header"}) == "security-misconfiguration"
 
@@ -83,35 +141,59 @@ def test_suggested_owner() -> None:
     assert rm.suggested_owner({"title": "Missing CSP header"}) == "Application / Web"
     assert rm.suggested_owner({"title": "DNSSEC not enabled"}) == "DNS / Infrastructure"
     # explicit owner_team wins.
-    assert rm.suggested_owner({"title": "x", "owner_team": "Platform / DevOps"}) == "Platform / DevOps"
+    assert (
+        rm.suggested_owner({"title": "x", "owner_team": "Platform / DevOps"}) == "Platform / DevOps"
+    )
 
 
 def test_suggested_owner_asset_overrides() -> None:
     """F2.6 owner overrides surface the four owners no category default can reach,
     while a raw service exposure keeps its category owner."""
     o = rm.suggested_owner
-    assert o({"title": "Unauthenticated Jenkins Script Console Exposed to the Internet"}) == "Platform / DevOps"
+    assert (
+        o({"title": "Unauthenticated Jenkins Script Console Exposed to the Internet"})
+        == "Platform / DevOps"
+    )
     assert o({"title": "Kubernetes API Allows Anonymous Auth Review"}) == "Platform / Kubernetes"
-    assert o({"title": "Public Object Storage Bucket Lists Sensitive Objects"}) == "Cloud Security / Infrastructure"
-    assert o({"title": "Admin Portal Accepts Default Vendor Credentials"}) == "Application Security / IT"
-    assert o({"title": "Unauthenticated Database Dump Endpoint Publicly Accessible"}) == "Database / Application Security"
+    assert (
+        o({"title": "Public Object Storage Bucket Lists Sensitive Objects"})
+        == "Cloud Security / Infrastructure"
+    )
+    assert (
+        o({"title": "Admin Portal Accepts Default Vendor Credentials"})
+        == "Application Security / IT"
+    )
+    assert (
+        o({"title": "Unauthenticated Database Dump Endpoint Publicly Accessible"})
+        == "Database / Application Security"
+    )
     # A bare Kubernetes/Docker service exposure keeps the NETWORK owner (no
     # anonymous/auth/misconfig token → not a Platform/Kubernetes override).
-    assert o({"title": "Kubernetes API Server Exposed to the Internet"}) == "Network / Infrastructure"
+    assert (
+        o({"title": "Kubernetes API Server Exposed to the Internet"}) == "Network / Infrastructure"
+    )
     assert o({"title": "Docker Remote API Exposed to the Internet"}) == "Network / Infrastructure"
 
 
 def test_weakness_id_emits_three_letter_vul_prefix() -> None:
-    wid = rm.weakness_id("t", {"title": "Public Service Appears to Run a Version Associated With a Known Vulnerability"})
+    wid = rm.weakness_id(
+        "t",
+        {"title": "Public Service Appears to Run a Version Associated With a Known Vulnerability"},
+    )
     assert wid.startswith("RGN-VUL-")
     assert not wid.startswith("RGN-VULN-")
 
 
 def test_weakness_id_honors_explicit_rgn_id() -> None:
     # A stored, well-formed id is returned verbatim (tier/format stability).
-    assert rm.weakness_id("t", {"title": "anything", "weakness_id": "RGN-NET-0007"}) == "RGN-NET-0007"
+    assert (
+        rm.weakness_id("t", {"title": "anything", "weakness_id": "RGN-NET-0007"}) == "RGN-NET-0007"
+    )
     # A malformed id is ignored and a fresh one is derived.
-    assert re.fullmatch(r"RGN-[A-Z]+-\d{4}", rm.weakness_id("t", {"title": "Missing CSP header", "weakness_id": "garbage"}))
+    assert re.fullmatch(
+        r"RGN-[A-Z]+-\d{4}",
+        rm.weakness_id("t", {"title": "Missing CSP header", "weakness_id": "garbage"}),
+    )
 
 
 def test_normalize_title_keeps_descriptive_suffix() -> None:
@@ -123,10 +205,10 @@ def test_normalize_title_keeps_descriptive_suffix() -> None:
 
 def test_assign_weakness_ids_sequential_stable_and_distinct() -> None:
     findings = [
-        {"title": "Remote Desktop Service Exposed to the Internet"},   # NET
-        {"title": "MySQL Database Service Exposed to the Internet"},   # NET
-        {"title": "Missing Content-Security-Policy header"},           # WEB
-        {"title": "DNSSEC not enabled"},                               # DNS
+        {"title": "Remote Desktop Service Exposed to the Internet"},  # NET
+        {"title": "MySQL Database Service Exposed to the Internet"},  # NET
+        {"title": "Missing Content-Security-Policy header"},  # WEB
+        {"title": "DNSSEC not enabled"},  # DNS
         {"title": "Public Service Runs a Version Associated With a Known Vulnerability"},  # VUL
     ]
     ids = rm.assign_weakness_ids(findings, tenant_id="t")

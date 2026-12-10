@@ -14,8 +14,10 @@ renderers can all share one mapping.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
+from collections import Counter
 from typing import Any
 from urllib.parse import urlparse
 
@@ -148,13 +150,18 @@ _WTYPE_VULNERABILITY = "vulnerability"
 _WTYPE_EXPOSURE = "exposure"
 _WTYPE_MISCONFIG = "security-misconfiguration"
 
-_SEV_SCORE: dict[str, float] = {
-    "critical": 9.0,
-    "high": 7.0,
-    "medium": 4.0,
-    "low": 2.0,
-    "info": 1.0,
-    "informational": 1.0,
+# MAP-RISK-16 — the severity band a risk score sits in when the finding has no
+# CVSS base. Each band has a floor and a ceiling so stable modifiers (proven
+# exploit, KEV, EPSS, confidence) place the score WITHIN the band instead of all
+# collapsing onto the floor — ordering inside a severity becomes meaningful and the
+# "max risk >= 9.5" exposure escalation can fire without a CVSS vector.
+_SEV_BAND: dict[str, tuple[float, float]] = {
+    "critical": (9.0, 10.0),
+    "high": (7.0, 8.9),
+    "medium": (4.0, 6.9),
+    "low": (2.0, 3.9),
+    "info": (1.0, 1.9),
+    "informational": (1.0, 1.9),
 }
 
 _CWE_RE = re.compile(r"(\d{1,6})")
@@ -344,18 +351,148 @@ def _cvss_value(finding: Any) -> float | None:
     return None
 
 
-def risk_score(finding: Any) -> float:
-    """Risk score (0-10): CVSS base when present, else a per-severity band value.
+def _risk_modifier_fraction(finding: Any) -> float:
+    """A 0..1 position within the severity band from stable, deterministic signals.
 
-    Band representatives (documented in §4.2): critical 9.0, high 7.0, medium 4.0,
-    low 2.0, info 1.0. CVSS, when present and > 0, overrides the band and is
-    clamped to [0, 10]. Rounded to one decimal.
+    MAP-RISK-16 — proven exploit and KEV listing dominate; EPSS and confidence add a
+    smaller nudge. All inputs are existing Finding fields, so the score is a pure
+    function of the finding and re-scans are identical.
+    """
+    frac = 0.0
+    if _field(finding, "exploit_demonstrated", None):
+        frac += 0.5
+    if _field(finding, "kev_listed", None):
+        frac += 0.4
+    epss = _field(finding, "epss_score", None)
+    try:
+        if epss is not None:
+            frac += max(0.0, min(1.0, float(epss))) * 0.3
+    except (TypeError, ValueError):
+        pass
+    conf = str(_field(finding, "confidence", "") or "").strip().lower()
+    if conf in ("confirmed", "high"):
+        frac += 0.15
+    elif conf in ("firm", "medium", "likely"):
+        frac += 0.05
+    vstatus = (
+        str(_field(finding, "validation_status", "") or _field(finding, "validation", "") or "")
+        .strip()
+        .lower()
+    )
+    if vstatus == "confirmed":
+        frac += 0.1
+    return min(1.0, frac)
+
+
+def risk_score(finding: Any) -> float:
+    """Risk score (0-10): the CVSS base when present, else placed within the band.
+
+    MAP-RISK-16 — a CVSS base score is used verbatim (no clamping; CVSS is already
+    0-10 by definition) and rounded to one decimal. With no CVSS, the score is
+    placed inside the finding's severity band (§4.2: critical 9.0-10, high 7.0-8.9,
+    medium 4.0-6.9, low 2.0-3.9, info 1.0-1.9) using :func:`_risk_modifier_fraction`
+    so findings in the same severity are ordered by real signal and a strongly
+    corroborated critical can reach the 9.5 escalation threshold.
     """
     cvss = _cvss_value(finding)
     if cvss is not None:
         return round(cvss, 1)
     sev = str(_field(finding, "severity", "") or "").strip().lower()
-    return round(_SEV_SCORE.get(sev, 1.0), 1)
+    lo, hi = _SEV_BAND.get(sev, _SEV_BAND["info"])
+    score = lo + (hi - lo) * _risk_modifier_fraction(finding)
+    return round(max(lo, min(hi, score)), 1)
+
+
+# MAP-RISK-16 — exposure gauge level/fill/sentence, computed once from the findings
+# list so every format renders the same figure. One fill value per label and a
+# distinct "No findings" state (the zero-findings and info-only cases are no longer
+# conflated). Escalation: one level up if critical+high >= 10 or max risk >= 9.5.
+_EXPOSURE_ORDER: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
+_EXPOSURE_FILL: dict[str, float] = {
+    "none": 0.05,
+    "info": 0.16,
+    "low": 0.30,
+    "medium": 0.52,
+    "high": 0.74,
+    "critical": 1.0,
+}
+_EXPOSURE_DISPLAY: dict[str, str] = {
+    "none": "No findings",
+    "info": "Informational",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "critical": "Critical",
+}
+
+
+def _slug_to_category_label(slug: str | None) -> str | None:
+    if not slug:
+        return None
+    for _code, (cat_slug, label) in _CATEGORIES.items():
+        if cat_slug == slug:
+            return label
+    return None
+
+
+def exposure_level(findings: Any) -> dict[str, Any]:
+    """Exposure gauge descriptor from the rendered finding blocks (§4.4).
+
+    ``findings`` is the ``doc["findings"]`` list (each block carries
+    ``ragnarok.severity``/``riskScore``/``category``). Returns
+    ``{level, label, fill, summary}``. ``level`` is the highest severity with at
+    least one finding, escalated one step when critical+high >= 10 or the maximum
+    risk score >= 9.5; ``none`` is a distinct empty state. ``summary`` is the spec
+    4.4 sentence with the real critical/high counts, the highest risk score and the
+    most-concentrated category.
+    """
+    blocks = [f for f in (findings or []) if isinstance(f, dict)]
+    if not blocks:
+        return {
+            "level": "none",
+            "label": _EXPOSURE_DISPLAY["none"],
+            "fill": _EXPOSURE_FILL["none"],
+            "summary": "No findings were identified on the external attack surface.",
+        }
+    counts: Counter[str] = Counter()
+    cats: Counter[str] = Counter()
+    max_risk = 0.0
+    for f in blocks:
+        r = f.get("ragnarok", {}) or {}
+        sev = str(r.get("severity", "info") or "info").strip().lower()
+        if sev == "informational":
+            sev = "info"
+        if sev not in _EXPOSURE_ORDER:
+            sev = "info"
+        counts[sev] += 1
+        with contextlib.suppress(TypeError, ValueError):
+            max_risk = max(max_risk, float(r.get("riskScore") or 0))
+        cat = r.get("category")
+        if cat:
+            cats[str(cat)] += 1
+    base = next((s for s in _EXPOSURE_ORDER if counts.get(s, 0) > 0), "info")
+    crit_high = counts.get("critical", 0) + counts.get("high", 0)
+    level = base
+    if crit_high >= 10 or max_risk >= 9.5:
+        level = _EXPOSURE_ORDER[max(0, _EXPOSURE_ORDER.index(base) - 1)]
+    n_crit = counts.get("critical", 0)
+    n_high = counts.get("high", 0)
+    if cats:
+        top_slug, top_n = sorted(cats.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+        top_label = _slug_to_category_label(top_slug) or "the assessed surface"
+    else:
+        top_label, top_n = "the assessed surface", len(blocks)
+    summary = (
+        f"This exposure level reflects {n_crit} critical and {n_high} high severity "
+        f"findings, with a highest observed risk score of {max_risk:.1f}. "
+        f"Findings are most concentrated in {top_label} ({top_n} findings)."
+    )
+    return {
+        "level": level,
+        "label": _EXPOSURE_DISPLAY[level],
+        "fill": _EXPOSURE_FILL[level],
+        "summary": summary,
+    }
 
 
 def weakness_type(finding: Any) -> str:
@@ -835,6 +972,7 @@ __all__ = [
     "weakness_id",
     "assign_weakness_ids",
     "risk_score",
+    "exposure_level",
     "weakness_type",
     "suggested_owner",
     "finding_target",

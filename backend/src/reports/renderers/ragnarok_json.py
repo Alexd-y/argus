@@ -15,14 +15,55 @@ Validated against ``schema/ragnarok-2.1.0.schema.json`` in tests.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
 
+from src.findings.severity import SeverityBand, normalize_severity
 from src.reports import ragnarok_mapping as rm
 from src.reports.generators import ReportData
 from src.reports.renderers._redact import redact_internal_paths
 from src.reports.tier_classifier import VISIBILITY_FULL, VISIBILITY_LOCKED, VISIBILITY_SHORT
+
+logger = logging.getLogger(__name__)
+
+#: MAP-STAT-17 — the operational lifecycle states that map 1:1 to ragnarok.status.
+_LIFECYCLE_STATUSES = frozenset({"open", "fixed", "accepted_risk", "false_positive"})
+
+
+def _norm_severity(raw: Any) -> str:
+    """Severity coerced to the schema enum (critical|high|medium|low|info).
+
+    MAP-STAT-17 — normalise through :mod:`src.findings.severity` so a non-canonical
+    label (``informational`` → ``info``; ``unknown`` / unmapped → ``info`` with a
+    log) never fails the JSON Schema enum, is never counted in ``total`` while being
+    dropped from every ``bySeverity`` bucket, and never produces an unstyled pill.
+    """
+    band = normalize_severity(raw)
+    if band == SeverityBand.INFORMATIONAL:
+        return "info"
+    if band == SeverityBand.UNKNOWN:
+        s = str(raw or "").strip()
+        if s and s.lower() not in ("info", "informational"):
+            logger.warning("ragnarok_severity_coerced_to_info", extra={"raw_severity": s})
+        return "info"
+    return band.value
+
+
+def _status_from_lifecycle(f: Any) -> str:
+    """ragnarok.status from the canonical lifecycle (MAP-STAT-17).
+
+    ``lifecycle`` (open | fixed | accepted_risk | false_positive) wins; a bare
+    ``false_positive`` flag is honoured next; otherwise the finding is ``open``.
+    """
+    lifecycle = str(_g(f, "lifecycle", "") or "").strip().lower()
+    if lifecycle in _LIFECYCLE_STATUSES:
+        return lifecycle
+    if _g(f, "false_positive", False):
+        return "false_positive"
+    return "open"
+
 
 #: Brand default used as the source name on a LOCKED finding so the detecting tool
 #: never leaks on the free tier. The live value comes from ``ctx["brand"]``
@@ -196,7 +237,7 @@ def _finding_block(
     is_locked = visibility == VISIBILITY_LOCKED
     is_valhalla = tier == "valhalla"
     with_frameworks = tier in _TIERS_WITH_COMPLIANCE
-    severity = str(_g(f, "severity", "info") or "info").lower()
+    severity = _norm_severity(_g(f, "severity", "info"))
     desc = None if is_locked else (_g(f, "description") or None)
     visibility_label = (
         VISIBILITY_FULL if is_full else (VISIBILITY_LOCKED if is_locked else VISIBILITY_SHORT)
@@ -213,7 +254,7 @@ def _finding_block(
         "description": desc,
         "summary": None if is_locked else rm.short_summary(f),
         "severity": severity,
-        "status": "open",
+        "status": _status_from_lifecycle(f),
         "category": rm.category_slug(f),
         "impact": _g(f, "observed_impact") if is_full else None,
         "recommendation": (rem.get("solution") if rem else None) if is_full else None,
@@ -405,14 +446,6 @@ def build_ragnarok_json(
             return VISIBILITY_FULL
         return vmap.get(_g(f, "finding_id", "") or "", VISIBILITY_LOCKED)
 
-    sev = data.summary
-    by_sev = {
-        "critical": int(getattr(sev, "critical", 0) or 0),
-        "high": int(getattr(sev, "high", 0) or 0),
-        "medium": int(getattr(sev, "medium", 0) or 0),
-        "low": int(getattr(sev, "low", 0) or 0),
-        "info": int(getattr(sev, "info", 0) or 0),
-    }
     domain = ctx.get("domain") or data.target or _NOT_ASSESSED
     # dark_web_monitoring is already tier-projected (None for free Midgard unless the
     # dark-web add-on was purchased); the block builder then applies per-tier secret
@@ -431,6 +464,18 @@ def build_ragnarok_json(
         )
         for f in findings
     ]
+
+    # MAP-STAT-17 — bySeverity and open are computed from the same normalised,
+    # per-finding list the documents render, so sum(bySeverity) == total in every
+    # file and ``open`` reflects the lifecycle (not a hardcoded len(findings)).
+    by_sev = dict.fromkeys(("critical", "high", "medium", "low", "info"), 0)
+    open_count = 0
+    for fb in finding_objs:
+        rr = fb["ragnarok"]
+        sv = rr["severity"] if rr["severity"] in by_sev else "info"
+        by_sev[sv] += 1
+        if rr["status"] == "open":
+            open_count += 1
 
     subdomains = None
     if tier in _TIERS_WITH_SUBDOMAINS and ctx.get("subdomains"):
@@ -462,8 +507,8 @@ def build_ragnarok_json(
             },
         },
         "summary": {
-            "total": len(findings),
-            "open": len(findings),
+            "total": len(finding_objs),
+            "open": open_count,
             "bySeverity": by_sev,
             "subdomainsDiscovered": _int_or_none(ctx.get("subdomainsDiscovered")),
             "darkWebExposures": len(dark_web["exposures"]) if dark_web else 0,

@@ -207,6 +207,59 @@ def test_no_raw_proof_leak_below_valhalla() -> None:
     assert "SENTINEL-RAW-REQUEST" in vblob
 
 
+def test_status_open_and_severity_parity(
+    validator: jsonschema.Draft202012Validator,
+) -> None:
+    """MAP-STAT-17 — status comes from lifecycle (open may differ from total), a
+    non-canonical severity is coerced into the enum, and sum(bySeverity) == total."""
+    data = ReportData(
+        report_id="r-stat",
+        target="x.test",
+        tenant_id="t1",
+        summary=ReportSummary(critical=1, high=1, medium=1, low=0, info=0),
+        findings=[
+            Finding(
+                finding_id="s-open",
+                severity="critical",
+                title="Admin portal exposed",
+                description="d",
+                lifecycle="open",
+                affected_endpoint="https://x.test/admin",
+            ),
+            Finding(
+                finding_id="s-fixed",
+                severity="high",
+                title="Legacy TLS retired",
+                description="d",
+                lifecycle="fixed",
+                affected_endpoint="https://x.test/tls",
+            ),
+            Finding(
+                finding_id="s-dup",
+                severity="unknown",  # non-canonical → coerced to info
+                title="Odd finding",
+                description="d",
+                lifecycle="accepted_risk",
+                dedup_status="duplicate",
+                affected_endpoint="https://x.test/odd",
+            ),
+        ],
+        technologies=[],
+    )
+    projected = classify_for_tier(data, ReportTier.VALHALLA)
+    doc = build_ragnarok_json(projected, tier="valhalla", context={"domain": "x.test"})
+    validator.validate(doc)  # non-canonical severity must not break the enum
+    assert doc["summary"]["total"] == 3
+    assert doc["summary"]["open"] == 1  # only the lifecycle=open finding
+    by = doc["summary"]["bySeverity"]
+    assert sum(by.values()) == doc["summary"]["total"]
+    assert by["info"] == 1  # the 'unknown' severity landed in info, not dropped
+    statuses = {f["id"]: f["ragnarok"]["status"] for f in doc["findings"]}
+    assert statuses == {"s-open": "open", "s-fixed": "fixed", "s-dup": "accepted_risk"}
+    dup = next(f for f in doc["findings"] if f["id"] == "s-dup")
+    assert dup["ragnarok"]["isDuplicate"] is True
+
+
 def test_redact_secret_forms() -> None:
     assert redact_secret("5baa61e4c9b93f3f1234", "hash").endswith("…")
     assert redact_secret("Sup3rSecret23", "plaintext") == "Su••••••••23"

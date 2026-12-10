@@ -1075,6 +1075,11 @@ class Finding(BaseModel):
     applicability_notes: str | None = None
     adversarial_score: float | None = None
     dedup_status: str | None = None
+    # MAP-STAT-17 — canonical operational state carried through to the renderer so
+    # ragnarok.status reflects the lifecycle (open | fixed | accepted_risk |
+    # false_positive) and summary.open is computed from it, not hardcoded len().
+    lifecycle: str | None = None
+    false_positive: bool = False
     # VHL-PROVABLE-001 — provability partition: provable-from-raw findings go in the
     # main report; unconfirmed ones are listed separately with the reason below.
     is_provable: bool = True

@@ -394,6 +394,11 @@ class FindingRow(BaseModel):
     #: VHL-PROVABLE-001 — provability partition (set by ``evidence_partition``).
     is_provable: bool = True
     unconfirmed_reason: str | None = None
+    #: MAP-STAT-17 — canonical operational state (open | fixed | accepted_risk |
+    #: false_positive) + dedup flag, surfaced in ragnarok.status / isDuplicate.
+    lifecycle: str | None = None
+    false_positive: bool = False
+    dedup_status: str | None = None
     created_at: Any = None
     #: R-18 — producer provenance (e.g. {"source_tool": "sqlmap"}); lets a medium+
     #: finding trace to a validator in the snapshot without a dedicated ORM column.
@@ -432,6 +437,9 @@ def finding_rows_from_models(rows: list[Any]) -> list[FindingRow]:
             evidence_refs=_cap_evidence_refs(getattr(row, "evidence_refs", None), row),
             reproducible_steps=getattr(row, "reproducible_steps", None),
             applicability_notes=getattr(row, "applicability_notes", None),
+            lifecycle=getattr(row, "lifecycle", None),
+            false_positive=bool(getattr(row, "false_positive", False)),
+            dedup_status=getattr(row, "dedup_status", None),
             created_at=row.created_at,
             provenance=(
                 row.provenance if isinstance(getattr(row, "provenance", None), dict) else None

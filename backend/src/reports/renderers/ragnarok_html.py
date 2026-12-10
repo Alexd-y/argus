@@ -12,6 +12,7 @@ from __future__ import annotations
 import html
 from typing import Any
 
+from src.reports import ragnarok_mapping as rm
 from src.reports.generators import ReportData
 from src.reports.renderers._redact import redact_internal_paths
 from src.reports.renderers.ragnarok_css import build_css
@@ -245,45 +246,45 @@ def _category_bars(doc: dict[str, Any]) -> str:
     return f'<div class="bars">{rows}</div>'
 
 
+# Compact arc caption per level (the full label and the §4.4 sentence go in the
+# paragraph); "No findings" would overflow the gauge text, so it reads "NONE".
+_GAUGE_ARC: dict[str, str] = {
+    "none": "NONE",
+    "info": "INFO",
+    "low": "LOW",
+    "medium": "MEDIUM",
+    "high": "HIGH",
+    "critical": "CRITICAL",
+}
+
+
 def _exposure_gauge(doc: dict[str, Any]) -> str:
-    """Semicircle exposure gauge + deterministic level paragraph (§2.3.4 / §4.4)."""
-    by = (doc.get("summary", {}) or {}).get("bySeverity", {}) or {}
-    order = ("critical", "high", "medium", "low", "info")
-    level = next((s for s in order if int(by.get(s, 0) or 0) > 0), "info")
-    crit_high = int(by.get("critical", 0) or 0) + int(by.get("high", 0) or 0)
-    max_risk = max(
-        [
-            float((f.get("ragnarok", {}) or {}).get("riskScore") or 0)
-            for f in doc.get("findings", []) or []
-        ]
-        or [0.0]
-    )
-    if crit_high >= 10 or max_risk >= 9.5:
-        level = order[max(0, order.index(level) - 1)]
-    label = {
-        "critical": "CRITICAL",
-        "high": "HIGH",
-        "medium": "MEDIUM",
-        "low": "LOW",
-        "info": "LOW",
-    }[level]
+    """Semicircle exposure gauge + deterministic level paragraph (§2.3.4 / §4.4).
+
+    MAP-RISK-16 — level, fill and the sentence all come from
+    ``ragnarok_mapping.exposure_level`` so a distinct 'No findings' state, one fill
+    per label and the templated counts/top-category sentence stay in one place and
+    match every other format.
+    """
+    exp = rm.exposure_level(doc.get("findings", []) or [])
+    level = exp["level"]
+    label = exp["label"]
     color = _SEV_COLORS.get(level, "#64748b")
-    frac = {"critical": 1.0, "high": 0.72, "medium": 0.5, "low": 0.28, "info": 0.14}[level]
-    val = frac * 157.08  # π·50 ≈ semicircle arc length
+    val = float(exp["fill"]) * 157.08  # π·50 ≈ semicircle arc length
+    arc = _GAUGE_ARC.get(level, "LOW")
     svg = (
         '<svg width="132" height="74" viewBox="0 0 120 70" xmlns="http://www.w3.org/2000/svg">'
         '<path d="M10,60 A50,50 0 0 1 110,60" fill="none" stroke="#e2e8f0" stroke-width="12" stroke-linecap="round"/>'
         f'<path d="M10,60 A50,50 0 0 1 110,60" fill="none" stroke="{color}" stroke-width="12" '
         f'stroke-linecap="round" stroke-dasharray="{val:.1f} 999"/>'
-        f'<text x="60" y="56" text-anchor="middle" font-size="15" font-weight="800" fill="{color}">{label}</text>'
+        f'<text x="60" y="56" text-anchor="middle" font-size="15" font-weight="800" fill="{color}">{arc}</text>'
         "</svg>"
     )
     return (
         f'<div class="gauge"><div style="text-align:center"><div>{svg}</div>'
         f'<div class="lvl">Exposure level</div></div>'
-        f"<p>Overall exposure level: <b>{label}</b>. This reflects the highest-severity "
-        f"weaknesses observed on the external attack surface and the concentration of "
-        f"critical and high findings.</p></div>"
+        f"<p>Overall exposure level: <b>{html.escape(label)}</b>. "
+        f"{html.escape(exp['summary'])}</p></div>"
     )
 
 
