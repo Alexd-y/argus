@@ -78,6 +78,15 @@ def test_unknown_category_falls_to_default():
     assert "CC7.1" in _control_ids(m, "soc2")
 
 
+def test_skip_default_suppresses_last_resort_mapping():
+    # F2.7 — with skip_default, a finding that matches no CWE/vuln_type/category
+    # contributes no mapping at all (used for info observations).
+    assert map_finding_frameworks({"category": "no-such-slug"}, skip_default=True) == []
+    # A specific match still resolves even with skip_default set.
+    m = map_finding_frameworks({"cwe": "CWE-79"}, skip_default=True)
+    assert "A.8.25" in _control_ids(m, "iso27001")
+
+
 def test_metadata_annotates_compliance():
     f = {"title": "SQL injection", "cwe": "CWE-89", "severity": "high"}
     apply_default_finding_metadata(f)

@@ -923,15 +923,41 @@ def _finding_as_framework_input(finding: Any) -> dict[str, Any]:
     }
 
 
-def framework_mappings(finding: Any) -> dict[str, list[dict[str, str]]]:
-    """Group control mappings into ``{iso27001:[{id,name}], soc2:[{id,name}]}``."""
+def _grouped_controls(controls: Any) -> dict[str, list[dict[str, str]]]:
     out: dict[str, list[dict[str, str]]] = {"iso27001": [], "soc2": []}
-    for ctrl in map_finding_frameworks(_finding_as_framework_input(finding)):
+    for ctrl in controls or []:
+        if not isinstance(ctrl, dict):
+            continue
         fw = str(ctrl.get("framework", "")).strip().lower()
-        if fw not in out:
-            out[fw] = []
-        out[fw].append({"id": ctrl.get("control_id", ""), "name": ctrl.get("control_name", "")})
+        if not fw:
+            continue
+        out.setdefault(fw, [])
+        out[fw].append(
+            {
+                "id": str(ctrl.get("control_id", "") or ""),
+                "name": str(ctrl.get("control_name", "") or ""),
+            }
+        )
     return out
+
+
+def framework_mappings(finding: Any) -> dict[str, list[dict[str, str]]]:
+    """Group control mappings into ``{iso27001:[{id,name}], soc2:[{id,name}]}``.
+
+    F2.7 — an explicit ``Finding.compliance`` list (already-resolved controls) is
+    preferred verbatim; otherwise the controls are resolved from CWE/vuln_type/
+    category. The generic default is skipped for info-level observations so a pure
+    informational finding never carries a compliance control row it did not earn.
+    """
+    explicit = _field(finding, "compliance", None)
+    if isinstance(explicit, list) and explicit:
+        return _grouped_controls(explicit)
+    sev = str(_field(finding, "severity", "") or "").strip().lower()
+    skip_default = sev in ("info", "informational")
+    controls = map_finding_frameworks(
+        _finding_as_framework_input(finding), skip_default=skip_default
+    )
+    return _grouped_controls(controls)
 
 
 # Top-level ``frameworks[]`` block (§4.1) — static, matches the reference schema.

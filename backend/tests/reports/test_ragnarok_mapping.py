@@ -241,6 +241,14 @@ def test_framework_mappings_grouping() -> None:
         assert set(entry) == {"id", "name"}
 
 
+def test_framework_mappings_prefers_explicit_compliance() -> None:
+    # F2.7 — an already-resolved Finding.compliance list is used verbatim.
+    explicit = [{"framework": "iso27001", "control_id": "X.1", "control_name": "Custom"}]
+    fm = rm.framework_mappings({"title": "x", "cwe": "CWE-89", "compliance": explicit})
+    assert fm["iso27001"] == [{"id": "X.1", "name": "Custom"}]
+    assert fm["soc2"] == []
+
+
 def test_top_level_frameworks_shape() -> None:
     fws = rm.top_level_frameworks()
     assert [f["id"] for f in fws] == ["iso27001", "soc2"]
