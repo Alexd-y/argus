@@ -50,6 +50,8 @@ KIND_TI_DOMAIN = "ti_domain"
 KIND_TI_DNS = "ti_dns"
 KIND_TI_EMAIL_AUTH = "ti_email_auth"
 KIND_TI_WEB_STACK = "ti_web_stack"
+KIND_TI_ASN = "ti_asn"
+KIND_TI_PORTS = "ti_ports"
 KIND_TI_TLS = "ti_tls"
 KIND_TI_HEADERS = "ti_headers"
 
@@ -104,6 +106,12 @@ def _target_intel_section(doc: dict[str, Any]) -> Section | None:
             Section(KIND_TI_EMAIL_AUTH, "Email authentication", payload=intel.get("email_auth"))
         )
         children.append(Section(KIND_TI_WEB_STACK, "Web stack", payload=intel.get("technologies")))
+        # ASN/network + open ports (REAL-MID-15). The public JSON carries ``intel.asn``
+        # and ``intel.ports`` with no other Target-Intelligence representation, so both
+        # are rendered here to keep JSON↔HTML/MD parity. (The cert-summary ``intel.tls``
+        # is stripped from the JSON instead — the TLS section renders ``argus.tls``.)
+        children.append(Section(KIND_TI_ASN, "Network (ASN)", payload=intel.get("asn")))
+        children.append(Section(KIND_TI_PORTS, "Open ports / services", payload=intel.get("ports")))
     if argus.get("tls"):
         children.append(Section(KIND_TI_TLS, "TLS", payload=argus.get("tls")))
     if argus.get("headers"):

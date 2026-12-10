@@ -93,10 +93,16 @@ _TIERS_WITH_SUBDOMAINS = frozenset({"valhalla"})
 # TLS & HTTP security-header analysis is a paid section (§0.1 row 11): Continuous +
 # Full Surface only, never Overview.
 _TIERS_WITH_TLS_HEADERS = frozenset({"asgard", "valhalla"})
-# Internal-only intel keys that must never reach customer bytes: _provenance carries
-# collector/tool names, and the subdomain list is rendered via the Attack Surface /
-# Assets appendix sections (F3.3), not Target Intelligence.
-_INTEL_INTERNAL_KEYS = frozenset({"_provenance", "subdomains"})
+# Intel keys stripped from the public Target-Intelligence block (REAL-MID-15):
+#   _provenance  — collector/tool names; must never reach customer bytes.
+#   subdomains   — rendered via the Attack Surface / Assets appendix (F3.3).
+#   tls          — the cert summary; the TLS section renders the richer ``argus.tls``,
+#                  so the raw copy is a JSON-only duplicate with no TI child.
+# ``asn`` and ``ports`` are intentionally NOT stripped: they are surfaced in the JSON,
+# so each is rendered as a Target-Intelligence child (``KIND_TI_ASN`` / ``KIND_TI_PORTS``)
+# to keep JSON <-> HTML/MD parity. ``ports`` additionally feeds the hardening review's
+# service-exposure derivation, which reads this same (public) intel dict.
+_INTEL_INTERNAL_KEYS = frozenset({"_provenance", "subdomains", "tls"})
 _SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schema" / "ragnarok-2.1.0.schema.json"
 
 _NOT_ASSESSED = "Not assessed"
@@ -1271,8 +1277,12 @@ def _methodology(data: ReportData, ctx: dict[str, Any], tier: str, domain: str) 
         techniques.extend(_METHODOLOGY_TECHNIQUES_SUBDOMAINS)
 
     client = ctx.get("clientName") or domain
-    started = ctx.get("startedAt") or data.created_at
-    completed = ctx.get("completedAt") or data.created_at
+    # Human calendar dates, not raw ISO timestamps, in the customer-facing window
+    # sentence (REAL-MID-14b). fmt_report_date passes a non-date value through intact.
+    from src.reports.midgard_free import fmt_report_date
+
+    started = fmt_report_date(ctx.get("startedAt") or data.created_at)
+    completed = fmt_report_date(ctx.get("completedAt") or data.created_at)
     window = (
         f"The assessment covers the scan window from {started} to {completed}."
         if started and completed

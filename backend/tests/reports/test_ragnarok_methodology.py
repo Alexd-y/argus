@@ -121,7 +121,9 @@ def test_end_mark_company_schema_scan_id() -> None:
 def test_disclaimer_names_client_and_window() -> None:
     disclaimer = " ".join(_doc("midgard", ReportTier.MIDGARD)["methodology"]["disclaimer"])
     assert "Svalbard Co" in disclaimer  # the client
-    assert "2026-11-28T14:02:00Z" in disclaimer  # the scan window
+    # REAL-MID-14b — the scan window is a human calendar date, not a raw ISO timestamp.
+    assert "28 November 2026" in disclaimer
+    assert "2026-11-28T14:02:00Z" not in disclaimer
 
 
 def test_scan_id_falls_back_to_report_data() -> None:

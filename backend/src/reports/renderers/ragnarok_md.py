@@ -25,10 +25,12 @@ from src.reports.ragnarok_sections import (
     KIND_METHODOLOGY,
     KIND_NO_FINDINGS,
     KIND_ROADMAP,
+    KIND_TI_ASN,
     KIND_TI_DNS,
     KIND_TI_DOMAIN,
     KIND_TI_EMAIL_AUTH,
     KIND_TI_HEADERS,
+    KIND_TI_PORTS,
     KIND_TI_TLS,
     KIND_TI_WEB_STACK,
     KIND_UPSELL,
@@ -660,6 +662,30 @@ def _md_ti_web_stack_body(tech: Any) -> list[str]:
     return [*(f"- {_esc_inline(t)}" for t in techs), ""]
 
 
+def _md_ti_asn_body(asn: Any) -> list[str]:
+    a = asn if isinstance(asn, dict) else {}
+    return _md_kv_table(
+        [
+            ("ASN", a.get("asn")),
+            ("Organization", a.get("org")),
+        ]
+    )
+
+
+def _md_ti_ports_body(ports: Any) -> list[str]:
+    rows = [p for p in ports if isinstance(p, dict)] if isinstance(ports, list) else []
+    if not rows:
+        return ["Not collected", ""]
+    out = ["| Port | Protocol | Service |", "| --- | --- | --- |"]
+    for r in rows:
+        port = _esc_inline(r.get("port"))
+        proto = _esc_inline(r.get("proto") or "tcp")
+        service = _esc_inline(r.get("service") or "—")
+        out.append(f"| {port} | {proto} | {service} |")
+    out.append("")
+    return out
+
+
 def _md_ti_tls_body(tls: Any) -> list[str]:
     t = tls if isinstance(tls, dict) else {}
     out: list[str] = []
@@ -754,6 +780,10 @@ def _md_emit_body(section: Section, doc: dict[str, Any], tier: str) -> list[str]
         return _md_ti_email_auth_body(section.payload)
     if kind == KIND_TI_WEB_STACK:
         return _md_ti_web_stack_body(section.payload)
+    if kind == KIND_TI_ASN:
+        return _md_ti_asn_body(section.payload)
+    if kind == KIND_TI_PORTS:
+        return _md_ti_ports_body(section.payload)
     if kind == KIND_TI_TLS:
         return _md_ti_tls_body(section.payload)
     if kind == KIND_TI_HEADERS:

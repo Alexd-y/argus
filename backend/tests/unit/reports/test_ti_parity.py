@@ -76,7 +76,10 @@ def _assert_ti_complete(ti: dict) -> None:
     assert ti["tls"]["sans"] == ["*.svalbard.ca", "svalbard.ca"]
     assert ti["tls"]["not_after"].startswith("2027-01-14")
     assert ti["tls"]["protocols"] == ["TLS 1.2", "TLS 1.3"]
-    assert ti["technologies"] == ["Vercel", "Html5"]
+    # REAL-MID-14a / REAL-VAL-21e — the WhatWeb meta-plugin "Html5" is filtered out of
+    # the Web-stack list; the real technology (Vercel) survives.
+    assert ti["technologies"] == ["Vercel"]
+    assert "Html5" not in ti["technologies"]
     assert ti["subdomains"] == ["www.svalbard.ca", "mail.svalbard.ca"]
 
 
@@ -101,6 +104,7 @@ def test_asgard_ti_parity_with_midgard() -> None:
 def test_asgard_tls_rows_reflect_the_certificate() -> None:
     payload = build_asgard_payload(_RD(), _CTX)
     rows = {r["check"]: r for r in payload["tls_analysis"]["rows"]}
-    assert rows["Certificate Issuer"]["result"].startswith("YR1")
+    # REAL-MID-14c — the issuer is reordered to lead with the recognizable CA.
+    assert rows["Certificate Issuer"]["result"] == "Let's Encrypt (YR1)"
     assert rows["Certificate Subject"]["result"] == "*.svalbard.ca"
     assert "TLS 1.2" in rows["Negotiated protocols"]["result"]

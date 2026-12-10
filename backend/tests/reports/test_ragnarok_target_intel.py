@@ -148,9 +148,52 @@ def test_json_argus_strips_provenance_and_internal_subdomains() -> None:
     intel = argus["intel"]
     assert "_provenance" not in intel
     assert "subdomains" not in intel  # internal key dropped from the surfaced intel
+    # REAL-MID-15 — the cert-summary ``tls`` is stripped from the public intel: the TLS
+    # section renders the richer ``argus.tls``, so the raw copy is a JSON-only duplicate.
+    assert "tls" not in intel
     # The intel sub-blocks that ARE customer-safe survive.
     assert intel["whois"]["registrar"] == "Example Registrar LLC"
     assert intel["technologies"] == ["nginx", "WordPress 6.4"]
+    # ASN and ports are kept and surfaced for their TI children (not stripped).
+    assert intel["asn"] == {"asn": "AS64500", "org": "Example Net"}
+    assert "ports" in intel
+
+
+def test_asn_rendered_in_html_md_with_json_parity() -> None:
+    # REAL-MID-15 — ``intel.asn`` is in the JSON, so it must also be rendered in HTML and
+    # Markdown (the "Network (ASN)" child) to keep JSON <-> HTML/MD parity.
+    for tier_str, rt in _TIERS:
+        projected = classify_for_tier(_data(), rt)
+        json_doc = build_ragnarok_json(projected, tier=tier_str, context=_ctx())
+        assert json_doc["argus"]["intel"]["asn"]["asn"] == "AS64500"
+        html_doc = render_document_html(
+            projected, tier=tier_str, document="full_report", context=_ctx()
+        )
+        md_doc = render_markdown(projected, tier=tier_str, context=_ctx())
+        for blob in (html_doc, md_doc):
+            assert "Network (ASN)" in blob, tier_str
+            assert "AS64500" in blob, tier_str
+            assert "Example Net" in blob, tier_str
+
+
+def test_ports_rendered_in_html_md_with_json_parity() -> None:
+    # REAL-MID-15 — ``intel.ports`` stays in the JSON (it also feeds the hardening
+    # service-exposure derivation), so it is rendered as the "Open ports / services"
+    # child in HTML and Markdown to keep parity.
+    ctx = _ctx()
+    ctx["argus"]["intel"]["ports"] = [
+        {"port": "22", "proto": "tcp", "service": "ssh"},
+        {"port": "443", "proto": "tcp", "service": "https"},
+    ]
+    projected = classify_for_tier(_data(), ReportTier.VALHALLA)
+    json_doc = build_ragnarok_json(projected, tier="valhalla", context=ctx)
+    assert json_doc["argus"]["intel"]["ports"][0]["port"] == "22"
+    html_doc = render_document_html(projected, tier="valhalla", document="full_report", context=ctx)
+    md_doc = render_markdown(projected, tier="valhalla", context=ctx)
+    for blob in (html_doc, md_doc):
+        assert "Open ports / services" in blob
+        assert "22" in blob
+        assert "ssh" in blob
 
 
 def test_json_tls_headers_gated_below_continuous() -> None:

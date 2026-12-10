@@ -54,6 +54,31 @@ def _sanitize_cert_value(value: Any) -> str:
     return re.sub(r"\s+", " ", s).strip()[:256]
 
 
+# testssl renders a cert issuer as ``<issuing-CA-code> (<Org> from <Country>)``,
+# which reads backwards to a customer (the short code leads, the recognizable CA is
+# buried). Reorder to ``<Org> (<code>)`` and drop the country suffix. Only reorders
+# existing tokens — no data is invented (REAL-MID-14c).
+_ISSUER_PAREN_RE = re.compile(r"^(?P<cn>[^()]+?)\s*\((?P<inner>[^()]+)\)\s*$")
+_ISSUER_FROM_RE = re.compile(r"\s+from\s+[A-Za-z]{2,}\s*$")
+
+
+def _normalize_issuer(issuer: str) -> str:
+    """``YR1 (Let's Encrypt from US)`` -> ``Let's Encrypt (YR1)``.
+
+    A value that does not match the testssl parenthesised shape (already plain, or an
+    unexpected format) is returned unchanged — never reshaped into something invented.
+    """
+    s = (issuer or "").strip()
+    m = _ISSUER_PAREN_RE.match(s)
+    if not m:
+        return s
+    cn = m.group("cn").strip()
+    org = _ISSUER_FROM_RE.sub("", m.group("inner")).strip()
+    if org and cn:
+        return f"{org} ({cn})"
+    return org or cn or s
+
+
 def _parse_cert_date(text: Any) -> date | None:
     m = _DATE_RE.search(str(text or ""))
     if not m:
@@ -508,7 +533,9 @@ def build_tls_analysis(
     # Build the check rows from the structured ssl_tls_analysis (certificate,
     # protocols, HSTS) — the sparse ssl_tls_table_rows carry no check/result fields.
     ssl = _attr(vc, "ssl_tls_analysis")
-    issuer = _sanitize_cert_value(_attr(ssl, "issuer") or _attr(ssl, "cert_issuer"))
+    issuer = _normalize_issuer(
+        _sanitize_cert_value(_attr(ssl, "issuer") or _attr(ssl, "cert_issuer"))
+    )
     subject = _sanitize_cert_value(_attr(ssl, "subject") or _attr(ssl, "cert_subject"))
     sans = [_sanitize_cert_value(s) for s in (_attr(ssl, "san") or []) if str(s).strip()]
     sans = [s for s in sans if s]
@@ -577,7 +604,7 @@ def build_tls_analysis(
     return {
         "summary": (
             f"TLS certificate issued by {issuer} for {subject or _sanitize_cert_value(target)}; "
-            f"protocols: {', '.join(protocols) if protocols else 'see scan'}."
+            f"protocols: {', '.join(protocols) if protocols else NOT_ASSESSED}."
             if issuer
             else "Negotiated TLS parameters for the scanned endpoint."
         ),

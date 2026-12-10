@@ -451,6 +451,102 @@ def _list_of_str(val: Any) -> list[str]:
     return out
 
 
+_ISO_DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_MONTH_NAMES = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
+def fmt_report_date(raw: Any) -> str:
+    """Human calendar date from an ISO string, deterministic (no wall-clock).
+
+    ``2026-12-07T08:05:58.729428+00:00`` -> ``7 December 2026``. A value with no
+    parsable date (a sentinel like ``Not collected``) is returned unchanged, and an
+    empty value stays empty so ``or SENTINEL`` fallbacks keep working.
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    m = _ISO_DATE_RE.search(s)
+    if not m:
+        return s
+    year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return s
+    return f"{day} {_MONTH_NAMES[month - 1]} {year}"
+
+
+# WhatWeb / httpx surface a lot of non-technology "plugins" (page metadata, response
+# headers, generic markup markers). These are not a tech stack and must not read as
+# one in the customer Web-stack list (REAL-MID-14 / REAL-VAL-21). Matched case-
+# insensitively on the display token.
+_META_TECH_NOISE = frozenset(
+    {
+        "html5",
+        "html",
+        "xhtml",
+        "http/1.0",
+        "http/1.1",
+        "http/2",
+        "http/3",
+        "https",
+        "ip",
+        "country",
+        "title",
+        "script",
+        "email",
+        "cookies",
+        "httponly",
+        "secure",
+        "uncommonheaders",
+        "meta",
+        "metagenerator",
+        "charset",
+        "viewport",
+        "open-graph-protocol",
+        "pingback",
+        "via",
+        "redirectlocation",
+        "x-ua-compatible",
+        "x-frame-options",
+        "x-content-type-options",
+        "x-xss-protection",
+        "x-powered-by",
+        "strict-transport-security",
+        "content-security-policy",
+        "hsts",
+        "frame",
+        "ssl",
+        "tls",
+        "probably-vue.js",
+    }
+)
+
+
+def _filter_meta_tech(techs: list[str]) -> list[str]:
+    """Drop WhatWeb/httpx meta-plugins and generic markup markers; dedupe (keep order)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in techs:
+        key = t.strip().lower()
+        if not key or key in _META_TECH_NOISE or key in seen:
+            continue
+        seen.add(key)
+        out.append(t)
+    return out
+
+
 def build_midgard_intel(
     jinja_context: dict[str, Any] | None,
     report_data: ReportData,
@@ -487,8 +583,9 @@ def build_midgard_intel(
     whois = {
         "registrar": registrar or INTEL_NOT_COLLECTED,
         "registrant_org": _nonempty_str(_own("whois_org")) or INTEL_NOT_COLLECTED,
-        "created": _nonempty_str(_own("whois_creation_date")) or INTEL_NOT_COLLECTED,
-        "expires": _nonempty_str(_own("whois_expiry_date")) or INTEL_NOT_COLLECTED,
+        "created": fmt_report_date(_nonempty_str(_own("whois_creation_date")))
+        or INTEL_NOT_COLLECTED,
+        "expires": fmt_report_date(_nonempty_str(_own("whois_expiry_date"))) or INTEL_NOT_COLLECTED,
         "name_servers": _list_of_str(_own("dns_ns_records")),
     }
 
@@ -533,8 +630,12 @@ def build_midgard_intel(
     ports = _ports_from_context(vc, recon)
 
     # --- Technology fingerprint -----------------------------------------
-    technologies = _list_of_str(recon.get("technologies")) or _list_of_str(
-        getattr(report_data, "technologies", None)
+    # WhatWeb/httpx surface meta-plugins (page metadata, response headers, generic
+    # markup markers) that are not a tech stack — drop them so the customer Web-stack
+    # list reads honestly (REAL-MID-14 / REAL-VAL-21e).
+    technologies = _filter_meta_tech(
+        _list_of_str(recon.get("technologies"))
+        or _list_of_str(getattr(report_data, "technologies", None))
     )
 
     # --- Subdomains ------------------------------------------------------
