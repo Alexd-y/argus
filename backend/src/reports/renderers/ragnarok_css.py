@@ -290,7 +290,7 @@ tr{break-inside:avoid;}
 .finding li{margin:2.5pt 0;font-size:9pt;}
 .finding .chips{margin:8pt 0 2pt;}
 .chip{display:inline-block;background:var(--chip);color:var(--accent-2);border-radius:7px;
-  padding:2.5pt 9pt;font-size:8pt;font-weight:600;margin:0 5pt 5pt 0;}
+  padding:2.5pt 9pt;font-size:8pt;font-weight:600;margin:0 5pt 5pt 0;white-space:nowrap;}
 /* Hardening-review status chips (F3.6). */
 .chip.ok{background:#e7f6ec;color:#15803d;}
 .chip.warn{background:var(--sev-medium-bg);color:var(--sev-medium-tx);}
@@ -332,6 +332,8 @@ tr{break-inside:avoid;}
 .lockband.sev-info{background:var(--sev-info-bg);color:var(--sev-info-tx);}
 .lockwording{font-size:7.9pt;color:var(--ink-2);margin:0 0 5pt;}
 .locktable{margin:0 0 4pt;}
+.locktable .idcol{white-space:nowrap;}
+.locktable td,.locktable th{padding-top:3.5pt;padding-bottom:3.5pt;}
 .locktable th.lk,.locktable td.lk{width:14pt;text-align:center;color:var(--muted);padding-left:6pt;padding-right:0;}
 .locktable .lk-ico{vertical-align:middle;}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;}

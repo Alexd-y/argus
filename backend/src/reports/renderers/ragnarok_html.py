@@ -767,7 +767,7 @@ def _locked_severity_table(sev: str, group: list[dict[str, Any]], next_tier: str
         rows.append(
             "<tr>"
             f'<td class="lk">{_LOCK_ICON}</td>'
-            f'<td class="mono">{_e(r.get("weaknessId"))}</td>'
+            f'<td class="mono idcol">{_e(r.get("weaknessId"))}</td>'
             f'<td>{_e(r.get("title"))}</td>'
             f'<td>{_e(r.get("category"))}</td>'
             f"<td>{_pill(r)}</td>"
