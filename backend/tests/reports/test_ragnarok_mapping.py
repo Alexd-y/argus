@@ -18,7 +18,12 @@ from src.reports import ragnarok_mapping as rm
         ("Weak cipher suites supported", "TLS"),
         ("Remote Desktop Service Exposed to the Internet", "NET"),
         ("Open port 3389 reachable", "NET"),
-        ("Public S3 bucket readable", "CLOUD"),
+        # F2.5: an object-storage bucket is a web-exposed asset → web-security, NOT
+        # cloud (the reference report has no cloud-category finding; the bucket owner
+        # is Cloud Security but its category is web-security). A *pure* cloud control
+        # with no web keyword still routes to CLOUD.
+        ("Public Object Storage Bucket Lists Sensitive Objects", "WEB"),
+        ("AWS IAM role grants wildcard privileges", "CLOUD"),
         ("Outdated software: nginx CVE-2021-23017", "VULN"),
         ("Missing Content-Security-Policy header", "WEB"),
         ("Reflected XSS in search parameter", "WEB"),
@@ -79,6 +84,71 @@ def test_suggested_owner() -> None:
     assert rm.suggested_owner({"title": "DNSSEC not enabled"}) == "DNS / Infrastructure"
     # explicit owner_team wins.
     assert rm.suggested_owner({"title": "x", "owner_team": "Platform / DevOps"}) == "Platform / DevOps"
+
+
+def test_suggested_owner_asset_overrides() -> None:
+    """F2.6 owner overrides surface the four owners no category default can reach,
+    while a raw service exposure keeps its category owner."""
+    o = rm.suggested_owner
+    assert o({"title": "Unauthenticated Jenkins Script Console Exposed to the Internet"}) == "Platform / DevOps"
+    assert o({"title": "Kubernetes API Allows Anonymous Auth Review"}) == "Platform / Kubernetes"
+    assert o({"title": "Public Object Storage Bucket Lists Sensitive Objects"}) == "Cloud Security / Infrastructure"
+    assert o({"title": "Admin Portal Accepts Default Vendor Credentials"}) == "Application Security / IT"
+    assert o({"title": "Unauthenticated Database Dump Endpoint Publicly Accessible"}) == "Database / Application Security"
+    # A bare Kubernetes/Docker service exposure keeps the NETWORK owner (no
+    # anonymous/auth/misconfig token → not a Platform/Kubernetes override).
+    assert o({"title": "Kubernetes API Server Exposed to the Internet"}) == "Network / Infrastructure"
+    assert o({"title": "Docker Remote API Exposed to the Internet"}) == "Network / Infrastructure"
+
+
+def test_weakness_id_emits_three_letter_vul_prefix() -> None:
+    wid = rm.weakness_id("t", {"title": "Public Service Appears to Run a Version Associated With a Known Vulnerability"})
+    assert wid.startswith("RGN-VUL-")
+    assert not wid.startswith("RGN-VULN-")
+
+
+def test_weakness_id_honors_explicit_rgn_id() -> None:
+    # A stored, well-formed id is returned verbatim (tier/format stability).
+    assert rm.weakness_id("t", {"title": "anything", "weakness_id": "RGN-NET-0007"}) == "RGN-NET-0007"
+    # A malformed id is ignored and a fresh one is derived.
+    assert re.fullmatch(r"RGN-[A-Z]+-\d{4}", rm.weakness_id("t", {"title": "Missing CSP header", "weakness_id": "garbage"}))
+
+
+def test_normalize_title_keeps_descriptive_suffix() -> None:
+    # A host/URL/IP qualifier is stripped; a descriptive suffix is not.
+    assert rm.normalize_title("SQL Injection - Login Form") == "sql injection login form"
+    assert rm.normalize_title("Open Redirect — https://app.svalbard.ca/go?u=x") == "open redirect"
+    assert rm.normalize_title("Weak Cipher — 203.0.113.40:443") == "weak cipher"
+
+
+def test_assign_weakness_ids_sequential_stable_and_distinct() -> None:
+    findings = [
+        {"title": "Remote Desktop Service Exposed to the Internet"},   # NET
+        {"title": "MySQL Database Service Exposed to the Internet"},   # NET
+        {"title": "Missing Content-Security-Policy header"},           # WEB
+        {"title": "DNSSEC not enabled"},                               # DNS
+        {"title": "Public Service Runs a Version Associated With a Known Vulnerability"},  # VUL
+    ]
+    ids = rm.assign_weakness_ids(findings, tenant_id="t")
+    assert len(set(ids)) == len(ids)  # distinct
+    prefixes = sorted({i.split("-")[1] for i in ids})
+    assert prefixes == ["DNS", "NET", "VUL", "WEB"]
+    assert all(re.fullmatch(r"RGN-[A-Z]+-\d{4}", i) for i in ids)
+    # NET bucket numbered 0001, 0002 sequentially.
+    net = sorted(i for i in ids if i.startswith("RGN-NET-"))
+    assert net == ["RGN-NET-0001", "RGN-NET-0002"]
+    # Deterministic: a second pass over the same set yields identical ids.
+    assert rm.assign_weakness_ids(findings, tenant_id="t") == ids
+
+
+def test_assign_weakness_ids_reserves_explicit_numbers() -> None:
+    findings = [
+        {"title": "Remote Desktop Service Exposed to the Internet", "weakness_id": "RGN-NET-0001"},
+        {"title": "MySQL Database Service Exposed to the Internet"},  # must NOT collide with 0001
+    ]
+    ids = rm.assign_weakness_ids(findings, tenant_id="t")
+    assert ids[0] == "RGN-NET-0001"
+    assert ids[1].startswith("RGN-NET-") and ids[1] != "RGN-NET-0001"
 
 
 def test_framework_mappings_grouping() -> None:
