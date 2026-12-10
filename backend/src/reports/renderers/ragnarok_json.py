@@ -374,8 +374,47 @@ def _finding_block(
 # --------------------------------------------------------------------------- #
 # Top-level builder
 # --------------------------------------------------------------------------- #
+#: DWM statuses that mean the target was NOT monitored → ``darkWeb = null`` so the KPI
+#: shows "Not monitored" / "—" and the section is omitted, never a misleading "0"
+#: (F3.5). ``ran_empty`` and ``present`` DO render — a 0 there is a real "monitored,
+#: none found" tally.
+_DARK_WEB_NULL_STATUSES = frozenset({"disabled", "not_entitled", "not_collected"})
+_PLAINTEXT_SECRET_KINDS = frozenset({"plaintext", "cleartext", "password", "plain"})
+_HASHED_SECRET_KINDS = frozenset({"hash", "hashed"})
+
+
+def _normalise_dw_observation(o: dict[str, Any]) -> dict[str, Any]:
+    """Map a production ``DarkWebReport.to_summary_dict().observations[]`` row to the
+    common exposure row shape the block builder understands (F3.5).
+
+    Production observations carry NO plaintext secret — only a report-safe
+    ``redacted_summary`` and a selector hash — so ``secret`` stays absent and the
+    identity comes from the masked identity the collector supplies (F3-E3), falling
+    back to ``None`` (rendered as ``—``) rather than a raw selector hash."""
+    return {
+        "id": o.get("id"),
+        "identity": o.get("masked_identity") or o.get("maskedIdentity"),
+        "identityKind": o.get("selector_kind"),
+        "source": o.get("source_network") or o.get("source_ref"),
+        "breachedAt": o.get("observed_at"),
+        "exposed": [o["exposure_type"]] if o.get("exposure_type") else [],
+        "secretKind": o.get("secret_kind"),
+        "algorithm": o.get("algorithm"),
+        # No plaintext secret exists in the production contract.
+        "secret": None,
+        "severity": o.get("severity"),
+        "notes": o.get("redacted_summary"),
+    }
+
+
 def _dark_web_block(raw: dict[str, Any] | None, *, tier: str = "valhalla") -> dict[str, Any] | None:
-    """Tier-aware dark-web block (DES-ES-14 / TIER-ASG-03).
+    """Tier-aware dark-web block (DES-ES-14 / TIER-ASG-03 / F3.5).
+
+    Consumes BOTH the production shape (``status`` + ``observations`` +
+    ``counts_by_*`` from ``DarkWebReport.to_summary_dict``) and the legacy ragnarok
+    fixture shape (``summary`` + ``exposures``). A not-monitored status
+    (disabled | not_entitled | not_collected) returns ``None`` so the section is
+    omitted and the KPI reads "Not monitored", never a fabricated 0.
 
     Only Full Surface (``valhalla``) renders a secret value, and even then masked.
     Continuous (``asgard``) and the Overview add-on keep the identity / source /
@@ -384,20 +423,30 @@ def _dark_web_block(raw: dict[str, Any] | None, *, tier: str = "valhalla") -> di
     """
     if not raw or not isinstance(raw, dict):
         return None
+    status = str(raw.get("status") or "").strip().lower()
+    if status in _DARK_WEB_NULL_STATUSES:
+        return None
     is_valhalla = (tier or "").strip().lower() == "valhalla"
-    summary_src = raw.get("summary") if isinstance(raw.get("summary"), dict) else raw
-    summary = {
-        "accounts": _int_or_none(summary_src.get("accounts") or raw.get("total_tracked")),
-        "sources": _int_or_none(summary_src.get("sources")),
-        "plaintext": _int_or_none(summary_src.get("plaintext")),
-        "hashed": _int_or_none(summary_src.get("hashed")),
-    }
+
+    production = isinstance(raw.get("observations"), list)
+    raw_rows = (
+        raw.get("observations") if production else _as_list(raw.get("exposures") or raw.get("rows"))
+    )
     exposures: list[dict[str, Any]] = []
-    for row in _as_list(raw.get("exposures") or raw.get("rows")):
+    counted_plaintext = 0
+    counted_hashed = 0
+    for row in raw_rows or []:
         if not isinstance(row, dict):
             continue
+        if production:
+            row = _normalise_dw_observation(row)
         kind = row.get("secretKind") or row.get("secret_kind")
-        is_hash = str(kind or "").strip().lower() in ("hash", "hashed")
+        kind_l = str(kind or "").strip().lower()
+        is_hash = kind_l in _HASHED_SECRET_KINDS
+        if kind_l in _PLAINTEXT_SECRET_KINDS:
+            counted_plaintext += 1
+        elif is_hash:
+            counted_hashed += 1
         if is_valhalla:
             secret = redact_secret(row.get("secret"), kind)
             algorithm = row.get("algorithm")
@@ -423,9 +472,35 @@ def _dark_web_block(raw: dict[str, Any] | None, *, tier: str = "valhalla") -> di
                 "notes": row.get("notes") or row.get("summary"),
             }
         )
+
+    summary_src = raw.get("summary") if isinstance(raw.get("summary"), dict) else {}
+    counts_by_source = raw.get("counts_by_source")
+    accounts = _int_or_none(
+        summary_src.get("accounts")
+        if summary_src.get("accounts") is not None
+        else (raw.get("observation_count") if production else raw.get("total_tracked"))
+    )
+    if accounts is None and production:
+        accounts = len(exposures)
+    sources = summary_src.get("sources")
+    if sources is None and isinstance(counts_by_source, dict):
+        sources = len(counts_by_source)
+    plaintext = summary_src.get("plaintext")
+    hashed = summary_src.get("hashed")
+    if plaintext is None and hashed is None:
+        # Derived from the per-row secret kinds (production never ships an explicit
+        # plaintext/hashed split); unknown-kind rows are counted as neither.
+        plaintext, hashed = counted_plaintext, counted_hashed
+    summary = {
+        "accounts": accounts,
+        "sources": _int_or_none(sources),
+        "plaintext": _int_or_none(plaintext),
+        "hashed": _int_or_none(hashed),
+    }
     return {
-        "monitored": bool(raw.get("monitored", True)),
-        "query": raw.get("query") or raw.get("monitored_domain"),
+        "monitored": True,
+        "status": status or "present",
+        "query": raw.get("query") or raw.get("monitored_domain") or raw.get("target"),
         "exposuresFound": bool(exposures),
         "summary": summary,
         "exposures": exposures,
