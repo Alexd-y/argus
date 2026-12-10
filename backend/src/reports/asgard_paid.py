@@ -79,10 +79,17 @@ def _validity_status(valid_from: Any, valid_to: Any, scan_ts: Any) -> str:
 
 def _hsts_status(hsts: Any) -> tuple[str, str]:
     """Return (display, status). pass only on a positive max-age; 'not offered' /
-    absent / max-age=0 is fail (never a false pass on a truthy 'not offered' string)."""
+    absent / max-age=0 is fail (never a false pass on a truthy 'not offered' string).
+
+    Uncollected data (``None`` / empty) is "not assessed", NOT a false "Absent /
+    fail" — the probe simply never ran for this field (REAL-ASG-09)."""
+    if hsts is None:
+        return (NOT_ASSESSED, NOT_ASSESSED)
     h = _sanitize_cert_value(hsts)
     low = h.lower()
-    if not h or any(m in low for m in ("not offered", "absent", "missing", "no hsts", "not set")):
+    if not h:
+        return (NOT_ASSESSED, NOT_ASSESSED)
+    if any(m in low for m in ("not offered", "absent", "missing", "no hsts", "not set")):
         return ("Absent", "fail")
     m = re.search(r"max-age\s*=\s*(\d+)", low)
     if m and int(m.group(1)) > 0:
@@ -108,17 +115,31 @@ ASGARD_PLAN: dict[str, str] = {
     ),
 }
 
-# The six HTTP security headers Asgard reviews (prompt §3.2).
+# The six HTTP security headers Asgard reviews (prompt §3.2). The advice is the
+# instruction for a header that is MISSING ("set it"); a present header shows a
+# maintain-note instead, so "keep" wording never sits beside "Missing"
+# (REAL-ASG-09).
 _REVIEWED_HEADERS: tuple[tuple[str, str], ...] = (
     (
         "Content-Security-Policy",
-        "Pin allowed script/style origins; report-only first, then enforce.",
+        "Add a Content-Security-Policy pinning allowed script/style origins; "
+        "report-only first, then enforce.",
     ),
-    ("Strict-Transport-Security", "max-age=31536000; includeSubDomains once HTTPS-ready."),
-    ("Referrer-Policy", "strict-origin-when-cross-origin."),
-    ("Permissions-Policy", "Deny unused browser features (geolocation, camera, etc.)."),
-    ("X-Content-Type-Options", "nosniff — keep."),
-    ("X-Frame-Options", "SAMEORIGIN — keep (or fold into CSP frame-ancestors)."),
+    (
+        "Strict-Transport-Security",
+        "Set Strict-Transport-Security: max-age=31536000; includeSubDomains once "
+        "every endpoint is HTTPS-ready.",
+    ),
+    ("Referrer-Policy", "Set Referrer-Policy: strict-origin-when-cross-origin."),
+    (
+        "Permissions-Policy",
+        "Set Permissions-Policy to deny unused browser features (geolocation, " "camera, etc.).",
+    ),
+    ("X-Content-Type-Options", "Set X-Content-Type-Options: nosniff."),
+    (
+        "X-Frame-Options",
+        "Set X-Frame-Options: SAMEORIGIN (or fold into a CSP frame-ancestors " "directive).",
+    ),
 )
 
 _SEVERITY_RANK: dict[str, int] = {
@@ -571,24 +592,58 @@ def build_tls_analysis(
 def build_header_analysis(
     report_data: ReportData, jinja_context: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """HTTP security-header analysis (C2). ``present`` derived from observed
-    response headers — never guessed."""
-    observed = _observed_header_names(report_data, jinja_context)
+    """HTTP security-header analysis (C2). Tri-state per header — ``present`` /
+    ``missing`` / ``not_assessed`` — derived from the observed response headers,
+    never guessed. A present header carries its observed value; a missing header
+    carries a "set it" instruction (never "keep"); an uncollected table is "not
+    assessed", never flattened to "Missing" (REAL-ASG-09)."""
+    observed_map = _observed_header_map(report_data, jinja_context)
     rows: list[dict[str, Any]] = []
     present_count = 0
-    for name, rec in _REVIEWED_HEADERS:
-        present = name.lower() in observed if observed is not None else False
-        if present:
+    for name, set_rec in _REVIEWED_HEADERS:
+        if observed_map is None:
+            rows.append(
+                {
+                    "header": name,
+                    "present": False,
+                    "status": "not_assessed",
+                    "observed": "—",
+                    "recommended": (
+                        "Not assessed — this response header was not captured for " "this target."
+                    ),
+                }
+            )
+            continue
+        value_raw = observed_map.get(name.lower())
+        if value_raw:
             present_count += 1
-        rows.append(
-            {
-                "header": name,
-                "present": present,
-                "recommended": (f"Present: {rec}" if present else rec),
-            }
+            val = str(value_raw)
+            if len(val) > 200:
+                val = val[:197] + "…"
+            rows.append(
+                {
+                    "header": name,
+                    "present": True,
+                    "status": "present",
+                    "observed": val,
+                    "recommended": "Present — maintain this header value across releases.",
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "header": name,
+                    "present": False,
+                    "status": "missing",
+                    "observed": "—",
+                    "recommended": set_rec,
+                }
+            )
+    if observed_map is None:
+        summary = (
+            "Security-relevant response headers were not captured for this target; "
+            "this section is not assessed."
         )
-    if observed is None:
-        summary = "Security-relevant response headers were not captured for this target; review is pending."
     else:
         summary = (
             f"Security-relevant response headers reviewed. {present_count} of "
@@ -597,33 +652,59 @@ def build_header_analysis(
     return {"summary": summary, "rows": rows}
 
 
-def _observed_header_names(
+def _observed_header_map(
     report_data: ReportData, jinja_context: dict[str, Any] | None
-) -> set[str] | None:
-    """Lower-cased set of observed response-header names, or None if not collected."""
-    names: set[str] = set()
+) -> dict[str, str] | None:
+    """Lower-cased map of observed response-header name → observed value, or None
+    when no header data was collected at all.
+
+    An empty dict (``{}``) means headers WERE collected but none of the reviewed
+    headers were present — a true "all missing" observation, distinct from the
+    ``None`` "not collected" state.
+    """
+    out: dict[str, str] = {}
     seen = False
     for f in getattr(report_data, "findings", None) or []:
         rh = getattr(f, "response_headers", None)
         if isinstance(rh, dict) and rh:
             seen = True
-            names.update(k.lower() for k in rh)
+            for k, v in rh.items():
+                out[str(k).strip().lower()] = str(v).strip()
     ctx = jinja_context or {}
     vc = ctx.get("valhalla_context") or {}
     hdr_rows = _attr(vc, "security_headers_table_rows") or []
     for r in hdr_rows:
         hname = _nonempty(_attr(r, "header")) or _nonempty(_attr(r, "name"))
+        if not hname:
+            continue
+        seen = True
         # VH-008 rows carry a tri-state ``status`` ("present"/"missing"); the legacy
         # shape carried a boolean ``present``. Read whichever this row exposes so the
-        # observed-header set is not silently empty (F3.2 tri-state fix).
+        # observed set is not silently empty (F3.2 tri-state fix).
         present = _attr(r, "present")
         if present is None:
             present = _attr(r, "status")
-        if hname:
-            seen = True
-            if present in (True, "true", "yes", "present"):
-                names.add(hname.lower())
-    return names if seen else None
+        if present in (True, "true", "yes", "present"):
+            val = (
+                _nonempty(_attr(r, "observed"))
+                or _nonempty(_attr(r, "value_sample"))
+                or _nonempty(_attr(r, "value"))
+                or "present"
+            )
+            lk = hname.lower()
+            # Never overwrite a concrete value (from a finding) with a placeholder.
+            if lk not in out or out[lk] in ("", "present"):
+                out[lk] = val
+    return out if seen else None
+
+
+def _observed_header_names(
+    report_data: ReportData, jinja_context: dict[str, Any] | None
+) -> set[str] | None:
+    """Lower-cased set of observed (present) response-header names, or None if not
+    collected. Derived from :func:`_observed_header_map`."""
+    m = _observed_header_map(report_data, jinja_context)
+    return set(m.keys()) if m is not None else None
 
 
 def build_dark_web_summary(

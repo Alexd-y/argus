@@ -691,9 +691,16 @@ def _md_ti_headers_body(hdr: Any) -> list[str]:
         out.append("| Header | Status | Recommendation |")
         out.append("| --- | --- | --- |")
         for r in rows:
-            status = "Present" if r.get("present") else "Missing"
+            st = str(r.get("status") or ("present" if r.get("present") else "missing")).lower()
+            if st == "present":
+                obs = str(r.get("observed") or "").strip()
+                status = f"Present — {obs}" if obs and obs != "—" else "Present"
+            elif st == "not_assessed":
+                status = "Not assessed"
+            else:
+                status = "Missing"
             out.append(
-                f"| {_esc_inline(r.get('header'))} | {status} | {_esc_inline(r.get('recommended'))} |"
+                f"| {_esc_inline(r.get('header'))} | {_esc_inline(status)} | {_esc_inline(r.get('recommended'))} |"
             )
         out.append("")
     return out or ["Not assessed", ""]

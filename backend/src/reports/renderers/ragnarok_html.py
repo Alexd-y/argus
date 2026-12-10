@@ -1394,6 +1394,20 @@ def _ti_tls_body(tls: Any) -> str:
     return "".join(parts) or "<p>Not assessed</p>"
 
 
+def _ti_header_status_label(r: dict[str, Any]) -> str:
+    """Tri-state status cell: Present (with observed value) / Missing / Not assessed.
+
+    Falls back to the legacy boolean ``present`` when no ``status`` field is set.
+    """
+    st = str(r.get("status") or ("present" if r.get("present") else "missing")).lower()
+    if st == "present":
+        obs = str(r.get("observed") or "").strip()
+        return f"Present — {obs}" if obs and obs != "—" else "Present"
+    if st == "not_assessed":
+        return "Not assessed"
+    return "Missing"
+
+
 def _ti_headers_body(hdr: Any) -> str:
     h = hdr if isinstance(hdr, dict) else {}
     parts: list[str] = []
@@ -1403,7 +1417,7 @@ def _ti_headers_body(hdr: Any) -> str:
     if rows:
         body = "".join(
             f"<tr><td>{_e(r.get('header'))}</td>"
-            f"<td>{'Present' if r.get('present') else 'Missing'}</td>"
+            f"<td>{_e(_ti_header_status_label(r))}</td>"
             f"<td>{_e(r.get('recommended'))}</td></tr>"
             for r in rows
         )
