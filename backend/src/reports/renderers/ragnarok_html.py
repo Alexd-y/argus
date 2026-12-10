@@ -14,6 +14,19 @@ from typing import Any
 
 from src.reports import ragnarok_mapping as rm
 from src.reports.generators import ReportData
+from src.reports.ragnarok_sections import (
+    KIND_ASSETS_APPENDIX,
+    KIND_COMPLIANCE,
+    KIND_DARK_WEB,
+    KIND_EXECUTIVE_SUMMARY,
+    KIND_FIX_ACTIONS,
+    KIND_FIX_PLAN_OWNER,
+    KIND_TOP_WEAKNESSES,
+    KIND_WEAKNESS_DETAILS,
+    KIND_WEAKNESS_SUMMARY,
+    Section,
+    build_sections,
+)
 from src.reports.renderers._redact import redact_internal_paths
 from src.reports.renderers.ragnarok_css import build_css
 from src.reports.renderers.ragnarok_json import build_ragnarok_json
@@ -445,10 +458,9 @@ def _weakness_summary_table(findings: list[dict[str, Any]]) -> str:
     )
 
 
-def _dark_web_section(doc: dict[str, Any], *, tier: str) -> str:
-    dw = doc.get("darkWeb")
-    if not dw or not (dw.get("exposures") or dw.get("summary")):
-        return ""
+def _dark_web_body(doc: dict[str, Any], *, tier: str) -> str:
+    """Dark-Web Exposures body (heading + numbering added by the section renderer)."""
+    dw = doc.get("darkWeb") or {}
     # DES-ES-14 / TIER-ASG-03 — the "Secret (redacted)" column is Full Surface only;
     # Continuous / Overview show identity + source + kind + severity, never a secret.
     show_secret = (tier or "").strip().lower() == "valhalla"
@@ -468,29 +480,25 @@ def _dark_web_section(doc: dict[str, Any], *, tier: str) -> str:
         else ""
     )
     return (
-        f'<div class="section"><h2><span class="num">5.</span>Dark-Web Exposures</h2>'
         f"<p>Monitored <span class='mono'>{_e(dw.get('query'))}</span> — "
         f"{_e(s.get('accounts') or 0)} account(s), {_e(s.get('plaintext') or 0)} plaintext, "
-        f"{_e(s.get('hashed') or 0)} hashed.</p>{table}</div>"
+        f"{_e(s.get('hashed') or 0)} hashed.</p>{table}"
     )
 
 
-def _compliance_section(doc: dict[str, Any]) -> str:
+def _compliance_body(doc: dict[str, Any]) -> str:
     fws = doc.get("frameworks") or []
-    if not fws:
-        return ""
     items = "".join(
         f"<li><b>{_e(fw.get('name'))}</b> ({_e(fw.get('id'))}) — {_e(fw.get('mappingBasis'))}</li>"
         for fw in fws
     )
-    return f'<div class="section"><h2><span class="num">4.</span>Compliance Relevance</h2><ul>{items}</ul></div>'
+    return f"<ul>{items}</ul>"
 
 
-def _summary_section(doc: dict[str, Any], *, numbered: bool, brand: dict[str, Any]) -> str:
+def _exec_summary_body(doc: dict[str, Any], *, brand: dict[str, Any]) -> str:
     report = doc.get("report", {}) or {}
     scope = report.get("scope", {}) or {}
     s = doc.get("summary", {}) or {}
-    num = '<span class="num">1.</span>' if numbered else ""
     hosts = scope.get("hostsAssessed")
     meta = f"""
 <div class="card"><div class="meta-grid">
@@ -506,74 +514,74 @@ def _summary_section(doc: dict[str, Any], *, numbered: bool, brand: dict[str, An
         if s.get("assessmentBasis")
         else ""
     )
-    return (
-        f'<div class="section"><h2>{num}Executive Summary</h2>'
-        f"{meta}{_kpis(doc)}{_exposure_gauge(doc)}{_donut(doc)}{basis}</div>"
-    )
+    return f"{meta}{_kpis(doc)}{_exposure_gauge(doc)}{_donut(doc)}{basis}"
 
 
-def _render_executive_summary(doc: dict[str, Any], *, tier: str, brand: dict[str, Any]) -> str:
+def _top_weaknesses_body(doc: dict[str, Any]) -> str:
     top5 = _sorted_findings(doc)[:5]
-    top_rows = "".join(
-        f'<li><b>{_e(f.get("ragnarok", {}).get("weaknessId"))}:</b> '
-        f'{_e(f.get("ragnarok", {}).get("title"))} {_pill(f.get("ragnarok", {}))}</li>'
-        for f in top5
-    )
     return (
-        _summary_section(doc, numbered=True, brand=brand)
-        + f'<div class="section"><h2><span class="num">2.</span>Top Weaknesses</h2><ul>{top_rows}</ul></div>'
-        + _dark_web_section(doc, tier=tier)
-        + '<div class="section"><h2><span class="num">3.</span>Fix Plan by Owner</h2>'
-        + _owner_table(doc, show_start=(tier != "midgard"))
-        + "</div>"
-    )
-
-
-def _render_fix_actions(
-    doc: dict[str, Any],
-    *,
-    tier: str,
-    brand: dict[str, Any],  # noqa: ARG001 — uniform dispatch; F3 uses brand
-) -> str:
-    findings = _sorted_findings(doc)
-    cards = "".join(_finding_card(f, tier=tier, compact=True) for f in findings)
-    return (
-        '<div class="section"><h2><span class="num">1.</span>Fix Plan by Owner</h2>'
-        + _owner_table(doc, show_start=(tier != "midgard"))
-        + "</div>"
-        + f'<div class="section"><h2><span class="num">2.</span>Fix Actions</h2>{cards}</div>'
-    )
-
-
-def _render_full_report(doc: dict[str, Any], *, tier: str, brand: dict[str, Any]) -> str:
-    findings = _sorted_findings(doc)
-    details = "".join(_finding_card(f, tier=tier, compact=False) for f in findings)
-    out = [
-        _summary_section(doc, numbered=True, brand=brand),
-        '<div class="section"><h2><span class="num">2.</span>Findings</h2>',
-        "<h3>2.1 Weakness Summary</h3>",
-        _weakness_summary_table(findings),
-        "<h3>2.2 Weakness Details</h3>",
-        details,
-        "</div>",
-        _compliance_section(doc),
-        _dark_web_section(doc, tier=tier),
-    ]
-    sd = doc.get("subdomains")
-    if sd:
-        out.append(
-            f'<div class="section"><h2><span class="num">6.</span>Appendix — Assets &amp; Subdomains</h2>'
-            f"<p>{_e(sd.get('discovered') or 0)} subdomain(s) discovered for "
-            f"<span class='mono'>{_e(sd.get('target'))}</span>.</p></div>"
+        "<ul>"
+        + "".join(
+            f'<li><b>{_e(f.get("ragnarok", {}).get("weaknessId"))}:</b> '
+            f'{_e(f.get("ragnarok", {}).get("title"))} {_pill(f.get("ragnarok", {}))}</li>'
+            for f in top5
         )
-    return "".join(out)
+        + "</ul>"
+    )
 
 
-_DISPATCH = {
-    "executive_summary": _render_executive_summary,
-    "fix_actions": _render_fix_actions,
-    "full_report": _render_full_report,
-}
+def _assets_appendix_body(doc: dict[str, Any]) -> str:
+    sd = doc.get("subdomains") or {}
+    return (
+        f"<p>{_e(sd.get('discovered') or 0)} subdomain(s) discovered for "
+        f"<span class='mono'>{_e(sd.get('target'))}</span>.</p>"
+    )
+
+
+# Per-kind HTML body emitters (§3 / F3). _emit_body returns the section BODY only; the
+# heading + derived number + the ``.section`` wrapper are added by _render_section_html,
+# so no section number is written here (REAL-VAL-13 / VAL-MD-24).
+def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str, Any]) -> str:
+    kind = section.kind
+    if kind == KIND_EXECUTIVE_SUMMARY:
+        return _exec_summary_body(doc, brand=brand)
+    if kind == KIND_TOP_WEAKNESSES:
+        return _top_weaknesses_body(doc)
+    if kind == KIND_FIX_PLAN_OWNER:
+        return _owner_table(doc, show_start=(tier != "midgard"))
+    if kind == KIND_FIX_ACTIONS:
+        return "".join(_finding_card(f, tier=tier, compact=True) for f in _sorted_findings(doc))
+    if kind == KIND_WEAKNESS_SUMMARY:
+        return _weakness_summary_table(_sorted_findings(doc))
+    if kind == KIND_WEAKNESS_DETAILS:
+        return "".join(_finding_card(f, tier=tier, compact=False) for f in _sorted_findings(doc))
+    if kind == KIND_COMPLIANCE:
+        return _compliance_body(doc)
+    if kind == KIND_DARK_WEB:
+        return _dark_web_body(doc, tier=tier)
+    if kind == KIND_ASSETS_APPENDIX:
+        return _assets_appendix_body(doc)
+    return ""  # KIND_FINDINGS container and any future kind with no direct body
+
+
+def _render_child_html(
+    child: Section, doc: dict[str, Any], tier: str, brand: dict[str, Any]
+) -> str:
+    return f"<h3>{_e(child.label)}</h3>{_emit_body(child, doc, tier, brand)}"
+
+
+def _render_section_html(
+    section: Section, doc: dict[str, Any], tier: str, brand: dict[str, Any]
+) -> str:
+    # Top-level numbered heading keeps the styled .num span; an unnumbered heading (the
+    # Executive Summary / Fix Actions documents) prints the bare title.
+    if section.number and "." not in section.number:
+        head = f'<h2><span class="num">{_e(section.number)}.</span>{_e(section.title)}</h2>'
+    else:
+        head = f"<h2>{_e(section.title)}</h2>"
+    body = _emit_body(section, doc, tier, brand)
+    children = "".join(_render_child_html(c, doc, tier, brand) for c in section.children)
+    return f'<div class="section">{head}{body}{children}</div>'
 
 
 def render_document_html(
@@ -584,7 +592,8 @@ def render_document_html(
     document = (document or "full_report").strip().lower()
     brand = _brand_of(context)
     doc = build_ragnarok_json(data, tier=tier, context=context)
-    body = _DISPATCH.get(document, _render_full_report)(doc, tier=tier, brand=brand)
+    sections = build_sections(doc, tier, document, context)
+    body = "".join(_render_section_html(s, doc, tier, brand) for s in sections)
     title = f"External Security Assessment — {_DOC_TITLE.get(document, document)}"
     footer = (
         '<div class="doc-footer">'
