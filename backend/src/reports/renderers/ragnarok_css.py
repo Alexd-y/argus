@@ -92,6 +92,11 @@ _RAGNAROK_CSS = r"""
 
 *{box-sizing:border-box;}
 html,body{margin:0;padding:0;}
+/* F4.16 — scanner output (URLs with query strings, JWTs, hashes) must never push the
+   frame wider than the page. Wrap anywhere on every text element; nowrap is opt-in
+   (ID / severity columns only). */
+p,td,li,a,h1,h2,h3,.callout,.fmeta,.block-label,.toplist li,.short-row .sdesc,
+.meta-grid .v,.kpi .n,.legend,.endmark,.caveat{overflow-wrap:anywhere;word-break:normal;}
 body{font-family:var(--font);color:var(--ink);font-size:10pt;line-height:1.5;
   background:#eef1f6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
 
@@ -127,6 +132,9 @@ hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
   background:var(--chip);color:var(--accent-2);font-weight:700;font-size:9pt;letter-spacing:.06em;text-transform:uppercase;}
 .cover .meta{margin-top:22pt;color:var(--ink-2);font-size:10.5pt;line-height:1.9;}
 .cover .meta b{color:var(--ink);font-weight:700;}
+.cover .meta .sep{color:var(--accent);margin:0 .45em;}
+.cover .meta .client{font-weight:700;color:var(--ink);}
+.cover .meta .date{color:var(--ink-2);}
 .cover .bottom{flex:1 1 45%;position:relative;color:#fff;overflow:hidden;
   background:
     radial-gradient(120% 90% at 18% 0%, var(--cover-glow) 0%, rgba(212,204,252,0) 42%),
@@ -213,7 +221,12 @@ tr{break-inside:avoid;}
 .finding{border:1px solid var(--line);border-radius:12px;padding:14pt 16pt;margin:12pt 0;
   break-inside:avoid;background:#fff;}
 .finding .fhead{display:flex;justify-content:space-between;align-items:flex-start;gap:14pt;}
-.finding .ftitle{font-size:12.5pt;font-weight:700;color:var(--heading);margin:0;line-height:1.3;}
+/* F4.16 — min-width:0 lets the title column shrink so a 300-char URL wraps instead of
+   shoving the severity pill off the page; the pill column never shrinks. */
+.finding .fhead>div:first-child{min-width:0;flex:1 1 auto;}
+.finding .fhead>div:last-child{flex:0 0 auto;}
+.finding .ftitle{font-size:12.5pt;font-weight:700;color:var(--heading);margin:0;line-height:1.3;
+  overflow-wrap:anywhere;min-width:0;}
 .finding .fmeta{font-size:8pt;color:var(--muted);margin:4pt 0 9pt;font-family:var(--mono);letter-spacing:.01em;}
 .finding ol,.finding ul{margin:4pt 0 7pt 1.1em;padding:0;}
 .finding li{margin:2.5pt 0;font-size:9pt;}

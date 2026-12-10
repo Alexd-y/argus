@@ -171,10 +171,32 @@ def _contact_lines(brand: dict[str, Any]) -> str:
     return "<br/>".join(f"{_e(k)} · {_e(v)}" for k, v in rows if v)
 
 
+#: Human label for the engagement type slug (``agent.assessmentType``). Falls back to
+#: a title-cased form of the slug for any value not listed.
+_ASSESSMENT_TYPE_LABELS: dict[str, str] = {
+    "external-compliance-control-assessment": "External Compliance & Control Assessment",
+    "external-security-assessment": "External Security Assessment",
+}
+
+
+def _assessment_type_label(slug: Any) -> str:
+    s = str(slug or "").strip()
+    if not s:
+        return ""
+    return _ASSESSMENT_TYPE_LABELS.get(s, s.replace("-", " ").replace("_", " ").title())
+
+
 def _cover(doc: dict[str, Any], *, tier: str, document: str, brand: dict[str, Any]) -> str:
     report = doc.get("report", {}) or {}
-    scope = report.get("scope", {}) or {}
     client = (report.get("client") or {}).get("name")
+    # F4.4 — the cover drops the Client:/Domain:/Completed: labels. One assessment line
+    # ({name} | {type label}), the client name and the formatted date stand on their own.
+    type_label = _assessment_type_label((doc.get("agent") or {}).get("assessmentType"))
+    assess_name = _e(report.get("assessmentName"))
+    assess_line = (
+        f"{assess_name} <span class='sep'>|</span> {_e(type_label)}" if type_label else assess_name
+    )
+    completed = _fmt_date(report.get("completedAt"))
     return f"""
 <section class="cover">
   <div class="top">
@@ -183,16 +205,18 @@ def _cover(doc: dict[str, Any], *, tier: str, document: str, brand: dict[str, An
     <div class="doc-sub">{_e(_DOC_TITLE.get(document, document))}</div>
     <div class="tier-badge">{_e(_TIER_BADGE.get(tier, tier.title()))}</div>
     <div class="meta">
-      <div>{_e(report.get('assessmentName'))}</div>
-      <div><b>Client:</b> {_e(client)}</div>
-      <div><b>Domain:</b> {_e(scope.get('domain'))}</div>
-      <div><b>Completed:</b> {_e(report.get('completedAt'))}</div>
+      <div class="assess">{assess_line}</div>
+      <div class="client">{_e(client)}</div>
+      <div class="date">{_e(completed)}</div>
     </div>
   </div>
   <div class="bottom">
     <svg class="wave" aria-hidden="true" viewBox="0 0 600 400" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
-      <path d="M0,120 C150,60 300,180 600,100 L600,400 L0,400 Z" fill="rgba(255,255,255,0.06)"/>
-      <path d="M0,200 C180,140 360,260 600,180 L600,400 L0,400 Z" fill="rgba(255,255,255,0.05)"/>
+      <path d="M0,74 C120,30 240,118 360,86 C480,54 540,96 600,78 L600,400 L0,400 Z" fill="rgba(212,204,252,0.16)"/>
+      <path d="M0,132 C140,86 280,172 420,138 C500,118 560,150 600,138 L600,400 L0,400 Z" fill="rgba(168,85,247,0.18)"/>
+      <path d="M0,196 C160,150 320,236 480,198 C540,184 580,206 600,198 L600,400 L0,400 Z" fill="rgba(98,71,193,0.30)"/>
+      <path d="M0,262 C170,222 330,300 500,264 C550,254 580,268 600,262 L600,400 L0,400 Z" fill="rgba(44,45,132,0.55)"/>
+      <path d="M0,322 C180,290 360,352 600,320 L600,400 L0,400 Z" fill="rgba(23,24,80,0.92)"/>
     </svg>
     <div class="content">
       <div class="logo">{_e(brand.get('company'))}</div>
