@@ -105,15 +105,24 @@ p,td,li,a,h1,h2,h3,.callout,.fmeta,.block-label,.toplist li,.short-row .sdesc,
 body{font-family:var(--font);color:var(--ink-body);font-size:var(--fs-body);line-height:1.48;
   background:#eef1f6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
 
+/* F4.3 — the footer lives ONLY in the @page margin boxes (Chromium honours them in
+   page.pdf()); the in-flow .doc-footer was a redundant second footer and is gone.
+   font-family MUST be set here or the page-number counter falls back to a serif (that
+   leaked LiberationSerif into pdffonts — F4.1). */
 @page{size:A4 portrait;margin:18mm 17mm 20mm;
-  @bottom-left{content:"__RGN_FOOTER__";font-size:var(--fs-footer);color:#475569;}
-  @bottom-right{content:counter(page);font-size:var(--fs-footer);color:#475569;}
+  @bottom-left{content:"__RGN_FOOTER__";font-family:var(--font);font-size:var(--fs-footer);color:#475569;}
+  @bottom-right{content:counter(bd);font-family:var(--font);font-size:var(--fs-footer);color:#475569;}
 }
-@page cover{margin:0;}
+/* F4.3 — Chromium ignores `counter-reset: page`, so the body uses its own custom
+   counter `bd` incremented per body page: the numbered sequence restarts at 1 after the
+   unnumbered cover (which neither increments nor prints a number). */
+@page body{counter-increment:bd;}
+@page cover{margin:0;@bottom-left{content:none;}@bottom-right{content:none;}}
 
-/* Screen: a centred A4 "sheet" with a soft shadow; print: edge to edge. */
+/* Screen: a centred A4 "sheet" with a soft shadow; print: edge to edge. The body
+   content is the `body` named page (F4.3 — custom page-number counter restarts at 1). */
 .screen-wrap{max-width:210mm;margin:0 auto 18mm;padding:16mm 20mm;background:#fff;
-  box-shadow:0 1px 3px rgba(15,23,42,.08),0 12px 40px rgba(15,23,42,.10);}
+  box-shadow:0 1px 3px rgba(15,23,42,.08),0 12px 40px rgba(15,23,42,.10);page:body;}
 
 h1{font-size:26pt;font-weight:800;color:var(--ink);margin:0 0 6pt;line-height:1.14;letter-spacing:-.01em;}
 h2{font-size:var(--fs-h2);font-weight:700;color:var(--heading);margin:22pt 0 9pt;line-height:1.2;}
@@ -184,6 +193,10 @@ hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
 .pill.info,.pill.informational{background:var(--sev-info-bg);color:var(--sev-info-tx);}
 
 /* Charts ----------------------------------------------------------------- */
+/* F4.1 — SVG <text> has no inherited font-family in Chromium, so the donut/gauge
+   numerals fell back to Liberation Serif and that face leaked into pdffonts. Pin every
+   chart label to the report sans so only Inter + JetBrains Mono are ever embedded. */
+svg text{font-family:var(--font);}
 .charts{display:flex;gap:26pt;align-items:center;flex-wrap:wrap;margin:12pt 0;}
 .charts .donut-wrap{flex:0 0 auto;}
 .legend{font-size:9pt;color:var(--ink-2);}
@@ -281,11 +294,6 @@ ul.cols2 li{break-inside:avoid;}
 .toc li{margin:4pt 0;border-bottom:1px dotted var(--line);padding-bottom:3pt;}
 .toc .pg{float:right;color:var(--muted);}
 .section{page-break-inside:auto;}
-
-/* Document footer (in-flow, so it also appears in Chromium PDFs where
-   @page margin-boxes are not honoured). */
-.doc-footer{margin-top:22pt;padding-top:9pt;border-top:1px solid var(--line);
-  font-size:7.5pt;color:var(--muted);display:flex;justify-content:space-between;gap:12pt;}
 
 /* Print refinements ------------------------------------------------------ */
 @media print{

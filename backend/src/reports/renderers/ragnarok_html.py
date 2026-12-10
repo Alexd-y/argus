@@ -1217,12 +1217,8 @@ def render_document_html(
     # matches <thead>. Safe on `body` alone: base64 font data lives in <style>.
     body = re.sub(r"<th(?=[\s>])(?![^>]*\sscope=)", '<th scope="col"', body)
     meta_tags, title = _pdf_head_metadata(doc, document, brand)
-    footer = (
-        '<div class="doc-footer">'
-        f"<span>{_e(brand.get('footer'))}</span>"
-        f"<span>{_e(_DOC_TITLE.get(document, document))} · {_e(_TIER_BADGE.get(tier, tier.title()))}</span>"
-        "</div>"
-    )
+    # F4.3 — no in-flow footer: the footer is the @page margin box (product by company ·
+    # Confidential on the left, page number on the right), honoured by Chromium.
     # C-29 / F0.5 — redact any leaked internal storage key to its basename (parity
     # with every legacy client-facing renderer). CSS is static and path-free, so this
     # only ever shortens an internal object key that slipped into finding text.
@@ -1233,7 +1229,7 @@ def render_document_html(
 {meta_tags}
 <style>{_css(brand.get('footer'))}</style></head>
 <body>{_cover(doc, tier=tier, document=document, brand=brand)}
-<main class="screen-wrap">{body}{footer}</main></body></html>""")
+<main class="screen-wrap">{body}</main></body></html>""")
 
 
 def _pdf_head_metadata(
