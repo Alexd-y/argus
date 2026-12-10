@@ -212,21 +212,45 @@ def _ip_of(item: Any) -> str | None:
     return None
 
 
-def _subdomains_block(
-    recon: dict[str, Any], domain: str
-) -> tuple[dict[str, Any] | None, int]:
+def _web_tested_subdomain_hosts(recon: dict[str, Any]) -> set[str]:
+    """Lower-cased hostnames a bounded per-subdomain web probe actually tested.
+
+    REAL-VAL-07: a subdomain is only "tested" when a check ran against it; the
+    recon pipeline records the probed hosts under ``security_headers_subdomains``
+    (host → result). Absence means discovered-only, never implied-tested.
+    """
+    tested: set[str] = set()
+    probe = recon.get("security_headers_subdomains")
+    if isinstance(probe, dict):
+        for host in probe:
+            h = str(host).strip().lower()
+            if h:
+                tested.add(h)
+    return tested
+
+
+def _subdomains_block(recon: dict[str, Any], domain: str) -> tuple[dict[str, Any] | None, int]:
     hosts: list[dict[str, Any]] = []
     seen: set[str] = set()
+    tested_hosts = _web_tested_subdomain_hosts(recon)
     for item in recon.get("pipeline_subdomains") or []:
         host = _host_of(item)
         if not host or host in seen:
             continue
         seen.add(host)
+        ports: list[str] = []
+        if isinstance(item, dict):
+            for p in item.get("ports") or []:
+                ps = str(p).strip()
+                if ps and ps not in ports:
+                    ports.append(ps)
         hosts.append(
             {
                 "hostname": host,
                 "ipAddress": _ip_of(item),
                 "source": item.get("source") if isinstance(item, dict) else None,
+                "ports": ports,
+                "tested": host in tested_hosts,
             }
         )
     if not hosts:
@@ -251,9 +275,7 @@ def _finding_host(finding: Any) -> str | None:
     return None
 
 
-def _hosts_assessed(
-    recon: dict[str, Any], report_data: Any, domain: str
-) -> int | None:
+def _hosts_assessed(recon: dict[str, Any], report_data: Any, domain: str) -> int | None:
     hosts: set[str] = set()
     if domain:
         hosts.add(domain)
@@ -288,9 +310,7 @@ def _tier_payload(tier: str, tc: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _minimal_context(
-    target: Any, tenant_overrides: dict[str, Any] | None
-) -> dict[str, Any]:
+def _minimal_context(target: Any, tenant_overrides: dict[str, Any] | None) -> dict[str, Any]:
     """Fail-soft context for when the full build raises unexpectedly, so a live
     download or email render degrades (names + brand, no scan facts) instead of
     breaking.
@@ -301,9 +321,7 @@ def _minimal_context(
     return {
         "domain": domain,
         "clientName": client_name,
-        "assessmentName": f"{domain} External Assessment"
-        if domain
-        else "External Assessment",
+        "assessmentName": f"{domain} External Assessment" if domain else "External Assessment",
         "initiatedBy": brand["company"],
         "startedAt": None,
         "completedAt": None,
@@ -428,9 +446,7 @@ async def _build_ragnarok_context(
     brand = report_brand(client=client_name, overrides=tenant_overrides)
 
     recon = _recon_summary(tc)
-    subdomains, subs_count = (
-        _subdomains_block(recon, domain) if tier == "valhalla" else (None, 0)
-    )
+    subdomains, subs_count = _subdomains_block(recon, domain) if tier == "valhalla" else (None, 0)
     if not subs_count:
         subs_count = len(
             {h for h in (_host_of(i) for i in (recon.get("pipeline_subdomains") or [])) if h}

@@ -580,16 +580,17 @@ def _md_assets_appendix_body(doc: dict[str, Any], tier: str) -> list[str]:  # no
         )
     if not hosts:
         return out or ["No assets enumerated.", ""]
-    out.append("| Host | IP | Ports / services | Findings | Max severity | Source |")
-    out.append("| --- | --- | --- | --- | --- | --- |")
+    out.append("| Host | IP | Ports / services | Findings | Max severity | Tested | Source |")
+    out.append("| --- | --- | --- | --- | --- | --- | --- |")
     for h in hosts:
         ports = ", ".join(str(p) for p in (h.get("ports") or [])) or "—"
         maxsev = h.get("maxSeverity")
         maxsev_txt = maxsev.upper() if maxsev else "—"
+        tested_txt = "Tested" if h.get("tested") else "Discovered only"
         out.append(
             f"| {_esc_inline(h.get('host'))} | {_esc_inline(h.get('ipAddress') or '—')} "
             f"| {_esc_inline(ports)} | {h.get('findings') or 0} | {maxsev_txt} "
-            f"| {_esc_inline(h.get('source') or '—')} |"
+            f"| {tested_txt} | {_esc_inline(h.get('source') or '—')} |"
         )
     out.append("")
     return out

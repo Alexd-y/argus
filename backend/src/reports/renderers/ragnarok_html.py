@@ -1296,7 +1296,7 @@ def _assets_appendix_body(doc: dict[str, Any]) -> str:
         return intro or "<p>No assets enumerated.</p>"
     head = (
         "<tr><th>Host</th><th>IP</th><th>Ports / services</th><th>Findings</th>"
-        "<th>Max severity</th><th>Source</th></tr>"
+        "<th>Max severity</th><th>Tested</th><th>Source</th></tr>"
     )
     rows = "".join(
         "<tr>"
@@ -1305,6 +1305,7 @@ def _assets_appendix_body(doc: dict[str, Any]) -> str:
         f"<td class='mono'>{_e(', '.join(h.get('ports') or []) or '—')}</td>"
         f"<td>{_e(h.get('findings') or 0)}</td>"
         f"<td>{_sev_pill_or_dash(h.get('maxSeverity'))}</td>"
+        f"<td>{'Tested' if h.get('tested') else 'Discovered only'}</td>"
         f"<td>{_e(h.get('source') or '—')}</td>"
         "</tr>"
         for h in hosts

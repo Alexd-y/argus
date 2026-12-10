@@ -743,6 +743,10 @@ def _attack_surface(
                 "findings": 0,
                 "maxSeverity": None,
                 "source": "finding",
+                # REAL-VAL-07: honest tested state — a host with a finding was
+                # actively tested; a discovered-only subdomain stays False until a
+                # per-host probe marks it tested.
+                "tested": False,
             },
         )
 
@@ -752,6 +756,7 @@ def _attack_surface(
         if not host:
             continue
         e = _entry(str(host))
+        e["tested"] = True
         sev = fb.get("ragnarok", {}).get("severity")
         if sev in e["bySeverity"]:
             e["bySeverity"][sev] += 1
@@ -772,6 +777,8 @@ def _attack_surface(
             e = _entry(str(hn))
             if e["findings"] == 0:
                 e["source"] = "subdomain"
+            if bool(h.get("tested")):
+                e["tested"] = True
             if not e["ipAddress"] and h.get("ipAddress"):
                 e["ipAddress"] = h.get("ipAddress")
             for p in _as_list(h.get("ports")):
