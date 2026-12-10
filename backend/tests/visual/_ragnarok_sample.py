@@ -99,7 +99,15 @@ def _finding_from_ragnarok(raw: dict[str, Any]) -> FixtureFinding:
         recommendation=rem.get("solution"),
         reproducible_steps="\n".join(str(s) for s in (rem.get("steps") or [])),
         references=list(rem.get("references") or []),
-        owner_team=rem.get("suggestedOwner"),
+        # VAL-ID-20 — carry the sample's stored identity so the visual replay
+        # reproduces the reference category/type/id exactly (the renderer honours an
+        # explicit RGN id and category); the mapping would otherwise re-derive them.
+        category=rg.get("category"),
+        weakness_type=rg.get("weaknessType"),
+        weakness_id=rg.get("weaknessId"),
+        # FA-M06 — do NOT pass owner_team. suggested_owner must derive the owner from
+        # the category + asset/keyword rules (proven against all 55 findings by
+        # test_ragnarok_sample_oracle); feeding it here would mask a regression.
         acceptance_criteria=rem.get("validation"),
         verification_command=rem.get("validation"),
         affected_asset=tgt.get("resource") or tgt.get("host"),
