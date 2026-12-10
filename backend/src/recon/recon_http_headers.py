@@ -320,28 +320,47 @@ def _ensure_https_url(target: str) -> str:
 # not a globally-routable public unicast IP — enforced again on each redirect hop.
 
 
+_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _addrs_to_check(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """The address itself plus any IPv4 it embeds (IPv4-mapped / 6to4 / NAT64).
+
+    An attacker can smuggle a private IPv4 past an IPv6 check by wrapping it — so
+    every embedded form is extracted and judged too, not just the outer address.
+    """
+    out: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        for embedded in (ip.ipv4_mapped, ip.sixtofour):
+            if embedded is not None:
+                out.append(embedded)
+        if ip in _NAT64_NET:
+            out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return out
+
+
 def _ip_is_public(ip_text: str) -> bool:
     """True only for a globally-routable public unicast address.
 
-    Rejects loopback, link-local (incl. cloud IMDS ``169.254.169.254``), private
-    (RFC1918 / IPv6 ULA), reserved, multicast and unspecified addresses; an
-    IPv4-mapped IPv6 address is judged by its embedded IPv4 form.
+    Uses ``is_global`` as an *allowlist* (not a denylist) — so private, loopback,
+    link-local (incl. cloud IMDS ``169.254.169.254``), reserved, CGNAT
+    (``100.64.0.0/10``), TEST-NET and benchmarking ranges are all rejected by
+    construction. Multicast / unspecified are denied explicitly as belt-and-
+    suspenders, and any IPv4 embedded in an IPv6 address (mapped / 6to4 / NAT64)
+    must pass the same bar.
     """
     try:
         ip = ipaddress.ip_address((ip_text or "").strip())
     except ValueError:
         return False
-    mapped = getattr(ip, "ipv4_mapped", None)
-    if mapped is not None:
-        ip = mapped
-    return not (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-    )
+    for candidate in _addrs_to_check(ip):
+        if not candidate.is_global:
+            return False
+        if candidate.is_multicast or candidate.is_unspecified:
+            return False
+    return True
 
 
 def _resolve_host_addresses(host: str) -> list[str]:
@@ -379,15 +398,26 @@ def _host_is_public(host: str) -> bool:
 
 class _PublicIpOnlyTransport(httpx.AsyncHTTPTransport):
     """httpx transport that refuses any request whose host does not resolve
-    exclusively to public IPs. httpx re-dispatches every redirect hop through the
-    transport, so this validates the initial request *and* each hop — closing the
-    redirect-to-internal SSRF vector that ``follow_redirects=True`` would open.
+    exclusively to public IPs, then **pins** the connection to a validated IP.
+
+    Resolving once and connecting to that exact IP closes the DNS-rebinding /
+    TOCTOU window: a low-TTL flip between our check and the socket connect cannot
+    swap in an internal address, because httpcore connects to the literal IP we
+    wrote into the URL (no second lookup). The original hostname is preserved as
+    the ``Host`` header and TLS SNI so vhost selection still works. Guarded clients
+    run with ``follow_redirects=False``, so there is no redirect hop to re-pin.
     """
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host or ""
-        if not await asyncio.to_thread(_host_is_public, host):
+        original_host = request.url.host or ""
+        addrs = await asyncio.to_thread(_resolve_host_addresses, original_host)
+        if not addrs or not all(_ip_is_public(a) for a in addrs):
             raise httpx.ConnectError("ssrf_blocked_nonpublic_host", request=request)
+        pinned = addrs[0]
+        request.url = request.url.copy_with(host=pinned)
+        extensions = dict(request.extensions or {})
+        extensions.setdefault("sni_hostname", original_host)
+        request.extensions = extensions
         return await super().handle_async_request(request)
 
 
@@ -426,7 +456,11 @@ async def collect_security_headers(
         try:
             client_kwargs: dict[str, Any] = {
                 "timeout": httpx.Timeout(_REQUEST_TIMEOUT),
-                "follow_redirects": True,
+                # Guarded probes do NOT follow redirects: a 3xx to an internal
+                # address would otherwise re-open the SSRF vector, and not
+                # following keeps the IP-pinned request URL from corrupting any
+                # relative-redirect base. The apex path keeps redirect-following.
+                "follow_redirects": not ssrf_guard,
                 "verify": False,
                 "headers": {"User-Agent": _USER_AGENT},
             }

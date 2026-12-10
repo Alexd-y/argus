@@ -111,11 +111,37 @@ def test_ip_is_public_classifies_ranges():
     assert rh._ip_is_public("172.16.0.1") is False
     assert rh._ip_is_public("0.0.0.0") is False  # unspecified
     assert rh._ip_is_public("224.0.0.1") is False  # multicast
+    assert rh._ip_is_public("100.64.0.1") is False  # CGNAT (is_global allowlist catches it)
+    assert rh._ip_is_public("192.0.2.1") is False  # TEST-NET-1
     assert rh._ip_is_public("::1") is False  # IPv6 loopback
     assert rh._ip_is_public("fd00::1") is False  # IPv6 ULA (private)
     assert rh._ip_is_public("fe80::1") is False  # IPv6 link-local
     assert rh._ip_is_public("::ffff:10.0.0.5") is False  # IPv4-mapped private
+    assert rh._ip_is_public("2002:0a00:0005::1") is False  # 6to4-embedded RFC1918
+    assert rh._ip_is_public("64:ff9b::0a00:0005") is False  # NAT64-embedded RFC1918
     assert rh._ip_is_public("not-an-ip") is False
+
+
+def test_guard_transport_pins_to_validated_ip(monkeypatch):
+    """The guard rewrites the connection to a validated IP but keeps Host + SNI."""
+    import httpx
+
+    monkeypatch.setattr(rh, "_resolve_host_addresses", lambda host: ["93.184.216.34"])
+
+    seen: dict[str, object] = {}
+
+    async def fake_super(self, request):
+        seen["url_host"] = request.url.host
+        seen["host_header"] = request.headers.get("host")
+        seen["sni"] = request.extensions.get("sni_hostname")
+        return httpx.Response(200, headers={"server": "nginx"}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", fake_super)
+    res = asyncio.run(rh.collect_security_headers("sub.example.com", ssrf_guard=True))
+    assert res.status_code == 200
+    assert seen["url_host"] == "93.184.216.34"  # pinned to the validated IP (no re-lookup)
+    assert seen["host_header"] == "sub.example.com"  # original hostname preserved
+    assert seen["sni"] == "sub.example.com"  # TLS SNI kept for correct vhost
 
 
 def test_host_is_public_fails_closed(monkeypatch):
