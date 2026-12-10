@@ -245,6 +245,24 @@ tr{break-inside:avoid;}
 /* Finding cards ---------------------------------------------------------- */
 .finding{border:1px solid var(--line);border-radius:12px;padding:14pt 16pt;margin:12pt 0;
   break-inside:avoid;background:#fff;}
+/* F4.9 — Full Report cards have NO box: a hairline separates them and there is no forced
+   page break per card. Sub-blocks avoid breaking; a block heading never ends a page. */
+.finding.full{border:none;border-radius:0;border-top:1px solid var(--line);
+  padding:15pt 0 11pt;margin:0;break-inside:auto;background:transparent;}
+.finding.full:first-of-type{border-top:none;}
+.finding.full .block-label{break-after:avoid;margin:12pt 0 4pt;}
+.finding.full .fhead{margin-bottom:3pt;}
+.finding.full p{margin:0 0 8pt;}
+.finding.full .callout,.finding.full .ownerbox,.finding.full .proof,
+.finding.full .reflist,.finding.full table{break-inside:avoid;}
+/* F4.9 — critical/high summary callout; the Details impact paragraph; bulleted,
+   bold references with an external-link glyph. */
+.fcallout{margin:8pt 0;}
+.finding .impact{color:var(--ink-2);}
+.reflist{list-style:disc;margin:4pt 0 7pt 1.2em;padding:0;}
+.reflist li{margin:2.5pt 0;font-size:9pt;}
+.extlink{color:var(--accent);font-weight:400;}
+.proof .evref,.evref{font-size:8.5pt;color:var(--ink-2);margin:0 0 4pt;}
 .finding .fhead{display:flex;justify-content:space-between;align-items:flex-start;gap:14pt;}
 /* F4.16 — min-width:0 lets the title column shrink so a 300-char URL wraps instead of
    shoving the severity pill off the page; the pill column never shrinks. */
@@ -299,7 +317,9 @@ ul.cols2 li{break-inside:avoid;}
 @media print{
   body{background:#fff;}
   .screen-wrap{box-shadow:none;margin:0 auto;padding:0;max-width:none;}
-  .finding.sev-critical,.finding.sev-high{break-before:page;}
+  /* F4.10 — in Fix Actions (compact) each critical/high card starts a page; F4.9 — the
+     Full Report has NO forced page break per card (cards flow with hairlines). */
+  .finding.compact.sev-critical,.finding.compact.sev-high{break-before:page;}
   h2,h3{break-after:avoid;}
 }
 """

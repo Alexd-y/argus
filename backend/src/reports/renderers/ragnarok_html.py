@@ -85,6 +85,14 @@ def _ref_html(x: Any) -> str:
     return f'<a href="{_e(safe)}" rel="noopener noreferrer">{label}</a>' if safe else label
 
 
+def _ref_li(x: Any) -> str:
+    """F4.9 — one reference as a bold link with a trailing external-link glyph (↗, which
+    Inter carries, so no serif fallback). Plain text keeps the glyph off."""
+    if isinstance(x, dict) and _safe_url(str(x.get("url") or "")):
+        return f'<li><b>{_ref_html(x)} <span class="extlink">↗</span></b></li>'
+    return f"<li><b>{_ref_html(x)}</b></li>"
+
+
 def _css(footer_text: str | None = None) -> str:
     """Inline stylesheet — packaged with the renderer so it can never be missing
     (see :mod:`src.reports.renderers.ragnarok_css`). ``footer_text`` carries the
@@ -157,10 +165,20 @@ def _affected_table(target: dict[str, Any] | None, r: dict[str, Any]) -> str:
     )
 
 
+def _fmt_score(score: Any) -> str:
+    """F4.9 — render a risk score as a whole number when it is integral (``9`` not
+    ``9.0``), else one decimal. Non-numeric falls back to the raw value."""
+    try:
+        v = float(score)
+    except (TypeError, ValueError):
+        return str(score) if score is not None else ""
+    return str(int(v)) if v == int(v) else f"{v:.1f}"
+
+
 def _pill(r: dict[str, Any]) -> str:
     sev = str(r.get("severity", "info")).lower()
     score = r.get("riskScore")
-    label = sev.upper() + (f" {score}" if score is not None else "")
+    label = sev.upper() + (f" {_fmt_score(score)}" if score is not None else "")
     return f'<span class="pill {_e(sev)}">{_e(label)}</span>'
 
 
@@ -420,14 +438,16 @@ def _owner_table(doc: dict[str, Any], *, show_start: bool) -> str:
     return f'<table class="owner-table"><thead>{head}</thead><tbody>{"".join(rows)}</tbody></table>'
 
 
-def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
+def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_total: int = 0) -> str:
     r = f.get("ragnarok", {}) or {}
     locked = bool((f.get("metadata", {}) or {}).get("labels", {}).get("locked"))
     sev = str(r.get("severity", "info")).lower()
+    variant = "compact" if compact else "full"
     head = (
         f'<div class="fhead"><div><h3 class="ftitle">{_e(r.get("weaknessId"))}: '
         f'{_e(r.get("title"))}</h3>'
-        f'<div class="fmeta">{_e(r.get("weaknessType"))} · {_e(r.get("category"))}</div></div>'
+        f'<div class="fmeta">{_e(r.get("weaknessId"))} · {_e(r.get("weaknessType"))} · '
+        f'{_e(r.get("category"))}</div></div>'
         f"<div>{_pill(r)}</div></div>"
     )
     if locked:
@@ -436,11 +456,42 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
             f'<div class="locked">Available in {_e(nxt)}: evidence, impact and step-by-step fix.'
             f'<br/><span class="cta">Upgrade to see the full writeup →</span></div>'
         )
-        return f'<div class="finding sev-{_e(sev)}">{head}{body}</div>'
+        return f'<div class="finding {variant} sev-{_e(sev)}">{head}{body}</div>'
 
     parts = [head]
+    # F4.9 — critical/high open with a lavender callout (one-sentence summary + the
+    # remediation-share line); medium and below instead carry a compact chip row.
+    if not compact:
+        if sev in ("critical", "high"):
+            lines = []
+            if r.get("summary"):
+                lines.append(f"<p>{_e(r.get('summary'))}</p>")
+            if crit_high_total:
+                pct = round(100 / crit_high_total)
+                lines.append(
+                    f"<p>Remediating this weakness would address {pct}% of critical and "
+                    f"high severity findings.</p>"
+                )
+            if lines:
+                parts.append(f'<div class="callout fcallout">{"".join(lines)}</div>')
+        else:
+            aa = r.get("affectedAssets")
+            owner_chip = r.get("suggestedOwner") or (f.get("remediation") or {}).get(
+                "suggestedOwner"
+            )
+            chips = [
+                f'<span class="chip">Risk Score {_e(_fmt_score(r.get("riskScore")))}</span>',
+                f'<span class="chip">Confidence {_e((r.get("confidence") or "—").title())}</span>',
+                f'<span class="chip">Affected Assets {_e(aa if aa is not None else "—")}</span>',
+            ]
+            if owner_chip:
+                chips.append(f'<span class="chip">Owner {_e(owner_chip)}</span>')
+            parts.append(f'<div class="chips">{"".join(chips)}</div>')
     if r.get("description"):
         parts.append(f'<div class="block-label">Details</div><p>{_e(r.get("description"))}</p>')
+    # F4.9 — the impact paragraph follows the description inside Details (full cards only).
+    if not compact and r.get("impact"):
+        parts.append(f'<p class="impact">{_e(r.get("impact"))}</p>')
     rem = f.get("remediation") or {}
     if rem.get("solution"):
         parts.append(f'<div class="block-label">Mitigation</div><p>{_e(rem.get("solution"))}</p>')
@@ -452,8 +503,9 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
         parts.append(f"<ol>{lis}</ol>")
     refs = rem.get("references") or []
     if refs:
-        links = ", ".join(_ref_html(x) for x in refs)
-        parts.append(f'<div class="block-label">References</div><p>{links}</p>')
+        # F4.9 — references as a bulleted list of bold links with an external-link glyph.
+        lis = "".join(_ref_li(x) for x in refs)
+        parts.append(f'<div class="block-label">References</div><ul class="reflist">{lis}</ul>')
     # Affected Asset table (DES-FR-13) — after References, before Proof.
     parts.append(_affected_table(f.get("target"), r))
     # Proof (REAL-RR-02 / TIER-ALL-06): evidence sentence + a mono key/value block
@@ -466,6 +518,13 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
     method = ev.get("assessmentMethod") or []
     http = ev.get("http") or []
     proof_parts: list[str] = []
+    # F4.9 — "Evidence against {url}" header (the URL the evidence was collected against;
+    # NEVER the internal collector/tool name in f["source"], which must not leak).
+    proof_url = matched or (f.get("target") or {}).get("url")
+    if not compact and proof_url:
+        proof_parts.append(
+            f'<p class="evref">Evidence against <span class="mono">{_e(proof_url)}</span></p>'
+        )
     if summary:
         proof_parts.append(f"<p>{_e(summary)}</p>")
     if not compact:
@@ -478,9 +537,13 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
             kv.append("method: " + ", ".join(str(m) for m in method))
         if kv:
             proof_parts.append(f'<div class="proof">{_e(chr(10).join(kv))}</div>')
-        if http:
-            body = "\n".join(str(b)[:1500] for b in http)
-            proof_parts.append(f'<div class="proof">{_e(body)}</div>')
+        for raw in http:
+            s = str(raw)
+            clipped = s[:1500]
+            # F4.9 — mark truncation so a reader knows the evidence was cut, not complete.
+            if len(s) > 1500:
+                clipped += "\n… (truncated)"
+            proof_parts.append(f'<div class="proof">{_e(clipped)}</div>')
     if proof_parts:
         parts.append('<div class="block-label">Proof</div>')
         parts.extend(proof_parts)
@@ -517,7 +580,7 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
             f"<div><b>Suggested owner</b><br/>{_e(owner or '—')}</div>"
             f"{validation_cell}</div>"
         )
-    return f'<div class="finding sev-{_e(sev)}">{"".join(parts)}</div>'
+    return f'<div class="finding {variant} sev-{_e(sev)}">{"".join(parts)}</div>'
 
 
 def _short_finding_row(f: dict[str, Any]) -> str:
@@ -563,6 +626,13 @@ def _render_findings_region(
     panel per severity group (F3.7). Findings arrive severity-sorted, so each
     severity's short findings form one contiguous block."""
     out: list[str] = []
+    # F4.9 — the "address N% of critical and high" line divides by the number of
+    # critical+high findings in this document.
+    crit_high_total = sum(
+        1
+        for f in findings
+        if str((f.get("ragnarok") or {}).get("severity", "")).lower() in ("critical", "high")
+    )
     i, n = 0, len(findings)
     while i < n:
         f = findings[i]
@@ -581,7 +651,9 @@ def _render_findings_region(
             out.append(_short_group_panel(sev, len(group), tier, pricing_url))
             out.append("</div>")
         else:
-            out.append(_finding_card(f, tier=tier, compact=compact))
+            out.append(
+                _finding_card(f, tier=tier, compact=compact, crit_high_total=crit_high_total)
+            )
             i += 1
     return "".join(out)
 
