@@ -86,6 +86,11 @@ _RAGNAROK_CSS = r"""
   --sev-critical-tx:#b91c1c; --sev-high-tx:#c2410c; --sev-medium-tx:#b45309;
   --sev-low-tx:#1d4ed8; --sev-info-tx:#475569;
   --cover-1:#171850; --cover-2:#2c2d84; --cover-3:#6247c1; --cover-glow:#d4ccfc;
+  /* F4.2 — body copy is a dark slate; only headings and emphasised values are ink. */
+  --ink-body:#334155;
+  /* F4.2 — type scale (single source of truth for every font-size in the report). */
+  --fs-body:9.2pt; --fs-h2:15pt; --fs-h3:12.5pt; --fs-table:8.2pt; --fs-th:7.4pt;
+  --fs-pill:7pt; --fs-callout:8pt; --fs-footer:7.5pt; --fs-small:7pt;
   --font:'Inter',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
   --mono:'JetBrains Mono',ui-monospace,'DejaVu Sans Mono',Menlo,Consolas,monospace;
 }
@@ -97,12 +102,12 @@ html,body{margin:0;padding:0;}
    (ID / severity columns only). */
 p,td,li,a,h1,h2,h3,.callout,.fmeta,.block-label,.toplist li,.short-row .sdesc,
 .meta-grid .v,.kpi .n,.legend,.endmark,.caveat{overflow-wrap:anywhere;word-break:normal;}
-body{font-family:var(--font);color:var(--ink);font-size:10pt;line-height:1.5;
+body{font-family:var(--font);color:var(--ink-body);font-size:var(--fs-body);line-height:1.48;
   background:#eef1f6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
 
-@page{size:A4 portrait;margin:18mm 20mm;
-  @bottom-left{content:"__RGN_FOOTER__";font-size:7pt;color:#94a3b8;}
-  @bottom-right{content:counter(page);font-size:7pt;color:#94a3b8;}
+@page{size:A4 portrait;margin:18mm 17mm 20mm;
+  @bottom-left{content:"__RGN_FOOTER__";font-size:var(--fs-footer);color:#475569;}
+  @bottom-right{content:counter(page);font-size:var(--fs-footer);color:#475569;}
 }
 @page cover{margin:0;}
 
@@ -111,10 +116,14 @@ body{font-family:var(--font);color:var(--ink);font-size:10pt;line-height:1.5;
   box-shadow:0 1px 3px rgba(15,23,42,.08),0 12px 40px rgba(15,23,42,.10);}
 
 h1{font-size:26pt;font-weight:800;color:var(--ink);margin:0 0 6pt;line-height:1.14;letter-spacing:-.01em;}
-h2{font-size:17pt;font-weight:700;color:var(--heading);margin:22pt 0 9pt;line-height:1.2;}
+h2{font-size:var(--fs-h2);font-weight:700;color:var(--heading);margin:22pt 0 9pt;line-height:1.2;}
 h2 .num{color:var(--accent);font-weight:800;margin-right:.45em;}
-h3{font-size:12.5pt;font-weight:700;color:var(--heading);margin:14pt 0 6pt;}
-p{margin:0 0 7pt;}
+h3{font-size:var(--fs-h3);font-weight:700;color:var(--heading);margin:14pt 0 6pt;}
+/* F4.2 — a heading that opens a section (i.e. starts a page after a break) carries no
+   top margin, so it sits flush to the top print margin instead of dropping down. */
+.section:first-child>h2,.section>h2:first-child{margin-top:0;}
+strong,b,.meta-grid .v{color:var(--ink);}
+p{margin:0 0 7pt;color:var(--ink-body);}
 a{color:var(--accent);text-decoration:none;}
 a:hover{text-decoration:underline;}
 small,.muted{color:var(--muted);}
@@ -150,7 +159,7 @@ hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
 .card{border:1px solid var(--line);border-radius:12px;padding:13pt 16pt;margin:11pt 0;background:#fff;}
 .panel{background:var(--panel);border-radius:10px;padding:10pt 13pt;margin:9pt 0;}
 .callout{background:var(--panel);border-left:3px solid var(--accent);border-radius:8px;
-  padding:9pt 13pt;margin:10pt 0;font-size:9pt;color:var(--ink-2);}
+  padding:9pt 13pt;margin:10pt 0;font-size:var(--fs-callout);color:var(--ink-2);}
 .meta-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11pt 18pt;}
 .meta-grid .k{font-size:7.5pt;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:1pt;}
 .meta-grid .v{font-size:10.5pt;font-weight:600;color:var(--ink);}
@@ -163,7 +172,7 @@ hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
 .kpi .l{font-size:8pt;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-top:6pt;}
 
 /* Severity pills --------------------------------------------------------- */
-.pill{display:inline-block;padding:2.5pt 9pt;border-radius:999px;font-size:8pt;font-weight:700;
+.pill{display:inline-block;padding:2.5pt 9pt;border-radius:999px;font-size:var(--fs-pill);font-weight:700;
   letter-spacing:.04em;text-transform:uppercase;white-space:nowrap;}
 .pill.critical{background:var(--sev-critical-bg);color:var(--sev-critical-tx);}
 .pill.high{background:var(--sev-high-bg);color:var(--sev-high-tx);}
@@ -194,9 +203,9 @@ hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
 .gauge p{flex:1 1 220pt;min-width:200pt;font-size:9pt;color:var(--ink-2);margin:0;}
 
 /* Tables ----------------------------------------------------------------- */
-table{width:100%;border-collapse:collapse;font-size:8.8pt;margin:9pt 0;}
+table{width:100%;border-collapse:collapse;font-size:var(--fs-table);margin:9pt 0;}
 th{background:var(--panel-2);text-align:left;font-weight:700;color:var(--ink-2);
-  padding:6.5pt 9pt;border-bottom:1.5px solid var(--line);font-size:7.5pt;text-transform:uppercase;letter-spacing:.05em;}
+  padding:6.5pt 9pt;border-bottom:1.5px solid var(--line);font-size:var(--fs-th);text-transform:uppercase;letter-spacing:.05em;}
 td{padding:6.5pt 9pt;border-bottom:1px solid var(--line);vertical-align:top;}
 tbody tr:last-child td{border-bottom:none;}
 td .z,td.z{color:var(--muted);}
