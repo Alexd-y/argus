@@ -72,13 +72,51 @@ def _brand_of(context: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _sorted_findings(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    # FA-11 — severity, then riskScore descending, then the document's own order
+    # (Python's sort is stable). No title tie-break, so the card order matches the
+    # reference and every one of the nine files lists findings identically.
     return sorted(
         doc.get("findings", []) or [],
         key=lambda f: (
             _SEV_ORDER.get(str(f.get("ragnarok", {}).get("severity", "")).lower(), 9),
             -float(f.get("ragnarok", {}).get("riskScore") or 0),
-            str(f.get("ragnarok", {}).get("title", "")),
         ),
+    )
+
+
+def _fmt_date(iso: Any) -> str:
+    """Format an ISO timestamp as the reference does: 'Nov 28, 2026, 5:29 PM UTC'."""
+    if not iso:
+        return "—"
+    try:
+        from datetime import datetime
+
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return str(iso)
+    hour = dt.hour % 12 or 12
+    ampm = "AM" if dt.hour < 12 else "PM"
+    return f"{dt.strftime('%b')} {dt.day}, {dt.year}, {hour}:{dt.minute:02d} {ampm} UTC"
+
+
+def _affected_table(target: dict[str, Any] | None, r: dict[str, Any]) -> str:
+    """Affected Asset table (DES-FR-13): Asset · IP · Service · Location · Severity."""
+    t = target or {}
+    if not any(t.get(k) for k in ("host", "ipAddress", "url", "resource", "port")):
+        return ""
+    asset = t.get("host") or t.get("resource") or "—"
+    ip = t.get("ipAddress") or "—"
+    port = t.get("port")
+    proto = (t.get("protocol") or "tcp").upper()
+    service = f"{proto} / {port}" if port else "—"
+    location = t.get("url") or t.get("resource") or "—"
+    return (
+        '<div class="block-label">Affected Asset</div>'
+        '<table class="assets"><tr><th>Asset</th><th>IP</th><th>Service</th>'
+        "<th>Location</th><th>Severity</th></tr>"
+        f'<tr><td class="mono">{_e(asset)}</td><td class="mono">{_e(ip)}</td>'
+        f'<td>{_e(service)}</td><td class="mono">{_e(location)}</td>'
+        f"<td>{_pill(r)}</td></tr></table>"
     )
 
 
@@ -173,7 +211,7 @@ def _donut(doc: dict[str, Any]) -> str:
         offset += dash
         legend.append(
             f'<div class="row"><span class="sw" style="background:{_SEV_COLORS[sev]}"></span>'
-            f'{sev.title()} — {n}</div>'
+            f"{sev.title()} — {n}</div>"
         )
     svg = (
         '<svg width="120" height="120" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">'
@@ -214,12 +252,21 @@ def _exposure_gauge(doc: dict[str, Any]) -> str:
     level = next((s for s in order if int(by.get(s, 0) or 0) > 0), "info")
     crit_high = int(by.get("critical", 0) or 0) + int(by.get("high", 0) or 0)
     max_risk = max(
-        [float((f.get("ragnarok", {}) or {}).get("riskScore") or 0) for f in doc.get("findings", []) or []]
+        [
+            float((f.get("ragnarok", {}) or {}).get("riskScore") or 0)
+            for f in doc.get("findings", []) or []
+        ]
         or [0.0]
     )
     if crit_high >= 10 or max_risk >= 9.5:
         level = order[max(0, order.index(level) - 1)]
-    label = {"critical": "CRITICAL", "high": "HIGH", "medium": "MEDIUM", "low": "LOW", "info": "LOW"}[level]
+    label = {
+        "critical": "CRITICAL",
+        "high": "HIGH",
+        "medium": "MEDIUM",
+        "low": "LOW",
+        "info": "LOW",
+    }[level]
     color = _SEV_COLORS.get(level, "#64748b")
     frac = {"critical": 1.0, "high": 0.72, "medium": 0.5, "low": 0.28, "info": 0.14}[level]
     val = frac * 157.08  # π·50 ≈ semicircle arc length
@@ -242,11 +289,27 @@ def _exposure_gauge(doc: dict[str, Any]) -> str:
 
 def _owner_table(doc: dict[str, Any], *, show_start: bool) -> str:
     buckets: dict[str, dict[str, int]] = {}
+    # MAP-OWNER-10 / REAL-RR-11 — owner is NOT paid content: read it from the
+    # top-level ragnarok.suggestedOwner (present for every visibility), falling back
+    # to the gated remediation block only for backward compatibility. Every finding
+    # has a category-derived owner, so there is no "Unassigned" row.
+    tops: dict[str, tuple[tuple[int, float], str]] = {}
     for f in doc.get("findings", []) or []:
-        owner = (f.get("remediation") or {}).get("suggestedOwner") or "Unassigned"
-        sev = str(f.get("ragnarok", {}).get("severity", "info")).lower()
-        b = buckets.setdefault(owner, dict.fromkeys(("critical", "high", "medium", "low", "info"), 0))
+        r = f.get("ragnarok", {}) or {}
+        owner = (
+            r.get("suggestedOwner")
+            or (f.get("remediation") or {}).get("suggestedOwner")
+            or "Unassigned"
+        )
+        sev = str(r.get("severity", "info")).lower()
+        b = buckets.setdefault(
+            owner, dict.fromkeys(("critical", "high", "medium", "low", "info"), 0)
+        )
         b[sev if sev in b else "info"] += 1
+        key = (_SEV_ORDER.get(sev, 9), -float(r.get("riskScore") or 0))
+        label = f"{r.get('weaknessId')}: {r.get('title')}"
+        if owner not in tops or key < tops[owner][0]:
+            tops[owner] = (key, label)
     if not buckets:
         return ""
     head = "<tr><th>Owner</th><th>Crit</th><th>High</th><th>Med</th><th>Low</th><th>Info</th><th>Total</th>"
@@ -258,10 +321,9 @@ def _owner_table(doc: dict[str, Any], *, show_start: bool) -> str:
             f'<td class="{"z" if b[k]==0 else ""}">{b[k]}</td>'
             for k in ("critical", "high", "medium", "low", "info")
         )
-        start = ""
-        if show_start:
-            top = "Critical" if b["critical"] else ("High" if b["high"] else "Medium")
-            start = f"<td>{top}</td>"
+        # "Start with" names the owner's top finding (severity then risk), not a
+        # severity word (REAL-RR-11).
+        start = f"<td>{_e(tops[owner][1])}</td>" if show_start else ""
         rows.append(f"<tr><td>{_e(owner)}</td>{cells}<td><b>{total}</b></td>{start}</tr>")
     return f'<table>{head}{"".join(rows)}</table>'
 
@@ -290,37 +352,96 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
     rem = f.get("remediation") or {}
     if rem.get("solution"):
         parts.append(f'<div class="block-label">Mitigation</div><p>{_e(rem.get("solution"))}</p>')
-        steps = rem.get("steps") or []
-        if steps:
-            lis = "".join(f"<li>{_e(s)}</li>" for s in steps)
-            parts.append(f"<ol>{lis}</ol>")
-    ev = f.get("evidence") or {}
-    http = ev.get("http") or []
-    if ev.get("summary") and not compact:
-        parts.append(f'<div class="block-label">Proof</div><p>{_e(ev.get("summary"))}</p>')
-        if http:
-            body = "\n".join(str(b)[:1500] for b in http)
-            parts.append(f'<div class="proof">{_e(body)}</div>')
-    fw = (f.get("classification", {}) or {}).get("frameworkMappings") or {}
-    chips = [f'<span class="chip">{_e(c.get("id"))}</span>' for c in (fw.get("iso27001") or []) + (fw.get("soc2") or [])]
-    if chips:
-        parts.append(f'<div class="block-label">Compliance Relevance</div><div class="chips">{"".join(chips)}</div>')
+    steps = rem.get("steps") or []
+    if steps:  # steps render independently of the solution (VAL-MAP-03)
+        lis = "".join(f"<li>{_e(s)}</li>" for s in steps)
+        parts.append(f"<ol>{lis}</ol>")
     refs = rem.get("references") or []
     if refs:
         links = ", ".join(_ref_html(x) for x in refs)
         parts.append(f'<div class="block-label">References</div><p>{links}</p>')
+    # Affected Asset table (DES-FR-13) — after References, before Proof.
+    parts.append(_affected_table(f.get("target"), r))
+    # Proof (REAL-RR-02 / TIER-ALL-06): evidence sentence + a mono key/value block
+    # (matched at / extracted / method). Rendered whenever ANY evidence field is
+    # present — never gated solely on the summary, and never the impact/description.
+    ev = f.get("evidence") or {}
+    summary = ev.get("summary")
+    matched = ev.get("matchedAt")
+    extracted = ev.get("extractedResults") or []
+    method = ev.get("assessmentMethod") or []
+    http = ev.get("http") or []
+    proof_parts: list[str] = []
+    if summary:
+        proof_parts.append(f"<p>{_e(summary)}</p>")
+    if not compact:
+        kv: list[str] = []
+        if matched:
+            kv.append(f"matched at: {matched}")
+        if extracted:
+            kv.append("extracted: " + "; ".join(str(x) for x in extracted))
+        if method:
+            kv.append("method: " + ", ".join(str(m) for m in method))
+        if kv:
+            proof_parts.append(f'<div class="proof">{_e(chr(10).join(kv))}</div>')
+        if http:
+            body = "\n".join(str(b)[:1500] for b in http)
+            proof_parts.append(f'<div class="proof">{_e(body)}</div>')
+    if proof_parts:
+        parts.append('<div class="block-label">Proof</div>')
+        parts.extend(proof_parts)
+    fw = (f.get("classification", {}) or {}).get("frameworkMappings") or {}
+    chips = [
+        f'<span class="chip">{_e(c.get("id"))}</span>'
+        for c in (fw.get("iso27001") or []) + (fw.get("soc2") or [])
+    ]
+    if chips:
+        parts.append(
+            f'<div class="block-label">Compliance Relevance</div><div class="chips">{"".join(chips)}</div>'
+        )
+    # Suggested owner / How to validate the fix (TIER-ALL-06) — owner from the
+    # top-level field so it shows even when the remediation block is gated out.
+    owner = r.get("suggestedOwner") or rem.get("suggestedOwner")
+    validation = rem.get("validation")
+    if not compact and (owner or validation):
+        parts.append(
+            '<div class="ownerbox">'
+            f"<div><b>Suggested owner</b><br/>{_e(owner or '—')}</div>"
+            f"<div><b>How to validate the fix</b><br/>{_e(validation or '—')}</div></div>"
+        )
     return f'<div class="finding sev-{_e(sev)}">{"".join(parts)}</div>'
 
 
 def _weakness_summary_table(findings: list[dict[str, Any]]) -> str:
-    rows = "".join(
-        f"<tr><td>{_pill(f.get('ragnarok', {}))}</td>"
-        f"<td class='mono'>{_e(f.get('ragnarok', {}).get('weaknessId'))}</td>"
-        f"<td>{_e(f.get('ragnarok', {}).get('weaknessType'))}</td>"
-        f"<td>{_e(f.get('ragnarok', {}).get('title'))}</td></tr>"
-        for f in findings
+    # MAP-TIME-12 / REAL-RR-12 — one row per weakness id with a Count of affected
+    # occurrences and the earliest First Seen; columns Count · First Seen · Name ·
+    # Weakness ID · Type · Severity (reference order). The ID column never wraps.
+    groups: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for f in findings:
+        r = f.get("ragnarok", {}) or {}
+        wid = r.get("weaknessId") or ""
+        ts = (f.get("timestamps") or {}).get("firstSeenAt")
+        if wid not in groups:
+            groups[wid] = {"count": 0, "first": ts, "f": f}
+            order.append(wid)
+        groups[wid]["count"] += 1
+        if ts and (groups[wid]["first"] is None or str(ts) < str(groups[wid]["first"])):
+            groups[wid]["first"] = ts
+    rows = ""
+    for wid in order:
+        g = groups[wid]
+        r = g["f"].get("ragnarok", {}) or {}
+        rows += (
+            f"<tr><td>{g['count']}</td><td class='mono'>{_e(_fmt_date(g['first']))}</td>"
+            f"<td>{_e(r.get('title'))}</td>"
+            f"<td class='mono' style='white-space:nowrap'>{_e(wid)}</td>"
+            f"<td>{_e(r.get('weaknessType'))}</td><td>{_pill(r)}</td></tr>"
+        )
+    return (
+        "<table><tr><th>Count</th><th>First Seen</th><th>Name</th>"
+        f"<th>Weakness ID</th><th>Type</th><th>Severity</th></tr>{rows}</table>"
     )
-    return f"<table><tr><th>Severity</th><th>Weakness ID</th><th>Type</th><th>Name</th></tr>{rows}</table>"
 
 
 def _dark_web_section(doc: dict[str, Any], *, tier: str) -> str:
@@ -379,7 +500,11 @@ def _summary_section(doc: dict[str, Any], *, numbered: bool, brand: dict[str, An
   <div><div class="k">Total findings</div><div class="v">{_e(s.get('total'))}</div></div>
   <div><div class="k">Schema</div><div class="v">{_e(doc.get('agent', {}).get('schemaVersion'))}</div></div>
 </div></div>"""
-    basis = f'<div class="callout">{_e(s.get("assessmentBasis"))}</div>' if s.get("assessmentBasis") else ""
+    basis = (
+        f'<div class="callout">{_e(s.get("assessmentBasis"))}</div>'
+        if s.get("assessmentBasis")
+        else ""
+    )
     return (
         f'<div class="section"><h2>{num}Executive Summary</h2>'
         f"{meta}{_kpis(doc)}{_exposure_gauge(doc)}{_donut(doc)}{basis}</div>"
@@ -404,7 +529,10 @@ def _render_executive_summary(doc: dict[str, Any], *, tier: str, brand: dict[str
 
 
 def _render_fix_actions(
-    doc: dict[str, Any], *, tier: str, brand: dict[str, Any]  # noqa: ARG001 — uniform dispatch; F3 uses brand
+    doc: dict[str, Any],
+    *,
+    tier: str,
+    brand: dict[str, Any],  # noqa: ARG001 — uniform dispatch; F3 uses brand
 ) -> str:
     findings = _sorted_findings(doc)
     cards = "".join(_finding_card(f, tier=tier, compact=True) for f in findings)
@@ -460,21 +588,19 @@ def render_document_html(
     footer = (
         '<div class="doc-footer">'
         f"<span>{_e(brand.get('footer'))}</span>"
-        f'<span>{_e(_DOC_TITLE.get(document, document))} · {_e(_TIER_BADGE.get(tier, tier.title()))}</span>'
+        f"<span>{_e(_DOC_TITLE.get(document, document))} · {_e(_TIER_BADGE.get(tier, tier.title()))}</span>"
         "</div>"
     )
     # C-29 / F0.5 — redact any leaked internal storage key to its basename (parity
     # with every legacy client-facing renderer). CSS is static and path-free, so this
     # only ever shortens an internal object key that slipped into finding text.
-    return redact_internal_paths(
-        f"""<!DOCTYPE html>
+    return redact_internal_paths(f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>{_e(title)}</title>
 <style>{_css(brand.get('footer'))}</style></head>
 <body>{_cover(doc, tier=tier, document=document, brand=brand)}
-<main class="screen-wrap">{body}{footer}</main></body></html>"""
-    )
+<main class="screen-wrap">{body}{footer}</main></body></html>""")
 
 
 def render_document_pdf(

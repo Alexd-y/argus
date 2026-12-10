@@ -96,7 +96,9 @@ def _row_for(finding: dict[str, Any]) -> dict[str, str]:
         "risk_score": r.get("riskScore", ""),
         "category": r.get("category", ""),
         "type": r.get("weaknessType", ""),
-        "owner": (rem or {}).get("suggestedOwner", "") or "",
+        # Owner is not paid detail — prefer the top-level field so locked/short rows
+        # still carry an owner (MAP-OWNER-10).
+        "owner": r.get("suggestedOwner") or (rem or {}).get("suggestedOwner", "") or "",
         "host": target.get("host", "") or "",
         "ip": target.get("ipAddress", "") or "",
         "port": target.get("port", "") or "",

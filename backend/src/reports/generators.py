@@ -23,6 +23,7 @@ from src.owasp_top10_2025 import (
     OWASP_TOP10_2025_CATEGORY_TITLES,
     parse_owasp_category,
 )
+from src.reports import ragnarok_mapping as _rgn
 from src.reports.data_collector import (
     FindingRow,
     OwaspCategorySummaryEntry,
@@ -355,7 +356,22 @@ def _strip_legacy_cvss_from_poc(poc: dict[str, Any] | None) -> dict[str, Any] | 
 def _finding_row_to_schema(row: FindingRow) -> Finding:
     quality = _effective_evidence_quality(row)
     cv = row.cvss_score if row.cvss_score is not None else row.cvss
-    return Finding(
+    # F2.0 — enrich the Finding at construction so the renderer never reads empty
+    # card fields on a real scan. The PoC dict holds the affected URL/asset/parameter
+    # and the observed record; provenance holds the detecting tool; created_at is the
+    # first/last-seen timestamp. These are the SAME PoC keys snapshot_builder._map_poc
+    # and services/reporting._affected_url_asset_for_ai_payload use.
+    poc = _strip_legacy_cvss_from_poc(row.proof_of_concept)
+    pd = poc if isinstance(poc, dict) else {}
+    prov = getattr(row, "provenance", None)
+    source_tool = prov.get("source_tool") if isinstance(prov, dict) else None
+    created = getattr(row, "created_at", None)
+    ts = (
+        created.isoformat()
+        if hasattr(created, "isoformat")
+        else (str(created) if created else None)
+    )
+    finding = Finding(
         finding_id=str(getattr(row, "id", "") or "") or None,
         severity=row.severity,
         title=row.title,
@@ -367,7 +383,7 @@ def _finding_row_to_schema(row: FindingRow) -> Finding:
         exploit_demonstrated=bool(getattr(row, "exploit_demonstrated", False)),
         exploit_summary=getattr(row, "exploit_summary", None),
         owasp_category=parse_owasp_category(row.owasp_category),
-        proof_of_concept=_strip_legacy_cvss_from_poc(row.proof_of_concept),
+        proof_of_concept=poc,
         confidence=normalize_confidence(row.confidence, default="likely"),
         validation_status=_effective_validation_status(row, quality),
         evidence_quality=quality,
@@ -378,8 +394,33 @@ def _finding_row_to_schema(row: FindingRow) -> Finding:
         evidence_classification=_effective_evidence_classification(row),
         is_provable=bool(getattr(row, "is_provable", True)),
         unconfirmed_reason=getattr(row, "unconfirmed_reason", None),
-        provenance=getattr(row, "provenance", None),
+        provenance=prov,
+        # Non-sensitive pass-throughs + PoC-derived asset fields (existing Finding
+        # fields; see VAL-PIPE-01 fix 2 — raw_request/raw_response are NOT set here).
+        affected_endpoint=getattr(row, "affected_endpoint", None)
+        or pd.get("affected_url")
+        or pd.get("url")
+        or pd.get("target_url")
+        or pd.get("request_url"),
+        affected_asset=getattr(row, "affected_asset", None)
+        or pd.get("affected_asset")
+        or pd.get("host"),
+        affected_parameter=getattr(row, "affected_parameter", None) or pd.get("parameter"),
+        observed_impact=getattr(row, "observed_impact", None) or pd.get("observed_impact"),
+        acceptance_criteria=getattr(row, "acceptance_criteria", None)
+        or pd.get("acceptance_criteria"),
+        tool_name=getattr(row, "tool_name", None) or source_tool,
+        timestamp_utc=ts,
     )
+    # Stable category computed BEFORE any tier projection (projection strips the
+    # description, so category must NOT depend on it). weakness_id is left unset here:
+    # the main build path assigns clean sequential ids over the full finding list
+    # (build_report_data_from_scan_report); a direct caller's finding falls back to the
+    # deterministic hash id at render time (rm.weakness_id). Setting a hash here would
+    # defeat the sequential assignment (it would be honoured as an explicit id).
+    finding.category = _rgn.category_slug(finding)
+    finding.first_seen_at = ts
+    return finding
 
 
 def build_report_data_from_scan_report(
@@ -466,11 +507,18 @@ def build_report_data_from_scan_report(
 
     raw_artifacts_dicts = [item.model_dump(mode="json") for item in data.raw_artifacts]
 
+    # Build every Finding, then assign clean sequential RGN-{CAT}-{NNNN} ids across
+    # the whole report (one numbering shared by all nine bundle files, collision-free
+    # — supersedes the per-finding hash set in _finding_row_to_schema). F2.5.
+    report_findings = [_finding_row_to_schema(f) for f in data.findings]
+    for _fobj, _wid in zip(report_findings, _rgn.assign_weakness_ids(report_findings), strict=True):
+        _fobj.weakness_id = _wid
+
     return ReportData(
         report_id=rid,
         target=target,
         summary=summary,
-        findings=[_finding_row_to_schema(f) for f in data.findings],
+        findings=report_findings,
         technologies=technologies,
         created_at=created_at,
         scan_id=data.scan_id,
@@ -3680,6 +3728,7 @@ def generate_markdown(
             generate_asgard_paid_markdown,
             generate_midgard_free_markdown,
         )
+
         if _is_midgard_tier(_mk_tier):
             return generate_midgard_free_markdown(data, jinja_context=jinja_context)
         return generate_asgard_paid_markdown(data, jinja_context=jinja_context)

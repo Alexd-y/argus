@@ -30,6 +30,7 @@ def _esc_inline(value: Any) -> str:
     s = str(value if value is not None else "").replace("\n", " ").strip()
     return _MD_INLINE.sub(r"\\\1", s)
 
+
 _TIER_LABEL = {"midgard": "Overview", "asgard": "Continuous", "valhalla": "Full Surface"}
 _NEXT_TIER = {"midgard": "Continuous", "asgard": "Full Surface"}
 _SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "informational": 4}
@@ -47,14 +48,29 @@ def _sev_text(r: dict[str, Any]) -> str:
 
 
 def _sorted_findings(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    # FA-11 — severity, then riskScore desc, then stable document order (no title key).
     return sorted(
         doc.get("findings", []) or [],
         key=lambda f: (
             _SEV_ORDER.get(str(f.get("ragnarok", {}).get("severity", "")).lower(), 9),
             -float(f.get("ragnarok", {}).get("riskScore") or 0),
-            str(f.get("ragnarok", {}).get("title", "")),
         ),
     )
+
+
+def _fmt_date(iso: Any) -> str:
+    """Format an ISO timestamp as 'Nov 28, 2026, 5:29 PM UTC' (reference form)."""
+    if not iso:
+        return "—"
+    try:
+        from datetime import datetime
+
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return str(iso)
+    hour = dt.hour % 12 or 12
+    ampm = "AM" if dt.hour < 12 else "PM"
+    return f"{dt.strftime('%b')} {dt.day}, {dt.year}, {hour}:{dt.minute:02d} {ampm} UTC"
 
 
 def _render_md(doc: dict[str, Any], *, tier: str) -> str:
@@ -92,11 +108,28 @@ def _render_md(doc: dict[str, Any], *, tier: str) -> str:
     a("")
     a("### 2.1 Weakness Summary")
     a("")
-    a("| Severity | Weakness ID | Type | Title |")
-    a("| --- | --- | --- | --- |")
+    # MAP-TIME-12 / REAL-RR-12 — one row per weakness id, with Count and First Seen.
+    groups: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
     for f in findings:
         r = f.get("ragnarok", {}) or {}
-        a(f"| {_sev_text(r)} | {_esc(r.get('weaknessId'))} | {_esc(r.get('weaknessType'))} | {_esc(r.get('title'))} |")
+        wid = r.get("weaknessId") or ""
+        ts = (f.get("timestamps") or {}).get("firstSeenAt")
+        if wid not in groups:
+            groups[wid] = {"count": 0, "first": ts, "f": f}
+            order.append(wid)
+        groups[wid]["count"] += 1
+        if ts and (groups[wid]["first"] is None or str(ts) < str(groups[wid]["first"])):
+            groups[wid]["first"] = ts
+    a("| Count | First Seen | Name | Weakness ID | Type | Severity |")
+    a("| ---: | --- | --- | --- | --- | --- |")
+    for wid in order:
+        g = groups[wid]
+        r = g["f"].get("ragnarok", {}) or {}
+        a(
+            f"| {g['count']} | {_esc(_fmt_date(g['first']))} | {_esc(r.get('title'))} "
+            f"| {_esc(wid)} | {_esc(r.get('weaknessType'))} | {_sev_text(r)} |"
+        )
     a("")
 
     a("### 2.2 Weakness Details")
@@ -114,11 +147,44 @@ def _render_md(doc: dict[str, Any], *, tier: str) -> str:
         if r.get("description"):
             a(_esc_block(r["description"]))
             a("")
-        ev = f.get("evidence")
-        if ev and ev.get("summary"):
-            a("**Evidence.** " + _esc_block(ev["summary"]))
+        # Affected Asset (DES-FR-13 / VAL-TGT-25).
+        t = f.get("target") or {}
+        if any(t.get(k) for k in ("host", "ipAddress", "url", "resource", "port")):
+            asset = t.get("host") or t.get("resource") or "—"
+            service = (
+                f"{(t.get('protocol') or 'tcp').upper()} / {t.get('port')}"
+                if t.get("port")
+                else "—"
+            )
+            location = t.get("url") or t.get("resource") or "—"
+            a(
+                f"**Affected asset.** `{_esc(asset)}` · IP `{_esc(t.get('ipAddress') or '—')}` · "
+                f"{_esc(service)} · `{_esc(location)}`"
+            )
             a("")
-            http = ev.get("http") or []
+        # Proof (REAL-RR-02 / TIER-ALL-06) — evidence sentence + matched-at / method,
+        # and the raw HTTP block (Valhalla). Rendered whenever ANY evidence field is
+        # present, never gated solely on the summary.
+        ev = f.get("evidence") or {}
+        summary = ev.get("summary")
+        matched = ev.get("matchedAt")
+        extracted = ev.get("extractedResults") or []
+        method = ev.get("assessmentMethod") or []
+        http = ev.get("http") or []
+        if summary or matched or extracted or method or http:
+            if summary:
+                a("**Evidence.** " + _esc_block(summary))
+                a("")
+            kv: list[str] = []
+            if matched:
+                kv.append(f"matched at: {matched}")
+            if extracted:
+                kv.append("extracted: " + "; ".join(str(x) for x in extracted))
+            if method:
+                kv.append("method: " + ", ".join(str(m) for m in method))
+            if kv:
+                a("> " + "  \n> ".join(_esc_inline(x) for x in kv))
+                a("")
             if http:
                 body = "\n".join(str(block)[:2000] for block in http)
                 fence = _code_fence(body)
@@ -132,21 +198,31 @@ def _render_md(doc: dict[str, Any], *, tier: str) -> str:
                 a("**Mitigation.** " + _esc_block(rem["solution"]))
                 a("")
             steps = rem.get("steps") or []
-            if steps:
+            if steps:  # steps render independently of the solution (VAL-MAP-03)
                 for i, step in enumerate(steps, 1):
                     a(f"{i}. {_esc_block(step)}")
+                a("")
+            if rem.get("validation"):
+                a("**How to validate.** " + _esc_block(rem["validation"]))
                 a("")
             refs = rem.get("references") or []
             if refs:
                 a("**References:** " + ", ".join(_ref_md(ref) for ref in refs))
                 a("")
+        # Owner is not paid detail — emit for every finding (MAP-OWNER-10).
+        owner = r.get("suggestedOwner") or (rem or {}).get("suggestedOwner")
+        if owner:
+            a(f"**Suggested owner:** {_esc(owner)}")
+            a("")
 
     # 3. Compliance Relevance (asgard/valhalla only — frameworks non-empty)
     if doc.get("frameworks"):
         a("## 3. Compliance Relevance")
         a("")
         for fw in doc["frameworks"]:
-            a(f"- **{_esc(fw.get('name'))}** ({_esc(fw.get('id'))}) — {_esc(fw.get('mappingBasis'))}")
+            a(
+                f"- **{_esc(fw.get('name'))}** ({_esc(fw.get('id'))}) — {_esc(fw.get('mappingBasis'))}"
+            )
         a("")
 
     # 4. Dark-Web Exposures
@@ -191,7 +267,9 @@ def _render_md(doc: dict[str, Any], *, tier: str) -> str:
         a(f"{sd.get('discovered') or 0} subdomain(s) discovered for `{_esc(sd.get('target'))}`.")
         a("")
 
-    a(f"_Schema {doc.get('agent', {}).get('schemaVersion')} · {_esc(report.get('assessmentName'))}_")
+    a(
+        f"_Schema {doc.get('agent', {}).get('schemaVersion')} · {_esc(report.get('assessmentName'))}_"
+    )
     return "\n".join(lines) + "\n"
 
 

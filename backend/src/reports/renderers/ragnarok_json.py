@@ -21,7 +21,7 @@ from typing import Any
 from src.reports import ragnarok_mapping as rm
 from src.reports.generators import ReportData
 from src.reports.renderers._redact import redact_internal_paths
-from src.reports.tier_classifier import VISIBILITY_FULL, VISIBILITY_LOCKED
+from src.reports.tier_classifier import VISIBILITY_FULL, VISIBILITY_LOCKED, VISIBILITY_SHORT
 
 #: Brand default used as the source name on a LOCKED finding so the detecting tool
 #: never leaks on the free tier. The live value comes from ``ctx["brand"]``
@@ -102,20 +102,9 @@ def redact_secret(secret: str | None, kind: str | None = None) -> str | None:
 # --------------------------------------------------------------------------- #
 # Finding block builders
 # --------------------------------------------------------------------------- #
-def _target_block(f: Any) -> dict[str, Any]:
-    host = _g(f, "affected_asset") or _g(f, "affected_endpoint")
-    return {
-        "assetId": _g(f, "asset_id"),
-        "host": host,
-        "hostname": host,
-        "ipAddress": _g(f, "ip_address"),
-        "port": _g(f, "port"),
-        "protocol": _g(f, "protocol"),
-        "scheme": _g(f, "scheme"),
-        "url": _g(f, "affected_endpoint"),
-        "path": _g(f, "affected_parameter"),
-        "resource": _g(f, "affected_asset"),
-    }
+def _target_block(f: Any, ctx: dict[str, Any]) -> dict[str, Any]:
+    """Affected-asset block — derived by the mapping layer (F2.2 / VAL-TGT-25)."""
+    return rm.finding_target(f, ctx)
 
 
 def _classification_block(f: Any, *, with_frameworks: bool) -> dict[str, Any]:
@@ -129,77 +118,95 @@ def _classification_block(f: Any, *, with_frameworks: bool) -> dict[str, Any]:
         "cve": _as_list(cve),
         "tags": _as_list(_g(f, "tags")),
         "frameworkMappings": rm.framework_mappings(f) if with_frameworks else None,
-        "impactTypes": _as_list(_g(f, "observed_impact")) if _g(f, "observed_impact") else [],
+        # Short impact LABELS from the CWE/category table — never the impact sentence.
+        "impactTypes": rm.impact_types(f),
     }
 
 
-def _evidence_block(f: Any, *, raw_ok: bool) -> dict[str, Any]:
-    """Evidence block. Raw request/response and tool-extracted results are deep
-    proof — Valhalla-only (``raw_ok``). Asgard / Midgard-teaser get the safe
-    summary fields only (never raw_request/raw_response/proof_of_concept)."""
-    poc = _g(f, "proof_of_concept") or {}
-    return {
-        "summary": _g(f, "observed_impact") or _g(f, "description"),
-        "matcher": _g(f, "title"),
-        "matchedAt": _g(f, "affected_asset") or _g(f, "affected_endpoint"),
-        "parameter": _g(f, "affected_parameter"),
-        "extractedResults": _as_list(poc.get("extracted") if isinstance(poc, dict) else None)
+def _evidence_block(f: Any, ctx: dict[str, Any], *, raw_ok: bool) -> dict[str, Any]:
+    """Evidence block (F2.3). ``summary``/``matchedAt``/``assessmentMethod`` come from
+    the PoC via the mapping layer (never the description or impact). The extracted
+    record and the raw request/response are deep proof — Valhalla-only (``raw_ok``),
+    and the raw HTTP is path-redacted."""
+    ev = rm.finding_evidence(f, ctx)
+    extracted = ev["extractedResults"] if raw_ok else []
+    http = (
+        [redact_internal_paths(str(b)) for b in (_g(f, "raw_request"), _g(f, "raw_response")) if b]
         if raw_ok
-        else [],
-        "http": [b for b in (_g(f, "raw_request"), _g(f, "raw_response")) if b] if raw_ok else [],
-        "assessmentMethod": _as_list(_g(f, "tool_name")) if _g(f, "tool_name") else [],
-    }
-
-
-def _remediation_block(f: Any, *, steps_ok: bool) -> dict[str, Any]:
-    """Remediation block. Numbered step lists + raw verification commands are
-    Valhalla-only (``steps_ok``); Asgard gets the solution paragraph + a safe
-    (acceptance-criteria) validation line, never a raw command."""
-    steps_raw = _g(f, "reproducible_steps") or ""
-    steps = (
-        [s.strip() for s in str(steps_raw).splitlines() if s.strip()]
-        if (steps_raw and steps_ok)
         else []
     )
-    validation = _g(f, "acceptance_criteria")
+    return {
+        "summary": ev["summary"],
+        "matcher": ev["matcher"],
+        "matchedAt": ev["matchedAt"],
+        "parameter": ev["parameter"],
+        "extractedResults": extracted,
+        "http": http,
+        "assessmentMethod": ev["assessmentMethod"],
+    }
+
+
+def _remediation_block(f: Any, rem: dict[str, Any], *, steps_ok: bool) -> dict[str, Any]:
+    """Remediation block (F2.1). Solution + validation + references come from the
+    mapping/KB layer; numbered steps and a raw verification command are Valhalla-only
+    (``steps_ok``). Asgard gets the solution paragraph + a safe validation line."""
+    steps = list(rem["steps"]) if steps_ok else []
+    validation = rem["validation"]
     if steps_ok and not validation:
         validation = _g(f, "verification_command")
     return {
-        "solution": _g(f, "recommendation") or _g(f, "remediation"),
+        "solution": rem["solution"],
         "steps": steps,
         "suggestedOwner": rm.suggested_owner(f),
         "validation": validation,
-        "priorityRationale": _g(f, "observed_impact"),
-        "references": _as_list(_g(f, "references")),
+        "priorityRationale": rm.priority_rationale(f),
+        "references": list(rem["references"]),
     }
 
 
 def _finding_block(
-    f: Any, *, tenant_id: str | None, tier: str, visibility: str, source_brand: str = _BRAND_SOURCE_NAME
+    f: Any,
+    *,
+    tenant_id: str | None,
+    tier: str,
+    visibility: str,
+    ctx: dict[str, Any] | None = None,
+    source_brand: str = _BRAND_SOURCE_NAME,
 ) -> dict[str, Any]:
+    ctx = ctx or {}
     is_full = visibility == VISIBILITY_FULL
     is_locked = visibility == VISIBILITY_LOCKED
     is_valhalla = tier == "valhalla"
     with_frameworks = tier in _TIERS_WITH_COMPLIANCE
     severity = str(_g(f, "severity", "info") or "info").lower()
     desc = None if is_locked else (_g(f, "description") or None)
+    visibility_label = (
+        VISIBILITY_FULL if is_full else (VISIBILITY_LOCKED if is_locked else VISIBILITY_SHORT)
+    )
+
+    # Remediation is computed once (full findings only) and reused for both the
+    # ragnarok.recommendation field and the remediation block.
+    rem = rm.finding_remediation(f, ctx) if is_full else None
 
     ragnarok = {
         "title": _g(f, "title") or "Untitled finding",
         "weaknessId": rm.weakness_id(tenant_id, f),
         "weaknessType": rm.weakness_type(f),
         "description": desc,
-        "summary": None if is_locked else (desc[:200] if desc else None),
+        "summary": None if is_locked else rm.short_summary(f),
         "severity": severity,
         "status": "open",
         "category": rm.category_slug(f),
         "impact": _g(f, "observed_impact") if is_full else None,
-        "recommendation": _g(f, "recommendation") if is_full else None,
-        "confidence": _g(f, "confidence"),
+        "recommendation": (rem.get("solution") if rem else None) if is_full else None,
+        "confidence": rm.display_confidence(f),
         "riskScore": rm.risk_score(f),
         "isDuplicate": bool(_g(f, "dedup_status") == "duplicate"),
         "duplicateOf": None,
         "falsePositiveProbability": None,
+        # Owner is NOT paid detail (MAP-OWNER-10 / REAL-RR-11): emit it top-level for
+        # EVERY visibility so the Fix Plan by Owner never shows an "Unassigned" row.
+        "suggestedOwner": rm.suggested_owner(f),
     }
 
     # F0.4 / MISS-LOCKED-TARGET-02 / TIER-MID-05 — a LOCKED (Overview non-teaser)
@@ -220,10 +227,12 @@ def _finding_block(
         }
         source_name = source_brand
     else:
-        target = _target_block(f)
+        target = _target_block(f, ctx)
         classification = _classification_block(f, with_frameworks=with_frameworks)
         source_name = _g(f, "tool_name") or source_brand
 
+    first_seen = _g(f, "first_seen_at") or _g(f, "timestamp_utc")
+    last_seen = _g(f, "timestamp_utc") or first_seen
     return {
         "id": _g(f, "finding_id") or rm.weakness_id(tenant_id, f),
         "ragnarok": ragnarok,
@@ -238,17 +247,23 @@ def _finding_block(
         "classification": classification,
         # Proof / fix are PAID: only "full" findings expose them, and raw proof /
         # numbered steps are further gated to Valhalla (see block builders).
-        "evidence": _evidence_block(f, raw_ok=is_valhalla) if is_full else None,
-        "remediation": _remediation_block(f, steps_ok=is_valhalla) if is_full else None,
-        "assessment": {
-            "findingType": "external-security-observation",
-            "complianceConclusion": "requires-review",
-        }
-        if with_frameworks
-        else None,
+        "evidence": _evidence_block(f, ctx, raw_ok=is_valhalla) if is_full else None,
+        "remediation": (
+            _remediation_block(f, rem, steps_ok=is_valhalla)
+            if (is_full and rem is not None)
+            else None
+        ),
+        "assessment": (
+            {
+                "findingType": "external-security-observation",
+                "complianceConclusion": "requires-review",
+            }
+            if with_frameworks
+            else None
+        ),
         "timestamps": {
-            "firstSeenAt": _g(f, "timestamp_utc"),
-            "lastSeenAt": _g(f, "timestamp_utc"),
+            "firstSeenAt": first_seen,
+            "lastSeenAt": last_seen,
         },
         # raw is Valhalla-only.
         "raw": None,
@@ -256,7 +271,11 @@ def _finding_block(
             "schemaVersion": SCHEMA_VERSION,
             "normalizedBy": "argus",
             "synthetic": False,
-            "labels": {"locked": is_locked},
+            # F2.9 — add the three-state visibility label (full | short | locked).
+            # ``locked`` keeps its existing meaning (true ONLY for a locked finding)
+            # because the HTML/MD/CSV card renderers key the all-null / card-hidden
+            # treatment off it; a SHORT (paid) finding keeps its own target.
+            "labels": {"locked": is_locked, "visibility": visibility_label},
         },
     }
 
@@ -364,6 +383,7 @@ def build_ragnarok_json(
             tenant_id=tenant_id,
             tier=tier,
             visibility=_visibility_for(f),
+            ctx=ctx,
             source_brand=brand_source,
         )
         for f in findings
@@ -415,12 +435,22 @@ def build_ragnarok_json(
     }
 
 
-def render_ragnarok_json_str(data: ReportData, *, tier: str, context: dict[str, Any] | None = None) -> str:
+def render_ragnarok_json_str(
+    data: ReportData, *, tier: str, context: dict[str, Any] | None = None
+) -> str:
     # C-29 / F0.5 — strip any leaked internal storage key (``<tenant>/<scan>/…/<uuid>.json``)
     # to its basename, exactly as the legacy client-facing renderers do.
     return redact_internal_paths(
-        json.dumps(build_ragnarok_json(data, tier=tier, context=context), indent=2, ensure_ascii=False)
+        json.dumps(
+            build_ragnarok_json(data, tier=tier, context=context), indent=2, ensure_ascii=False
+        )
     )
 
 
-__all__ = ["build_ragnarok_json", "render_ragnarok_json_str", "load_schema", "redact_secret", "SCHEMA_VERSION"]
+__all__ = [
+    "build_ragnarok_json",
+    "render_ragnarok_json_str",
+    "load_schema",
+    "redact_secret",
+    "SCHEMA_VERSION",
+]
