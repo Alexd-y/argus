@@ -725,35 +725,52 @@ def finding_target(finding: Any, ctx: dict[str, Any] | None = None) -> dict[str,
     }
 
 
-def _compose_evidence_summary(finding: Any, poc: dict[str, Any]) -> str | None:
-    """A sentence built from PoC/evidence fields. NEVER description or observed_impact."""
+def _compose_evidence_summary(
+    finding: Any, poc: dict[str, Any], *, raw_ok: bool = True
+) -> str | None:
+    """A sentence built from PoC/evidence fields. NEVER description or observed_impact.
+
+    Tier contract (SEC-REDACT-EVID / F2.3): below the Full Report (``raw_ok`` is
+    False) the summary is composed ONLY from parsed, descriptive observation fields
+    (``observed_record`` / ``observation`` / ``summary``). The raw request/response
+    sentence, the response snippet and tool-output excerpts are deep proof — they are
+    withheld so no raw HTTP material reaches the Overview/Continuous customer bytes.
+    """
     rec = poc.get("observed_record") or poc.get("record")
     if rec:
         return _truncate(f"Observed record: {str(rec).strip()}", 300)
-    req, resp = poc.get("request"), poc.get("response")
-    tool = poc.get("tool") or _field(finding, "tool_name", None)
-    if req and resp:
-        sentence = f"{str(req).strip()} returned {str(resp).strip()}"
-        return _truncate(f"{sentence} ({tool})" if tool else sentence, 300)
-    for key in ("response_snippet", "observation", "summary"):
+    if raw_ok:
+        req, resp = poc.get("request"), poc.get("response")
+        tool = poc.get("tool") or _field(finding, "tool_name", None)
+        if req and resp:
+            sentence = f"{str(req).strip()} returned {str(resp).strip()}"
+            return _truncate(f"{sentence} ({tool})" if tool else sentence, 300)
+    # ``response_snippet`` is a slice of the raw response — Full-Report-only;
+    # ``observation`` / ``summary`` are parsed/descriptive and safe at every tier.
+    keys = ("response_snippet", "observation", "summary") if raw_ok else ("observation", "summary")
+    for key in keys:
         val = poc.get(key)
         if val:
             return _truncate(str(val).strip(), 300)
-    excerpt = _field(finding, "tool_output_excerpt", None) or _field(
-        finding, "exploit_summary", None
-    )
-    if excerpt:
-        return _truncate(str(excerpt).strip(), 300)
+    if raw_ok:
+        excerpt = _field(finding, "tool_output_excerpt", None) or _field(
+            finding, "exploit_summary", None
+        )
+        if excerpt:
+            return _truncate(str(excerpt).strip(), 300)
     return None
 
 
-def finding_evidence(finding: Any, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+def finding_evidence(
+    finding: Any, ctx: dict[str, Any] | None = None, *, raw_ok: bool = True
+) -> dict[str, Any]:
     """Evidence block (F2.3 / REAL-RR-02 / VAL-MAP-11).
 
     summary is composed from PoC/evidence fields only (never the impact statement or
     the description); matchedAt = PoC url/host; extractedResults = [observed_record];
     assessmentMethod = the detecting tool(s). Raw HTTP is added by the renderer
-    (Valhalla-only, redacted).
+    (Valhalla-only, redacted). ``raw_ok`` gates the raw-derived summary branches so
+    only the Full Report composes the summary from raw request/response material.
     """
     poc = _poc(finding)
     matched_at = (
@@ -787,7 +804,7 @@ def finding_evidence(finding: Any, ctx: dict[str, Any] | None = None) -> dict[st
                 methods.append(v)
 
     return {
-        "summary": _compose_evidence_summary(finding, poc),
+        "summary": _compose_evidence_summary(finding, poc, raw_ok=raw_ok),
         "matcher": _field(finding, "title", None),
         "matchedAt": matched_at,
         "parameter": poc.get("parameter") or _field(finding, "affected_parameter", None),

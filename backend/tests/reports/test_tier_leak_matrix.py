@@ -283,6 +283,92 @@ def test_valhalla_proof_survives_but_redacted() -> None:
     assert "SENTINELBEARERTOKEN" not in joined  # …but the bearer token is redacted
 
 
+#: SEC-REDACT-EVID — raw request/response material and a response snippet carrying a
+#: secret, placed in the PoC with NO parsed observed_record. The evidence summary mapper
+#: composes a "<req> returned <resp>" sentence from this raw material; that sentence and
+#: the raw snippet are deep proof — Full-Surface-only — and the snippet secret is scrubbed
+#: at projection for every tier.
+EVID_RAW_SENTINELS = (
+    "SENTINEL-EVID-REQ",  # raw request line → summary sentence
+    "SENTINEL-EVID-RESP",  # raw response line → summary sentence
+    "SENTINEL-EVID-SNIPPET",  # response_snippet body → summary fallback
+)
+EVID_SNIPPET_SECRET = "SENTINELEVIDSNIPPETSECRET"  # Set-Cookie value inside the snippet
+
+
+def _evidence_raw_report() -> ReportData:
+    return ReportData(
+        report_id="r-evid",
+        target="x.test",
+        tenant_id="t1",
+        summary=ReportSummary(critical=1, high=0, medium=0, low=0, info=0),
+        findings=[
+            Finding(
+                finding_id="ide",
+                severity="critical",
+                title="Admin endpoint reachable",
+                description="d",
+                cvss=9.1,
+                recommendation="Restrict access.",
+                affected_asset="x.test",
+                affected_endpoint="https://x.test/admin",
+                proof_of_concept={
+                    "request": "GET /SENTINEL-EVID-REQ HTTP/1.1",
+                    "response": "HTTP/1.1 200 SENTINEL-EVID-RESP",
+                    "response_snippet": (
+                        "SENTINEL-EVID-SNIPPET set-cookie: sid=" + EVID_SNIPPET_SECRET
+                    ),
+                    "tool": "probe",
+                },
+            ),
+        ],
+        technologies=[],
+    )
+
+
+def _render_evidence_formats(tier: str) -> dict[str, str]:
+    projected = classify_for_tier(_evidence_raw_report(), _TIERS[tier])
+    ctx = {"domain": "x.test"}
+    out: dict[str, str] = {
+        "json": render_ragnarok_json_str(projected, tier=tier, context=ctx),
+        "md": render_markdown(projected, tier=tier, context=ctx),
+        "csv": render_findings_csv(projected, tier=tier, context=ctx),
+    }
+    for doc in REPORT_DOCUMENTS:
+        out[f"html:{doc}"] = render_document_html(projected, tier=tier, document=doc, context=ctx)
+    return out
+
+
+@pytest.mark.parametrize("tier", ["midgard", "asgard"])
+def test_raw_evidence_summary_withheld_below_valhalla(tier: str) -> None:
+    """SEC-REDACT-EVID — the evidence summary composed from raw request/response /
+    response-snippet material is Full-Surface-only; none of that raw text reaches any
+    rendered byte stream below Full Surface (even for a full-detail critical card)."""
+    rendered = _render_evidence_formats(tier)
+    for fmt, blob in rendered.items():
+        for sentinel in EVID_RAW_SENTINELS:
+            assert sentinel not in blob, f"{sentinel} leaked into {tier}/{fmt}"
+
+
+def test_raw_evidence_summary_present_at_valhalla() -> None:
+    """Positive control: Full Surface DOES compose the summary from the raw
+    request/response material, so the gating test proves gating, not mere absence."""
+    rendered = _render_evidence_formats("valhalla")
+    joined = "\n".join(rendered.values())
+    assert "SENTINEL-EVID-REQ" in joined
+    assert "SENTINEL-EVID-RESP" in joined
+
+
+@pytest.mark.parametrize("tier", ["midgard", "asgard", "valhalla"])
+def test_evidence_snippet_secret_redacted_in_every_format(tier: str) -> None:
+    """SEC-REDACT-EVID — a secret carried in the PoC ``response_snippet`` (a field the
+    evidence summary reads) is scrubbed ONCE at projection, so the raw value appears in
+    no format at any tier, Full Surface included."""
+    rendered = _render_evidence_formats(tier)
+    for fmt, blob in rendered.items():
+        assert EVID_SNIPPET_SECRET not in blob, f"snippet secret leaked into {tier}/{fmt}"
+
+
 def test_locked_finding_target_absent_in_midgard() -> None:
     """F0.4 / MISS-LOCKED-TARGET-02 / TIER-MID-05 — a LOCKED (Overview non-teaser)
     finding leaks no affected host / URL in ANY of the nine Midgard files."""

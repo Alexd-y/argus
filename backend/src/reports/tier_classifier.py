@@ -69,6 +69,16 @@ _POC_REDACT_KEYS: Final[tuple[str, ...]] = (
     "affected_url",
     "request_url",
     "target_url",
+    # F2 / SEC-REDACT-EVID — the PoC fields the Ragnarøk evidence mapper
+    # (finding_evidence → _compose_evidence_summary / extractedResults) reads into the
+    # card's Proof summary. observed_record/record feed the summary + extractedResults
+    # at every tier; response_snippet is a raw-response slice and observation is a
+    # free-text note — all can carry a Set-Cookie / bearer / token / password. Redact
+    # here so whatever the summary shows is secret-scrubbed in every tier and format.
+    "observed_record",
+    "record",
+    "response_snippet",
+    "observation",
 )
 _FINDING_REDACT_FIELDS: Final[tuple[str, ...]] = (
     "raw_request",

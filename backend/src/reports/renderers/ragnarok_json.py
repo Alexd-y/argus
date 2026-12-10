@@ -187,7 +187,7 @@ def _evidence_block(f: Any, ctx: dict[str, Any], *, raw_ok: bool) -> dict[str, A
     the PoC via the mapping layer (never the description or impact). The extracted
     record and the raw request/response are deep proof — Valhalla-only (``raw_ok``),
     and the raw HTTP is path-redacted."""
-    ev = rm.finding_evidence(f, ctx)
+    ev = rm.finding_evidence(f, ctx, raw_ok=raw_ok)
     extracted = ev["extractedResults"] if raw_ok else []
     http = (
         [redact_internal_paths(str(b)) for b in (_g(f, "raw_request"), _g(f, "raw_response")) if b]
