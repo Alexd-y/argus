@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import logging
+import math
 import re
 from typing import Any
 
@@ -144,6 +145,39 @@ def _fmt_date(iso: Any) -> str:
     return f"{dt.strftime('%b')} {dt.day}, {dt.year}, {hour}:{dt.minute:02d} {ampm} UTC"
 
 
+def _fmt_longdate(iso: Any) -> str:
+    """F4.5 — the report date as '28 November 2026'. Em dash when unknown."""
+    if not iso:
+        return "—"
+    try:
+        from datetime import datetime
+
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return str(iso)
+    return f"{dt.day} {dt.strftime('%B')} {dt.year}"
+
+
+def _fmt_duration(seconds: Any) -> str:
+    """F4.5 — a scan duration as '3h 44m 27s' (leading zero units dropped, seconds
+    always shown). Em dash when unknown."""
+    try:
+        total = int(seconds)
+    except (TypeError, ValueError):
+        return "—"
+    if total < 0:
+        return "—"
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    parts: list[str] = []
+    if h:
+        parts.append(f"{h}h")
+    if m or h:
+        parts.append(f"{m}m")
+    parts.append(f"{s}s")
+    return " ".join(parts)
+
+
 def _affected_table(target: dict[str, Any] | None, r: dict[str, Any]) -> str:
     """Affected Asset table (DES-FR-13): Asset · IP · Service · Location · Severity."""
     t = target or {}
@@ -273,6 +307,28 @@ def _cover(doc: dict[str, Any], *, tier: str, document: str, brand: dict[str, An
 </section>"""
 
 
+#: F4.5 — small decorative KPI-tile glyphs (aria-hidden; the number/label carry the
+#: meaning). Stroke uses currentColor so the tile accent styles them in one place.
+def _kpi_icon(paths: str) -> str:
+    return (
+        '<svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+        f'stroke-linejoin="round" aria-hidden="true">{paths}</svg>'
+    )
+
+
+_KPI_ICONS: dict[str, str] = {
+    "findings": _kpi_icon('<path d="M8 6h10M8 12h10M8 18h10M4 6h.01M4 12h.01M4 18h.01"/>'),
+    "alert": _kpi_icon('<path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17h.01"/>'),
+    "assets": _kpi_icon(
+        '<rect x="3" y="4" width="18" height="7" rx="1.5"/>'
+        '<rect x="3" y="13" width="18" height="7" rx="1.5"/>'
+        '<path d="M7 7.5h.01M7 16.5h.01"/>'
+    ),
+    "identity": _kpi_icon('<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>'),
+}
+
+
 def _kpis(doc: dict[str, Any]) -> str:
     s = doc.get("summary", {}) or {}
     by = s.get("bySeverity", {}) or {}
@@ -287,16 +343,19 @@ def _kpis(doc: dict[str, Any]) -> str:
         dwe_alert = dwe > 0
     # Unknown host count renders as an em dash, never a misleading 0 (VAL-META-16).
     hosts = (doc.get("report", {}).get("scope", {}) or {}).get("hostsAssessed")
+    # F4.5 — four borderless KPI tiles: icon + number (19pt/700) + sentence-case label;
+    # red only when a number is > 0; an em dash for an unknown value.
     tiles = [
-        ("Findings", s.get("total", 0), False),
-        ("Critical + High", crit_high, crit_high > 0),
-        ("Assets Assessed", hosts if hosts is not None else "—", False),
-        ("Exposed Identities", dwe, dwe_alert),
+        ("findings", "Findings", s.get("total", 0), False),
+        ("alert", "Critical + high", crit_high, crit_high > 0),
+        ("assets", "Assets assessed", hosts if hosts is not None else "—", False),
+        ("identity", "Exposed identities", dwe, dwe_alert),
     ]
     cells = "".join(
-        f'<div class="kpi"><div class="n{" alert" if alert else ""}">{_e(n)}</div>'
+        f'<div class="kpi">{_KPI_ICONS.get(icon, "")}'
+        f'<div class="n{" alert" if alert else ""}">{_e(n)}</div>'
         f'<div class="l">{_e(label)}</div></div>'
-        for label, n, alert in tiles
+        for icon, label, n, alert in tiles
     )
     return f'<div class="kpis">{cells}</div>'
 
@@ -387,22 +446,46 @@ def _exposure_gauge(doc: dict[str, Any]) -> str:
     level = exp["level"]
     label = exp["label"]
     color = _SEV_COLORS.get(level, "#64748b")
-    val = float(exp["fill"]) * 157.08  # π·50 ≈ semicircle arc length
-    arc = _GAUGE_ARC.get(level, "LOW")
+    arc_word = _GAUGE_ARC.get(level, "LOW")
+    # F4.5 — a 240° gauge (open at the bottom) drawn blue→purple→red; the value arc
+    # sweeps proportional to the §4.4 exposure fill. The gradient is the reference's
+    # #393a84 → #a855f7 → #b91c1c.
+    fill = max(0.0, min(1.0, float(exp["fill"])))
+    cx, cy, r = 60.0, 52.0, 44.0
+
+    def _polar(angle: float) -> tuple[float, float]:  # clockwise from 12 o'clock
+        a = math.radians(angle)
+        return (cx + r * math.sin(a), cy - r * math.cos(a))
+
+    x0, y0 = _polar(-120.0)
+    x1, y1 = _polar(120.0)
+    vx, vy = _polar(-120.0 + 240.0 * fill)
+    vlarge = 1 if 240.0 * fill > 180.0 else 0
     svg = (
         f'<svg role="img" aria-label="Overall exposure level: {html.escape(label)}." '
-        'width="132" height="74" viewBox="0 0 120 70" xmlns="http://www.w3.org/2000/svg">'
-        '<path d="M10,60 A50,50 0 0 1 110,60" fill="none" stroke="#e2e8f0" stroke-width="12" stroke-linecap="round"/>'
-        f'<path d="M10,60 A50,50 0 0 1 110,60" fill="none" stroke="{color}" stroke-width="12" '
-        f'stroke-linecap="round" stroke-dasharray="{val:.1f} 999"/>'
-        f'<text x="60" y="56" text-anchor="middle" font-size="15" font-weight="800" fill="{color}">{arc}</text>'
+        'width="150" height="105" viewBox="0 0 120 84" xmlns="http://www.w3.org/2000/svg">'
+        '<defs><linearGradient id="rgnGauge" x1="0%" y1="0%" x2="100%" y2="0%">'
+        '<stop offset="0%" stop-color="#393a84"/>'
+        '<stop offset="50%" stop-color="#a855f7"/>'
+        '<stop offset="100%" stop-color="#b91c1c"/></linearGradient></defs>'
+        f'<path d="M {x0:.2f} {y0:.2f} A {r} {r} 0 1 1 {x1:.2f} {y1:.2f}" fill="none" '
+        'stroke="#e9e7f3" stroke-width="11" stroke-linecap="round"/>'
+        f'<path d="M {x0:.2f} {y0:.2f} A {r} {r} 0 {vlarge} 1 {vx:.2f} {vy:.2f}" fill="none" '
+        'stroke="url(#rgnGauge)" stroke-width="11" stroke-linecap="round"/>'
+        f'<text x="{cx:.0f}" y="{cy + 4:.0f}" text-anchor="middle" font-size="14" '
+        f'font-weight="800" fill="{color}">{arc_word}</text>'
         "</svg>"
     )
+    # F4.5 — the paragraphs sit to the LEFT of the dial, under a "Overall Exposure
+    # Level: {Level}" heading.
     return (
-        f'<div class="gauge"><div style="text-align:center"><div>{svg}</div>'
-        f'<div class="lvl">Exposure level</div></div>'
-        f"<p>Overall exposure level: <b>{html.escape(label)}</b>. "
-        f"{html.escape(exp['summary'])}</p></div>"
+        '<div class="gauge">'
+        '<div class="gauge-text">'
+        f'<div class="gauge-head">Overall Exposure Level: {html.escape(label)}</div>'
+        f"<p>{html.escape(exp['summary'])}</p>"
+        "</div>"
+        f'<div class="gauge-dial">{svg}<div class="lvl">Exposure level</div></div>'
+        "</div>"
     )
 
 
@@ -997,15 +1080,27 @@ def _exec_summary_body(doc: dict[str, Any], *, brand: dict[str, Any]) -> str:
     scope = report.get("scope", {}) or {}
     s = doc.get("summary", {}) or {}
     hosts = scope.get("hostsAssessed")
-    meta = f"""
-<div class="card"><div class="meta-grid">
-  <div><div class="k">Completed</div><div class="v">{_e(report.get('completedAt'))}</div></div>
-  <div><div class="k">Domain</div><div class="v">{_e(scope.get('domain'))}</div></div>
-  <div><div class="k">Hosts assessed</div><div class="v">{_e(hosts if hosts is not None else '—')}</div></div>
-  <div><div class="k">Initiated by</div><div class="v">{_e(report.get('initiatedBy') or brand.get('company'))}</div></div>
-  <div><div class="k">Total findings</div><div class="v">{_e(s.get('total'))}</div></div>
-  <div><div class="k">Schema</div><div class="v">{_e(doc.get('agent', {}).get('schemaVersion'))}</div></div>
-</div></div>"""
+    scan_id = (doc.get("methodology", {}) or {}).get("scanId")
+    client = (report.get("client") or {}).get("name")
+    # F4.5 — a 3×3 meta grid: Started · Completed · Duration / Initiated by · For client
+    # · Domain / Hosts assessed · Scan ID · Report date. Domain and Scan ID are mono 700;
+    # unknown values render an em dash, never a fabricated 0.
+    cells = [
+        ("Started", _fmt_date(report.get("startedAt")), ""),
+        ("Completed", _fmt_date(report.get("completedAt")), ""),
+        ("Duration", _fmt_duration(report.get("durationSeconds")), ""),
+        ("Initiated by", _e(report.get("initiatedBy") or brand.get("company") or "—"), ""),
+        ("For client", _e(client or "—"), ""),
+        ("Domain", _e(scope.get("domain") or "—"), " mono700"),
+        ("Hosts assessed", _e(hosts if hosts is not None else "—"), ""),
+        ("Scan ID", _e(scan_id or "—"), " mono700"),
+        ("Report date", _fmt_longdate(report.get("completedAt")), ""),
+    ]
+    meta_cells = "".join(
+        f'<div><div class="k">{_e(k)}</div><div class="v{cls}">{v}</div></div>'
+        for k, v, cls in cells
+    )
+    meta = f'<div class="card"><div class="meta-grid">{meta_cells}</div></div>'
     basis = (
         f'<div class="callout">{_e(s.get("assessmentBasis"))}</div>'
         if s.get("assessmentBasis")

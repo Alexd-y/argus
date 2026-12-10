@@ -92,4 +92,5 @@ def test_not_monitored_kpi_shows_dash_and_section_absent() -> None:
     html_fr = render_document_html(projected, tier="valhalla", document="full_report")
     # Section omitted entirely, and the KPI shows an em dash rather than a fabricated 0.
     assert "Dark-Web Exposures" not in html_fr
-    assert "Exposed Identities" in html_fr  # the KPI tile label still renders
+    # F4.5 — the KPI tile label is sentence case ("Exposed identities").
+    assert "Exposed identities" in html_fr  # the KPI tile label still renders

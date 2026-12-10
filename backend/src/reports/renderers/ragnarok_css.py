@@ -175,13 +175,18 @@ hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
 .meta-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11pt 18pt;}
 .meta-grid .k{font-size:7.5pt;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:1pt;}
 .meta-grid .v{font-size:10.5pt;font-weight:600;color:var(--ink);}
+/* F4.5 — Domain and Scan ID are mono 700. */
+.meta-grid .v.mono700{font-family:var(--mono);font-weight:700;font-size:9.6pt;}
 
 /* KPI tiles -------------------------------------------------------------- */
+/* F4.5 — borderless lavender tiles: icon + 19pt/700 number + 7.8pt/600 sentence-case
+   label; the number turns red only when it is > 0 (the ".alert" modifier). */
 .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:11pt;margin:14pt 0;}
-.kpi{border:1px solid var(--line);border-radius:12px;padding:14pt 10pt;text-align:center;background:#fff;}
-.kpi .n{font-size:26pt;font-weight:800;color:var(--ink);line-height:1;}
+.kpi{border:none;border-radius:12px;padding:13pt 10pt;text-align:center;background:#f4f1fb;}
+.kpi .ico{color:var(--accent-2);margin-bottom:5pt;opacity:.85;}
+.kpi .n{font-size:19pt;font-weight:700;color:var(--ink);line-height:1;}
 .kpi .n.alert{color:var(--sev-critical);}
-.kpi .l{font-size:8pt;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-top:6pt;}
+.kpi .l{font-size:7.8pt;font-weight:600;text-transform:none;letter-spacing:0;color:var(--muted);margin-top:5pt;}
 
 /* Severity pills --------------------------------------------------------- */
 .pill{display:inline-block;padding:2.5pt 9pt;border-radius:999px;font-size:var(--fs-pill);font-weight:700;
@@ -213,10 +218,14 @@ svg text{font-family:var(--font);}
 .bars .bar-row .cnt{flex:0 0 auto;font-weight:700;color:var(--ink);}
 
 /* Exposure gauge --------------------------------------------------------- */
-.gauge{display:flex;align-items:center;gap:20pt;margin:12pt 0;flex-wrap:wrap;}
-.gauge .lvl{font-size:8pt;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);}
-.gauge .lvl b{display:block;font-size:17pt;font-weight:800;letter-spacing:0;margin-top:2pt;}
-.gauge p{flex:1 1 220pt;min-width:200pt;font-size:9pt;color:var(--ink-2);margin:0;}
+/* F4.5 — the §4.4 text sits LEFT under a "Overall Exposure Level: {Level}" heading;
+   the 240° gradient dial sits RIGHT. */
+.gauge{display:flex;align-items:center;gap:22pt;margin:12pt 0;flex-wrap:wrap;}
+.gauge .gauge-text{flex:1 1 240pt;min-width:220pt;}
+.gauge .gauge-head{font-size:11pt;font-weight:700;color:var(--ink);margin-bottom:5pt;}
+.gauge .gauge-text p{font-size:9pt;color:var(--ink-2);margin:0;line-height:1.5;}
+.gauge .gauge-dial{flex:0 0 auto;text-align:center;}
+.gauge .lvl{font-size:8pt;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-top:2pt;}
 
 /* Tables ----------------------------------------------------------------- */
 table{width:100%;border-collapse:collapse;font-size:var(--fs-table);margin:9pt 0;}
