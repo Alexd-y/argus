@@ -402,7 +402,17 @@ ul.cols2 li{break-inside:avoid;}
   /* F4.10 — in Fix Actions (compact) each critical/high card starts a page; F4.9 — the
      Full Report has NO forced page break per card (cards flow with hairlines). */
   .finding.compact.sev-critical,.finding.compact.sev-high{break-before:page;}
-  h2,h3{break-after:avoid;}
+  /* F4.18 — page-break hygiene: a heading or label never ends a page (so it is never
+     orphaned from the content it introduces), and a table row never splits. */
+  h2,h3,.block-label,.lockband,.toc-title,.gauge-head,.sample-ribbon{break-after:avoid;}
+  tr{break-inside:avoid;}
+  .kpi,.callout,.ownerbox,.lockgroup,.short-row{break-inside:avoid;}
+  /* F4.18 — Full Report top-level sections start on a fresh page (scoped to the
+     .doc-full-report document so the Executive Summary / Fix Actions documents, which
+     share the .section markup, never force these breaks). The first section does not
+     double-break — the TOC already closes with a page break before it. */
+  .doc-full-report .section{break-before:page;}
+  .doc-full-report .section:first-of-type{break-before:auto;}
 }
 """
 

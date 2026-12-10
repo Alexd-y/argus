@@ -1692,7 +1692,7 @@ def render_document_html(
 <title>{_e(title)}</title>
 {meta_tags}
 <style>{_css(brand.get('footer'))}</style></head>
-<body>{_cover(doc, tier=tier, document=document, brand=brand)}
+<body class="doc-{_slug(document)}">{_cover(doc, tier=tier, document=document, brand=brand)}
 <main class="screen-wrap">{body}</main></body></html>""")
 
 
@@ -1798,9 +1798,7 @@ def render_document_pdf(
     # F4.8 — second pass with live TOC page numbers, when the document has a TOC.
     doc = build_ragnarok_json(data, tier=tier, context=context)
     sections = build_sections(doc, tier, document, context)
-    tokens = [
-        str(e["token"]) for e in _toc_entries(doc, document, sections) if e.get("token")
-    ]
+    tokens = [str(e["token"]) for e in _toc_entries(doc, document, sections) if e.get("token")]
     if tokens:
         page_map = _anchor_pages_from_pdf(pass1, tokens)
         if page_map:
