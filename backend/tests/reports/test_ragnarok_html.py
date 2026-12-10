@@ -75,7 +75,10 @@ def test_no_raw_proof_leak_below_valhalla() -> None:
 
 def test_midgard_locked_cards_and_no_compliance() -> None:
     html = render_document_html(classify_for_tier(_data(), ReportTier.MIDGARD), tier="midgard", document="fix_actions")
-    assert "Available in Continuous" in html  # locked upsell
+    # F4.11 — Overview Fix Actions is compact locked tables (not a locked card each) plus
+    # the document upgrade panel; the paid Compliance section stays gated out.
+    assert 'class="locktable"' in html  # per-severity locked tables
+    assert "Upgrade to Continuous" in html  # upgrade panel CTA
     assert "Compliance Relevance" not in html  # paid section gated out
 
 

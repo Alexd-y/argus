@@ -316,6 +316,26 @@ tr{break-inside:avoid;}
   border-radius:9px;padding:10pt 13pt;margin:8pt 0 4pt;color:var(--ink-2);font-size:9pt;}
 .upsell .cta{display:inline-block;margin-top:2pt;color:var(--accent-2);font-weight:700;text-decoration:none;}
 
+/* F4.11 — Overview (free) Fix Actions: one sample writeup with a ribbon, then a compact
+   locked table per severity band, then one upgrade panel. */
+.sample-card{margin:10pt 0 14pt;}
+.sample-ribbon{display:inline-block;background:var(--accent);color:#fff;font-size:7.3pt;
+  font-weight:700;text-transform:uppercase;letter-spacing:.06em;padding:3pt 10pt;border-radius:8px;
+  margin-bottom:6pt;}
+.lockgroup{margin:12pt 0;break-inside:auto;}
+.lockband{font-size:8.6pt;font-weight:800;text-transform:uppercase;letter-spacing:.05em;
+  padding:4pt 10pt;border-radius:8px;margin:0 0 3pt;break-after:avoid;}
+.lockband.sev-critical{background:var(--sev-critical-bg);color:var(--sev-critical-tx);}
+.lockband.sev-high{background:var(--sev-high-bg);color:var(--sev-high-tx);}
+.lockband.sev-medium{background:var(--sev-medium-bg);color:var(--sev-medium-tx);}
+.lockband.sev-low{background:var(--sev-low-bg);color:var(--sev-low-tx);}
+.lockband.sev-info{background:var(--sev-info-bg);color:var(--sev-info-tx);}
+.lockwording{font-size:7.9pt;color:var(--ink-2);margin:0 0 5pt;}
+.locktable{margin:0 0 4pt;}
+.locktable th.lk,.locktable td.lk{width:14pt;text-align:center;color:var(--muted);padding-left:6pt;padding-right:0;}
+.locktable .lk-ico{vertical-align:middle;}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;}
+
 /* Methodology & Disclaimer appendix (F3.10): two-column technique list + end mark. */
 ul.cols2{columns:2;column-gap:20pt;margin:6pt 0;}
 ul.cols2 li{break-inside:avoid;}

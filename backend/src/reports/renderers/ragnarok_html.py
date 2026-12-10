@@ -737,6 +737,85 @@ def _short_group_panel(sev: str, n: int, tier: str, pricing_url: Any) -> str:
     )
 
 
+#: F4.11 — a small padlock glyph for the Overview locked rows (inline SVG so no emoji
+#: fallback font is embedded; stroke follows the row colour).
+_LOCK_ICON = (
+    '<svg class="lk-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" '
+    'aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/>'
+    '<path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
+)
+
+
+def _overview_unlock_wording(sev: str) -> str:
+    """F4.11 — the per-severity Overview unlock promise. It never claims a tier gives
+    something it does not: critical/high get evidence + what-to-fix in Continuous and
+    step-by-step in Full Surface; medium and below only a short description in Continuous
+    and the full writeup in Full Surface."""
+    if sev in ("critical", "high"):
+        return "Evidence and what to fix in Continuous. Step-by-step fix in Full Surface."
+    return "Short description in Continuous. Full writeup in Full Surface."
+
+
+def _locked_severity_table(sev: str, group: list[dict[str, Any]], next_tier: str) -> str:
+    """F4.11 — one compact locked table for an Overview severity band: a coloured band
+    header ``CRITICAL · 20``, the unlock wording, then a row per finding (lock glyph · ID
+    · weakness · category · severity pill · "Unlocks in" chip)."""
+    rows = []
+    for f in group:
+        r = f.get("ragnarok", {}) or {}
+        rows.append(
+            "<tr>"
+            f'<td class="lk">{_LOCK_ICON}</td>'
+            f'<td class="mono">{_e(r.get("weaknessId"))}</td>'
+            f'<td>{_e(r.get("title"))}</td>'
+            f'<td>{_e(r.get("category"))}</td>'
+            f"<td>{_pill(r)}</td>"
+            f'<td><span class="chip">{_e(next_tier)}</span></td>'
+            "</tr>"
+        )
+    return (
+        f'<div class="lockgroup sev-{_e(sev)}">'
+        f'<div class="lockband sev-{_e(sev)}">{_e(sev.upper())} · {len(group)}</div>'
+        f'<div class="lockwording">{_e(_overview_unlock_wording(sev))}</div>'
+        '<table class="locktable"><thead><tr>'
+        '<th class="lk" scope="col"><span class="vh">Locked</span></th>'
+        '<th scope="col">ID</th><th scope="col">Weakness</th>'
+        '<th scope="col">Category</th><th scope="col">Severity</th>'
+        '<th scope="col">Unlocks in</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>'
+    )
+
+
+def _overview_findings(findings: list[dict[str, Any]]) -> str:
+    """F4.11 — the Overview (free tier) Fix Actions body: one sample writeup (the teaser
+    finding as a full card with a ribbon), then one compact locked table per severity,
+    then a single upgrade panel. Keeps 55 findings to a handful of pages instead of a
+    locked card each."""
+    out: list[str] = []
+    teaser = next((f for f in findings if _finding_visibility(f) == "full"), None)
+    if teaser is not None:
+        card = _finding_card(teaser, tier="midgard", compact=False)
+        out.append(
+            '<div class="sample-card">'
+            '<div class="sample-ribbon">Sample writeup — included in Overview</div>'
+            f"{card}</div>"
+        )
+    locked = [f for f in findings if _finding_visibility(f) == "locked"]
+    by_sev: dict[str, list[dict[str, Any]]] = {}
+    for f in locked:
+        sev = str((f.get("ragnarok") or {}).get("severity", "info")).lower()
+        by_sev.setdefault(sev, []).append(f)
+    next_tier = _NEXT_TIER.get("midgard", "Continuous")
+    for sev in ("critical", "high", "medium", "low", "info"):
+        grp = by_sev.get(sev)
+        if grp:
+            out.append(_locked_severity_table(sev, grp, next_tier))
+    # The single upgrade panel is the document-level KIND_UPSELL section (rendered after
+    # this findings region), so this body does not add a second one.
+    return "".join(out)
+
+
 def _render_findings_region(
     findings: list[dict[str, Any]], tier: str, *, compact: bool, pricing_url: Any
 ) -> str:
@@ -744,6 +823,10 @@ def _render_findings_region(
     Continuous SHORT findings (medium/low/info) as compact rows closed by one upsell
     panel per severity group (F3.7). Findings arrive severity-sorted, so each
     severity's short findings form one contiguous block."""
+    # F4.11 — the Overview (free) Fix Actions is a sample writeup + per-severity locked
+    # tables + one upsell, never a locked card per finding.
+    if tier == "midgard" and compact:
+        return _overview_findings(findings)
     out: list[str] = []
     # F4.9 — the "address N% of critical and high" line divides by the number of
     # critical+high findings in this document.
