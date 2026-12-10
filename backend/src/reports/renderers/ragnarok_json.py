@@ -89,6 +89,13 @@ SCHEMA_VERSION = "2.1.0"
 _ASSESSMENT_TYPE = "external-compliance-control-assessment"
 _TIERS_WITH_COMPLIANCE = frozenset({"asgard", "valhalla"})
 _TIERS_WITH_SUBDOMAINS = frozenset({"valhalla"})
+# TLS & HTTP security-header analysis is a paid section (§0.1 row 11): Continuous +
+# Full Surface only, never Overview.
+_TIERS_WITH_TLS_HEADERS = frozenset({"asgard", "valhalla"})
+# Internal-only intel keys that must never reach customer bytes: _provenance carries
+# collector/tool names, and the subdomain list is rendered via the Attack Surface /
+# Assets appendix sections (F3.3), not Target Intelligence.
+_INTEL_INTERNAL_KEYS = frozenset({"_provenance", "subdomains"})
 _SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schema" / "ragnarok-2.1.0.schema.json"
 
 _NOT_ASSESSED = "Not assessed"
@@ -425,6 +432,30 @@ def _dark_web_block(raw: dict[str, Any] | None, *, tier: str = "valhalla") -> di
     }
 
 
+def _public_argus(ctx: dict[str, Any], tier: str) -> dict[str, Any] | None:
+    """Tier-safe Target-Intelligence payload surfaced into the document (F3.1).
+
+    ``ctx['argus']`` is built by :func:`build_ragnarok_context._tier_payload` and is
+    already tier-gated (``tls``/``headers`` only for Continuous + Full Surface). Here we
+    (a) drop the internal intel keys (``_provenance`` tool names, the subdomain list)
+    so no collector name reaches customer bytes, and (b) re-assert the TLS/header tier
+    gate defensively. Returns ``None`` when nothing is granted/collected.
+    """
+    argus = ctx.get("argus")
+    if not isinstance(argus, dict) or not argus:
+        return None
+    out: dict[str, Any] = {}
+    intel = argus.get("intel")
+    if isinstance(intel, dict) and intel:
+        out["intel"] = {k: v for k, v in intel.items() if k not in _INTEL_INTERNAL_KEYS}
+    if tier in _TIERS_WITH_TLS_HEADERS:
+        if argus.get("tls"):
+            out["tls"] = argus["tls"]
+        if argus.get("headers"):
+            out["headers"] = argus["headers"]
+    return out or None
+
+
 def build_ragnarok_json(
     data: ReportData,
     *,
@@ -520,6 +551,10 @@ def build_ragnarok_json(
         "findings": finding_objs,
         "subdomains": subdomains,
         "darkWeb": dark_web,
+        # F3.1 — single documented extension key carrying the tier-gated Target
+        # Intelligence payload (WHOIS/DNS/mail-auth/web-stack for all tiers; TLS +
+        # HTTP headers for Continuous/Full Surface). Rendered by the section registry.
+        "argus": _public_argus(ctx, tier),
     }
 
 

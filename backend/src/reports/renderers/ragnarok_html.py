@@ -21,6 +21,12 @@ from src.reports.ragnarok_sections import (
     KIND_EXECUTIVE_SUMMARY,
     KIND_FIX_ACTIONS,
     KIND_FIX_PLAN_OWNER,
+    KIND_TI_DNS,
+    KIND_TI_DOMAIN,
+    KIND_TI_EMAIL_AUTH,
+    KIND_TI_HEADERS,
+    KIND_TI_TLS,
+    KIND_TI_WEB_STACK,
     KIND_TOP_WEAKNESSES,
     KIND_WEAKNESS_DETAILS,
     KIND_WEAKNESS_SUMMARY,
@@ -538,6 +544,106 @@ def _assets_appendix_body(doc: dict[str, Any]) -> str:
     )
 
 
+# --- Target Intelligence child emitters (§3 / F3.2). Each receives the child section's
+# payload (a sub-block of ``doc['argus']``). Sentinel strings ("Not collected" /
+# "Not assessed") produced by the TI builders are printed verbatim — never invented, and
+# never silently shown as ``0`` (FA-MD / "no invented data"). No collector/tool name is
+# ever surfaced here: ``_provenance`` was already stripped by ``_public_argus``.
+def _kv_table_html(pairs: list[tuple[str, Any]]) -> str:
+    rows = "".join(f"<tr><th>{_e(k)}</th><td>{_e(v)}</td></tr>" for k, v in pairs)
+    return f"<table>{rows}</table>"
+
+
+def _join_or_dash(values: Any) -> str:
+    items = [str(v) for v in values if str(v or "").strip()] if isinstance(values, list) else []
+    return ", ".join(items) if items else "—"
+
+
+def _ti_domain_body(whois: Any) -> str:
+    w = whois if isinstance(whois, dict) else {}
+    return _kv_table_html(
+        [
+            ("Registrar", w.get("registrar")),
+            ("Registrant org", w.get("registrant_org")),
+            ("Created", w.get("created")),
+            ("Expires", w.get("expires")),
+            ("Name servers", _join_or_dash(w.get("name_servers"))),
+        ]
+    )
+
+
+def _ti_dns_body(dns: Any) -> str:
+    d = dns if isinstance(dns, dict) else {}
+    return _kv_table_html(
+        [
+            ("Name servers", _join_or_dash(d.get("ns"))),
+            ("Mail servers", _join_or_dash(d.get("mx"))),
+            ("SOA primary NS", d.get("soa_primary_ns")),
+        ]
+    )
+
+
+def _ti_email_auth_body(ea: Any) -> str:
+    e = ea if isinstance(ea, dict) else {}
+    return _kv_table_html(
+        [
+            ("DNSSEC", e.get("dnssec")),
+            ("SPF", e.get("spf")),
+            ("DMARC", e.get("dmarc")),
+            ("DKIM", e.get("dkim")),
+        ]
+    )
+
+
+def _ti_web_stack_body(tech: Any) -> str:
+    techs = [str(t) for t in tech if str(t or "").strip()] if isinstance(tech, list) else []
+    if not techs:
+        return "<p>Not collected</p>"
+    return "<ul>" + "".join(f"<li>{_e(t)}</li>" for t in techs) + "</ul>"
+
+
+def _ti_tls_body(tls: Any) -> str:
+    t = tls if isinstance(tls, dict) else {}
+    parts: list[str] = []
+    if t.get("summary"):
+        parts.append(f"<p>{_e(t.get('summary'))}</p>")
+    rows = [r for r in (t.get("rows") or []) if isinstance(r, dict)]
+    if rows:
+        body = "".join(
+            f"<tr><td>{_e(r.get('check'))}</td><td>{_e(r.get('result'))}</td>"
+            f"<td>{_e(r.get('status'))}</td><td>{_e(r.get('detail'))}</td></tr>"
+            for r in rows
+        )
+        parts.append(
+            "<table><thead><tr><th>Check</th><th>Result</th>"
+            f"<th>Status</th><th>Detail</th></tr></thead><tbody>{body}</tbody></table>"
+        )
+    remediation = [x for x in (t.get("remediation") or []) if str(x or "").strip()]
+    if remediation:
+        parts.append("<ul>" + "".join(f"<li>{_e(x)}</li>" for x in remediation) + "</ul>")
+    return "".join(parts) or "<p>Not assessed</p>"
+
+
+def _ti_headers_body(hdr: Any) -> str:
+    h = hdr if isinstance(hdr, dict) else {}
+    parts: list[str] = []
+    if h.get("summary"):
+        parts.append(f"<p>{_e(h.get('summary'))}</p>")
+    rows = [r for r in (h.get("rows") or []) if isinstance(r, dict)]
+    if rows:
+        body = "".join(
+            f"<tr><td>{_e(r.get('header'))}</td>"
+            f"<td>{'Present' if r.get('present') else 'Missing'}</td>"
+            f"<td>{_e(r.get('recommended'))}</td></tr>"
+            for r in rows
+        )
+        parts.append(
+            "<table><thead><tr><th>Header</th><th>Status</th>"
+            f"<th>Recommendation</th></tr></thead><tbody>{body}</tbody></table>"
+        )
+    return "".join(parts) or "<p>Not assessed</p>"
+
+
 # Per-kind HTML body emitters (§3 / F3). _emit_body returns the section BODY only; the
 # heading + derived number + the ``.section`` wrapper are added by _render_section_html,
 # so no section number is written here (REAL-VAL-13 / VAL-MD-24).
@@ -561,7 +667,21 @@ def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str
         return _dark_web_body(doc, tier=tier)
     if kind == KIND_ASSETS_APPENDIX:
         return _assets_appendix_body(doc)
-    return ""  # KIND_FINDINGS container and any future kind with no direct body
+    if kind == KIND_TI_DOMAIN:
+        return _ti_domain_body(section.payload)
+    if kind == KIND_TI_DNS:
+        return _ti_dns_body(section.payload)
+    if kind == KIND_TI_EMAIL_AUTH:
+        return _ti_email_auth_body(section.payload)
+    if kind == KIND_TI_WEB_STACK:
+        return _ti_web_stack_body(section.payload)
+    if kind == KIND_TI_TLS:
+        return _ti_tls_body(section.payload)
+    if kind == KIND_TI_HEADERS:
+        return _ti_headers_body(section.payload)
+    # KIND_FINDINGS and KIND_TARGET_INTELLIGENCE are parent containers with no direct
+    # body of their own — their children carry the content.
+    return ""
 
 
 def _render_child_html(

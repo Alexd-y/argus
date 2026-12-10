@@ -606,7 +606,12 @@ def _observed_header_names(
     hdr_rows = _attr(vc, "security_headers_table_rows") or []
     for r in hdr_rows:
         hname = _nonempty(_attr(r, "header")) or _nonempty(_attr(r, "name"))
+        # VH-008 rows carry a tri-state ``status`` ("present"/"missing"); the legacy
+        # shape carried a boolean ``present``. Read whichever this row exposes so the
+        # observed-header set is not silently empty (F3.2 tri-state fix).
         present = _attr(r, "present")
+        if present is None:
+            present = _attr(r, "status")
         if hname:
             seen = True
             if present in (True, "true", "yes", "present"):
@@ -861,13 +866,21 @@ def build_asgard_payload(
     }
     from src.reports.midgard_free import build_midgard_intel
 
+    # ``_provenance`` carries internal ``recon:<tool>`` source strings (collector names);
+    # those are internal metadata and must never reach customer bytes (A-G4 "No internals"
+    # release gate rejects any ``tool:``/``recon:`` pseudo-id in a rendered format). Drop
+    # it here, exactly as the Ragnarøk path strips it in ``ragnarok_json._public_argus``.
+    target_intelligence = {
+        k: v for k, v in build_midgard_intel(ctx, report_data).items() if k != "_provenance"
+    }
+
     return {
         "meta": meta,
         "severity_counts": counts,
         "findings": rows,
         # Target Intelligence parity with the free tier: WHOIS/DNS/ASN,
         # email-auth (DNSSEC/SPF/DMARC/DKIM), TLS cert, subdomains, technologies.
-        "target_intelligence": build_midgard_intel(ctx, report_data),
+        "target_intelligence": target_intelligence,
         "tls_analysis": build_tls_analysis(report_data, ctx),
         "header_analysis": build_header_analysis(report_data, ctx),
         "dark_web": build_dark_web_summary(report_data, ctx),

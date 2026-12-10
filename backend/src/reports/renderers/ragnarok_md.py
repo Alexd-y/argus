@@ -18,6 +18,12 @@ from src.reports.ragnarok_sections import (
     KIND_COMPLIANCE,
     KIND_DARK_WEB,
     KIND_EXECUTIVE_SUMMARY,
+    KIND_TI_DNS,
+    KIND_TI_DOMAIN,
+    KIND_TI_EMAIL_AUTH,
+    KIND_TI_HEADERS,
+    KIND_TI_TLS,
+    KIND_TI_WEB_STACK,
     KIND_WEAKNESS_DETAILS,
     KIND_WEAKNESS_SUMMARY,
     Section,
@@ -262,6 +268,104 @@ def _md_assets_appendix_body(doc: dict[str, Any], tier: str) -> list[str]:  # no
     ]
 
 
+# --- Target Intelligence child emitters (§3 / F3.2). Each receives the child section's
+# payload (a sub-block of ``doc['argus']``). Sentinel strings ("Not collected" /
+# "Not assessed") are printed verbatim — never invented, never coerced to ``0``. The
+# ``_provenance`` block / collector names were already stripped upstream by
+# ``_public_argus`` and never reach here. HTML and MD render from the same payload.
+def _md_join_or_dash(values: Any) -> str:
+    items = [str(v) for v in values if str(v or "").strip()] if isinstance(values, list) else []
+    return _esc(", ".join(items)) if items else "—"
+
+
+def _md_kv_table(pairs: list[tuple[str, Any]]) -> list[str]:
+    out = ["| Field | Value |", "| --- | --- |"]
+    out.extend(f"| {_esc(k)} | {_esc(v)} |" for k, v in pairs)
+    out.append("")
+    return out
+
+
+def _md_ti_domain_body(whois: Any) -> list[str]:
+    w = whois if isinstance(whois, dict) else {}
+    return _md_kv_table(
+        [
+            ("Registrar", w.get("registrar")),
+            ("Registrant org", w.get("registrant_org")),
+            ("Created", w.get("created")),
+            ("Expires", w.get("expires")),
+            ("Name servers", _md_join_or_dash(w.get("name_servers"))),
+        ]
+    )
+
+
+def _md_ti_dns_body(dns: Any) -> list[str]:
+    d = dns if isinstance(dns, dict) else {}
+    return _md_kv_table(
+        [
+            ("Name servers", _md_join_or_dash(d.get("ns"))),
+            ("Mail servers", _md_join_or_dash(d.get("mx"))),
+            ("SOA primary NS", d.get("soa_primary_ns")),
+        ]
+    )
+
+
+def _md_ti_email_auth_body(ea: Any) -> list[str]:
+    e = ea if isinstance(ea, dict) else {}
+    return _md_kv_table(
+        [
+            ("DNSSEC", e.get("dnssec")),
+            ("SPF", e.get("spf")),
+            ("DMARC", e.get("dmarc")),
+            ("DKIM", e.get("dkim")),
+        ]
+    )
+
+
+def _md_ti_web_stack_body(tech: Any) -> list[str]:
+    techs = [str(t) for t in tech if str(t or "").strip()] if isinstance(tech, list) else []
+    if not techs:
+        return ["Not collected", ""]
+    return [*(f"- {_esc(t)}" for t in techs), ""]
+
+
+def _md_ti_tls_body(tls: Any) -> list[str]:
+    t = tls if isinstance(tls, dict) else {}
+    out: list[str] = []
+    if t.get("summary"):
+        out.extend([_esc_inline(t.get("summary")), ""])
+    rows = [r for r in (t.get("rows") or []) if isinstance(r, dict)]
+    if rows:
+        out.append("| Check | Result | Status | Detail |")
+        out.append("| --- | --- | --- | --- |")
+        for r in rows:
+            out.append(
+                f"| {_esc(r.get('check'))} | {_esc(r.get('result'))} "
+                f"| {_esc(r.get('status'))} | {_esc(r.get('detail'))} |"
+            )
+        out.append("")
+    remediation = [x for x in (t.get("remediation") or []) if str(x or "").strip()]
+    if remediation:
+        out.extend(f"- {_esc(x)}" for x in remediation)
+        out.append("")
+    return out or ["Not assessed", ""]
+
+
+def _md_ti_headers_body(hdr: Any) -> list[str]:
+    h = hdr if isinstance(hdr, dict) else {}
+    out: list[str] = []
+    if h.get("summary"):
+        out.extend([_esc_inline(h.get("summary")), ""])
+    rows = [r for r in (h.get("rows") or []) if isinstance(r, dict)]
+    if rows:
+        out.append("| Header | Status | Recommendation |")
+        out.append("| --- | --- | --- |")
+        for r in rows:
+            status = "Present" if r.get("present") else "Missing"
+            out.append(f"| {_esc(r.get('header'))} | {status} | {_esc(r.get('recommended'))} |")
+        out.append("")
+    return out or ["Not assessed", ""]
+
+
 def _md_emit_body(section: Section, doc: dict[str, Any], tier: str) -> list[str]:
     kind = section.kind
     if kind == KIND_EXECUTIVE_SUMMARY:
@@ -276,7 +380,19 @@ def _md_emit_body(section: Section, doc: dict[str, Any], tier: str) -> list[str]
         return _md_dark_web_body(doc, tier)
     if kind == KIND_ASSETS_APPENDIX:
         return _md_assets_appendix_body(doc, tier)
-    return []  # findings container; its children carry the content
+    if kind == KIND_TI_DOMAIN:
+        return _md_ti_domain_body(section.payload)
+    if kind == KIND_TI_DNS:
+        return _md_ti_dns_body(section.payload)
+    if kind == KIND_TI_EMAIL_AUTH:
+        return _md_ti_email_auth_body(section.payload)
+    if kind == KIND_TI_WEB_STACK:
+        return _md_ti_web_stack_body(section.payload)
+    if kind == KIND_TI_TLS:
+        return _md_ti_tls_body(section.payload)
+    if kind == KIND_TI_HEADERS:
+        return _md_ti_headers_body(section.payload)
+    return []  # findings / target-intelligence container; its children carry the content
 
 
 def _render_section_md(section: Section, doc: dict[str, Any], tier: str) -> list[str]:

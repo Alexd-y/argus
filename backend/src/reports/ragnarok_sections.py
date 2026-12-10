@@ -31,6 +31,14 @@ KIND_WEAKNESS_DETAILS = "weakness_details"
 KIND_COMPLIANCE = "compliance"
 KIND_DARK_WEB = "dark_web"
 KIND_ASSETS_APPENDIX = "assets_appendix"
+# Target Intelligence (§3 / F3.2) — a parent with per-sub-block children.
+KIND_TARGET_INTELLIGENCE = "target_intelligence"
+KIND_TI_DOMAIN = "ti_domain"
+KIND_TI_DNS = "ti_dns"
+KIND_TI_EMAIL_AUTH = "ti_email_auth"
+KIND_TI_WEB_STACK = "ti_web_stack"
+KIND_TI_TLS = "ti_tls"
+KIND_TI_HEADERS = "ti_headers"
 
 
 @dataclass
@@ -62,6 +70,40 @@ def _dark_web_present(doc: dict[str, Any]) -> bool:
     return bool(dw and (dw.get("exposures") or dw.get("summary")))
 
 
+def _target_intel_section(doc: dict[str, Any]) -> Section | None:
+    """Build the Target Intelligence section (§3 / F3.2) from ``doc['argus']``.
+
+    WHOIS/DNS/mail-auth/web-stack children are granted to every tier (shown with their
+    ``Not collected`` / ``Not assessed`` sentinels when a source did not run); the TLS
+    and HTTP-header children are present only when the tier granted them (the JSON
+    builder already drops ``tls``/``headers`` below Continuous). Returns ``None`` when
+    the document carries no intelligence at all, so the section leaves no empty heading.
+    """
+    argus = doc.get("argus")
+    if not isinstance(argus, dict) or not argus:
+        return None
+    intel = argus.get("intel")
+    children: list[Section] = []
+    if isinstance(intel, dict) and intel:
+        children.append(Section(KIND_TI_DOMAIN, "Domain registration", payload=intel.get("whois")))
+        children.append(Section(KIND_TI_DNS, "DNS", payload=intel.get("dns")))
+        children.append(
+            Section(KIND_TI_EMAIL_AUTH, "Email authentication", payload=intel.get("email_auth"))
+        )
+        children.append(Section(KIND_TI_WEB_STACK, "Web stack", payload=intel.get("technologies")))
+    if argus.get("tls"):
+        children.append(Section(KIND_TI_TLS, "TLS", payload=argus.get("tls")))
+    if argus.get("headers"):
+        children.append(
+            Section(KIND_TI_HEADERS, "HTTP security headers", payload=argus.get("headers"))
+        )
+    if not children:
+        return None
+    return Section(
+        KIND_TARGET_INTELLIGENCE, "Target Intelligence", payload=argus, children=children
+    )
+
+
 def _assign_numbers(sections: list[Section], *, numbered: bool) -> None:
     """Number top-level sections ``1..n`` and their children ``N.M`` (in place)."""
     if not numbered:
@@ -76,9 +118,7 @@ def build_sections(
     doc: dict[str, Any],
     tier: str,
     document: str,
-    ctx: (
-        dict[str, Any] | None
-    ) = None,  # noqa: ARG001 — reserved for F3.1+ payloads (argus/scanId/upsell)
+    ctx: dict[str, Any] | None = None,  # noqa: ARG001 — reserved for F3.x (upsell/scanId)
 ) -> list[Section]:
     """Return the ordered, presence-filtered, numbered section tree for a document.
 
@@ -120,6 +160,9 @@ def build_sections(
                 ],
             ),
         ]
+        target_intel = _target_intel_section(doc)
+        if target_intel:
+            sections.append(target_intel)
         if doc.get("frameworks"):
             sections.append(
                 Section(KIND_COMPLIANCE, "Compliance Relevance", payload=doc.get("frameworks"))
@@ -155,4 +198,11 @@ __all__ = [
     "KIND_COMPLIANCE",
     "KIND_DARK_WEB",
     "KIND_ASSETS_APPENDIX",
+    "KIND_TARGET_INTELLIGENCE",
+    "KIND_TI_DOMAIN",
+    "KIND_TI_DNS",
+    "KIND_TI_EMAIL_AUTH",
+    "KIND_TI_WEB_STACK",
+    "KIND_TI_TLS",
+    "KIND_TI_HEADERS",
 ]
