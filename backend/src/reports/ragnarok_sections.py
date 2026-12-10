@@ -26,6 +26,7 @@ KIND_TOP_WEAKNESSES = "top_weaknesses"
 KIND_FIX_PLAN_OWNER = "fix_plan_owner"
 KIND_FIX_ACTIONS = "fix_actions"
 KIND_FINDINGS = "findings"
+KIND_ATTACK_SURFACE = "attack_surface"
 KIND_WEAKNESS_SUMMARY = "weakness_summary"
 KIND_WEAKNESS_DETAILS = "weakness_details"
 KIND_COMPLIANCE = "compliance"
@@ -155,6 +156,11 @@ def build_sections(
                 "Findings",
                 payload=findings,
                 children=[
+                    # F3.3 — Attack Surface is child 2.1 (all tiers), pushing the
+                    # weakness summary/details to 2.2/2.3.
+                    Section(
+                        KIND_ATTACK_SURFACE, "Attack Surface", payload=doc.get("attackSurface")
+                    ),
                     Section(KIND_WEAKNESS_SUMMARY, "Weakness Summary", payload=findings),
                     Section(KIND_WEAKNESS_DETAILS, "Weakness Details", payload=findings),
                 ],
@@ -193,6 +199,7 @@ __all__ = [
     "KIND_FIX_PLAN_OWNER",
     "KIND_FIX_ACTIONS",
     "KIND_FINDINGS",
+    "KIND_ATTACK_SURFACE",
     "KIND_WEAKNESS_SUMMARY",
     "KIND_WEAKNESS_DETAILS",
     "KIND_COMPLIANCE",

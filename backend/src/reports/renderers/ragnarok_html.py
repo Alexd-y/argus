@@ -16,6 +16,7 @@ from src.reports import ragnarok_mapping as rm
 from src.reports.generators import ReportData
 from src.reports.ragnarok_sections import (
     KIND_ASSETS_APPENDIX,
+    KIND_ATTACK_SURFACE,
     KIND_COMPLIANCE,
     KIND_DARK_WEB,
     KIND_EXECUTIVE_SUMMARY,
@@ -536,12 +537,87 @@ def _top_weaknesses_body(doc: dict[str, Any]) -> str:
     )
 
 
-def _assets_appendix_body(doc: dict[str, Any]) -> str:
-    sd = doc.get("subdomains") or {}
-    return (
-        f"<p>{_e(sd.get('discovered') or 0)} subdomain(s) discovered for "
-        f"<span class='mono'>{_e(sd.get('target'))}</span>.</p>"
+_ATTACK_SEV_COLS = ("critical", "high", "medium", "low", "info")
+
+
+def _sev_pill_or_dash(sev: Any) -> str:
+    return _pill({"severity": sev}) if sev else "—"
+
+
+def _attack_surface_body(doc: dict[str, Any]) -> str:
+    """Attack Surface (§3.3): apex chip + host grid + per-host severity table.
+
+    Reads the pre-aggregated ``doc['attackSurface']`` (never re-derives from findings)
+    so HTML, Markdown and JSON agree. A severity count of 0 in the matrix is a real tally
+    (that host has none of that severity), not invented data."""
+    asf = doc.get("attackSurface") or {}
+    apex = asf.get("apex")
+    hosts = asf.get("hosts") or []
+    parts: list[str] = []
+    sub_n = asf.get("subdomainsDiscovered")
+    apex_line = f'Apex: <span class="chip mono">{_e(apex)}</span>' if apex else ""
+    if sub_n is not None:
+        apex_line += f" · {_e(sub_n)} subdomain(s) discovered"
+    if apex_line:
+        parts.append(f"<p>{apex_line}</p>")
+    if not hosts:
+        parts.append("<p>No finding was attributed to a specific host asset.</p>")
+        return "".join(parts)
+    grid = "".join(
+        f'<span class="chip mono">{_e(h.get("host"))}</span> {_sev_pill_or_dash(h.get("maxSeverity"))} '
+        for h in hosts
     )
+    parts.append(f"<div>{grid}</div>")
+    head = (
+        "<tr><th>Host</th><th>IP</th><th>Crit</th><th>High</th><th>Med</th>"
+        "<th>Low</th><th>Info</th><th>Max severity</th></tr>"
+    )
+    rows = "".join(
+        "<tr>"
+        f"<td class='mono'>{_e(h.get('host'))}</td>"
+        f"<td class='mono'>{_e(h.get('ipAddress') or '—')}</td>"
+        + "".join(
+            f"<td>{_e((h.get('bySeverity') or {}).get(s) or 0)}</td>" for s in _ATTACK_SEV_COLS
+        )
+        + f"<td>{_sev_pill_or_dash(h.get('maxSeverity'))}</td>"
+        "</tr>"
+        for h in hosts
+    )
+    parts.append(f"<table><thead>{head}</thead><tbody>{rows}</tbody></table>")
+    return "".join(parts)
+
+
+def _assets_appendix_body(doc: dict[str, Any]) -> str:
+    """Assets & Subdomains appendix (§3.3, Full Surface): host · IP · ports · findings ·
+    max severity · source, over the aggregated attack-surface hosts."""
+    sd = doc.get("subdomains") or {}
+    asf = doc.get("attackSurface") or {}
+    hosts = asf.get("hosts") or []
+    discovered = sd.get("discovered")
+    intro = (
+        f"<p>{_e(discovered)} subdomain(s) discovered for "
+        f"<span class='mono'>{_e(sd.get('target'))}</span>.</p>"
+        if discovered is not None
+        else ""
+    )
+    if not hosts:
+        return intro or "<p>No assets enumerated.</p>"
+    head = (
+        "<tr><th>Host</th><th>IP</th><th>Ports / services</th><th>Findings</th>"
+        "<th>Max severity</th><th>Source</th></tr>"
+    )
+    rows = "".join(
+        "<tr>"
+        f"<td class='mono'>{_e(h.get('host'))}</td>"
+        f"<td class='mono'>{_e(h.get('ipAddress') or '—')}</td>"
+        f"<td class='mono'>{_e(', '.join(h.get('ports') or []) or '—')}</td>"
+        f"<td>{_e(h.get('findings') or 0)}</td>"
+        f"<td>{_sev_pill_or_dash(h.get('maxSeverity'))}</td>"
+        f"<td>{_e(h.get('source') or '—')}</td>"
+        "</tr>"
+        for h in hosts
+    )
+    return f"{intro}<table><thead>{head}</thead><tbody>{rows}</tbody></table>"
 
 
 # --- Target Intelligence child emitters (§3 / F3.2). Each receives the child section's
@@ -657,6 +733,8 @@ def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str
         return _owner_table(doc, show_start=(tier != "midgard"))
     if kind == KIND_FIX_ACTIONS:
         return "".join(_finding_card(f, tier=tier, compact=True) for f in _sorted_findings(doc))
+    if kind == KIND_ATTACK_SURFACE:
+        return _attack_surface_body(doc)
     if kind == KIND_WEAKNESS_SUMMARY:
         return _weakness_summary_table(_sorted_findings(doc))
     if kind == KIND_WEAKNESS_DETAILS:

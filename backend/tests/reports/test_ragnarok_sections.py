@@ -77,9 +77,19 @@ def test_build_sections_numbers_full_report_consecutively() -> None:
     sections = build_sections(doc, "valhalla", "full_report")
     numbers = [s.number for s in sections]
     assert numbers == [str(i) for i in range(1, len(sections) + 1)], numbers
-    # Findings carries numbered children 2.1, 2.2.
+    # Findings carries numbered children 2.1 Attack Surface, 2.2 Weakness Summary,
+    # 2.3 Weakness Details (F3.3 inserts Attack Surface as 2.1).
     findings = next(s for s in sections if s.title == "Findings")
-    assert [c.number for c in findings.children] == [f"{findings.number}.1", f"{findings.number}.2"]
+    assert [c.number for c in findings.children] == [
+        f"{findings.number}.1",
+        f"{findings.number}.2",
+        f"{findings.number}.3",
+    ]
+    assert [c.title for c in findings.children] == [
+        "Attack Surface",
+        "Weakness Summary",
+        "Weakness Details",
+    ]
 
 
 def test_full_report_h2_numbers_consecutive_in_html_and_md() -> None:

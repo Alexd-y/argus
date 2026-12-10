@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from src.reports.generators import ReportData
 from src.reports.ragnarok_sections import (
     KIND_ASSETS_APPENDIX,
+    KIND_ATTACK_SURFACE,
     KIND_COMPLIANCE,
     KIND_DARK_WEB,
     KIND_EXECUTIVE_SUMMARY,
@@ -260,12 +261,72 @@ def _md_dark_web_body(doc: dict[str, Any], tier: str) -> list[str]:
     return out
 
 
+_ATTACK_SEV_COLS = ("critical", "high", "medium", "low", "info")
+
+
+def _md_attack_surface_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: ARG001
+    """Attack Surface (§3.3): apex + per-host severity table, from the aggregated
+    ``doc['attackSurface']``. Host/IP are target-derived, so escaped with ``_esc_inline``
+    (markdown-injection defence); a 0 count is a real tally, not invented data."""
+    asf = doc.get("attackSurface") or {}
+    apex = asf.get("apex")
+    hosts = asf.get("hosts") or []
+    out: list[str] = []
+    sub_n = asf.get("subdomainsDiscovered")
+    apex_line = f"**Apex:** {_esc_inline(apex)}" if apex else ""
+    if sub_n is not None:
+        apex_line += f" · {_esc_inline(sub_n)} subdomain(s) discovered"
+    if apex_line:
+        out.extend([apex_line, ""])
+    if not hosts:
+        out.extend(["No finding was attributed to a specific host asset.", ""])
+        return out
+    out.append("| Host | IP | Crit | High | Med | Low | Info | Max severity |")
+    out.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    for h in hosts:
+        bs = h.get("bySeverity") or {}
+        counts = " | ".join(str(bs.get(s) or 0) for s in _ATTACK_SEV_COLS)
+        maxsev = h.get("maxSeverity")
+        maxsev_txt = maxsev.upper() if maxsev else "—"
+        out.append(
+            f"| {_esc_inline(h.get('host'))} | {_esc_inline(h.get('ipAddress') or '—')} "
+            f"| {counts} | {maxsev_txt} |"
+        )
+    out.append("")
+    return out
+
+
 def _md_assets_appendix_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: ARG001
+    """Assets & Subdomains appendix (§3.3): host · IP · ports · findings · max severity ·
+    source over the aggregated attack-surface hosts."""
     sd = doc.get("subdomains") or {}
-    return [
-        f"{sd.get('discovered') or 0} subdomain(s) discovered for `{_esc(sd.get('target'))}`.",
-        "",
-    ]
+    asf = doc.get("attackSurface") or {}
+    hosts = asf.get("hosts") or []
+    out: list[str] = []
+    discovered = sd.get("discovered")
+    if discovered is not None:
+        out.extend(
+            [
+                f"{_esc_inline(discovered)} subdomain(s) discovered for "
+                f"{_esc_inline(sd.get('target'))}.",
+                "",
+            ]
+        )
+    if not hosts:
+        return out or ["No assets enumerated.", ""]
+    out.append("| Host | IP | Ports / services | Findings | Max severity | Source |")
+    out.append("| --- | --- | --- | --- | --- | --- |")
+    for h in hosts:
+        ports = ", ".join(str(p) for p in (h.get("ports") or [])) or "—"
+        maxsev = h.get("maxSeverity")
+        maxsev_txt = maxsev.upper() if maxsev else "—"
+        out.append(
+            f"| {_esc_inline(h.get('host'))} | {_esc_inline(h.get('ipAddress') or '—')} "
+            f"| {_esc_inline(ports)} | {h.get('findings') or 0} | {maxsev_txt} "
+            f"| {_esc_inline(h.get('source') or '—')} |"
+        )
+    out.append("")
+    return out
 
 
 # --- Target Intelligence child emitters (§3 / F3.2). Each receives the child section's
@@ -376,6 +437,8 @@ def _md_emit_body(section: Section, doc: dict[str, Any], tier: str) -> list[str]
     kind = section.kind
     if kind == KIND_EXECUTIVE_SUMMARY:
         return _md_exec_summary_body(doc, tier)
+    if kind == KIND_ATTACK_SURFACE:
+        return _md_attack_surface_body(doc, tier)
     if kind == KIND_WEAKNESS_SUMMARY:
         return _md_weakness_summary_body(doc, tier)
     if kind == KIND_WEAKNESS_DETAILS:

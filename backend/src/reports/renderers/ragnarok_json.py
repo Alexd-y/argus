@@ -456,6 +456,92 @@ def _public_argus(ctx: dict[str, Any], tier: str) -> dict[str, Any] | None:
     return out or None
 
 
+#: Severity order (highest → lowest) used to derive a host's maximum severity.
+_ATTACK_SEV_ORDER = ("critical", "high", "medium", "low", "info")
+
+
+def _attack_surface(
+    finding_objs: list[dict[str, Any]],
+    *,
+    domain: str,
+    subdomains: dict[str, Any] | None,
+    tier: str,
+) -> dict[str, Any]:
+    """Attack Surface aggregation (§3.3), built from the per-finding target blocks.
+
+    A host is counted only when a finding's target survived tier projection: a LOCKED
+    Overview finding carries an all-null target, so it contributes NO host and the host
+    grid never leaks an affected asset on the free tier. Full Surface additionally folds
+    in the discovered subdomains (``doc['subdomains'].hosts``), which may add hosts that
+    have no finding of their own (``source = "subdomain"``). ``apex`` is always the scope
+    domain, so the section is meaningful at every tier.
+    """
+    hosts: dict[str, dict[str, Any]] = {}
+
+    def _entry(host: str) -> dict[str, Any]:
+        return hosts.setdefault(
+            host,
+            {
+                "host": host,
+                "ipAddress": None,
+                "ports": [],
+                "bySeverity": dict.fromkeys(_ATTACK_SEV_ORDER, 0),
+                "findings": 0,
+                "maxSeverity": None,
+                "source": "finding",
+            },
+        )
+
+    for fb in finding_objs:
+        tgt = fb.get("target") or {}
+        host = tgt.get("host") or tgt.get("hostname")
+        if not host:
+            continue
+        e = _entry(str(host))
+        sev = fb.get("ragnarok", {}).get("severity")
+        if sev in e["bySeverity"]:
+            e["bySeverity"][sev] += 1
+        e["findings"] += 1
+        if not e["ipAddress"] and tgt.get("ipAddress"):
+            e["ipAddress"] = tgt.get("ipAddress")
+        port = tgt.get("port")
+        if port and str(port) not in e["ports"]:
+            e["ports"].append(str(port))
+
+    if tier in _TIERS_WITH_SUBDOMAINS and subdomains:
+        for h in subdomains.get("hosts") or []:
+            if not isinstance(h, dict):
+                continue
+            hn = h.get("hostname") or h.get("host")
+            if not hn:
+                continue
+            e = _entry(str(hn))
+            if e["findings"] == 0:
+                e["source"] = "subdomain"
+            if not e["ipAddress"] and h.get("ipAddress"):
+                e["ipAddress"] = h.get("ipAddress")
+            for p in _as_list(h.get("ports")):
+                if str(p) and str(p) not in e["ports"]:
+                    e["ports"].append(str(p))
+
+    for e in hosts.values():
+        e["maxSeverity"] = next((s for s in _ATTACK_SEV_ORDER if e["bySeverity"][s] > 0), None)
+
+    def _sort_key(e: dict[str, Any]) -> tuple[int, int, str]:
+        rank = (
+            _ATTACK_SEV_ORDER.index(e["maxSeverity"])
+            if e["maxSeverity"]
+            else len(_ATTACK_SEV_ORDER)
+        )
+        return (rank, -e["findings"], e["host"])
+
+    return {
+        "apex": domain,
+        "hosts": sorted(hosts.values(), key=_sort_key),
+        "subdomainsDiscovered": _int_or_none(subdomains.get("discovered")) if subdomains else None,
+    }
+
+
 def build_ragnarok_json(
     data: ReportData,
     *,
@@ -549,6 +635,11 @@ def build_ragnarok_json(
         },
         "frameworks": rm.top_level_frameworks() if tier in _TIERS_WITH_COMPLIANCE else [],
         "findings": finding_objs,
+        # F3.3 — Attack Surface aggregation (apex + per-host severity roll-up) derived
+        # from the tier-projected finding targets; Full Surface folds in subdomains.
+        "attackSurface": _attack_surface(
+            finding_objs, domain=domain, subdomains=subdomains, tier=tier
+        ),
         "subdomains": subdomains,
         "darkWeb": dark_web,
         # F3.1 — single documented extension key carrying the tier-gated Target
