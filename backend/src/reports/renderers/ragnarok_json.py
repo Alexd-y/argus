@@ -675,6 +675,339 @@ def _compliance(finding_objs: list[dict[str, Any]], *, tier: str) -> list[dict[s
     return out
 
 
+#: Roadmap + hardening review are a Full-Surface (Valhalla) deliverable only (F3.6).
+_TIERS_WITH_ROADMAP = frozenset({"valhalla"})
+_TIERS_WITH_HARDENING = frozenset({"valhalla"})
+
+
+def _risk_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _roadmap(finding_objs: list[dict[str, Any]], *, tier: str) -> dict[str, Any] | None:
+    """Deterministic remediation roadmap (§F3.6, Full Surface only).
+
+    Three fixed buckets, assigned once per finding (no LLM): ``Now`` = critical OR
+    riskScore ≥ 9.0; ``Within 30 days`` = remaining high, plus medium with riskScore
+    ≥ 5.0; ``Within 90 days`` = everything else. Each bucket carries its count, the
+    distinct suggested owners, and ``{weaknessId}: {title}`` items. Empty buckets are
+    dropped; returns ``None`` below Full Surface or when there is nothing to plan.
+    """
+    if tier not in _TIERS_WITH_ROADMAP:
+        return None
+    now: list[dict[str, Any]] = []
+    soon: list[dict[str, Any]] = []
+    later: list[dict[str, Any]] = []
+    for fb in finding_objs:
+        rr = fb.get("ragnarok", {}) or {}
+        sev = rr.get("severity")
+        score = rr.get("riskScore")
+        s = _risk_float(score)
+        item = {
+            "weaknessId": rr.get("weaknessId"),
+            "title": rr.get("title"),
+            "owner": rr.get("suggestedOwner"),
+            "severity": sev,
+            "riskScore": score,
+        }
+        if sev == "critical" or s >= 9.0:
+            now.append(item)
+        elif sev == "high" or (sev == "medium" and s >= 5.0):
+            soon.append(item)
+        else:
+            later.append(item)
+    buckets: list[dict[str, Any]] = []
+    for key, label, items in (
+        ("now", "Now", now),
+        ("30d", "Within 30 days", soon),
+        ("90d", "Within 90 days", later),
+    ):
+        if not items:
+            continue
+        owners = sorted({i["owner"] for i in items if i.get("owner")})
+        buckets.append(
+            {"key": key, "label": label, "count": len(items), "owners": owners, "items": items}
+        )
+    return {"buckets": buckets} if buckets else None
+
+
+#: Keyword signals (lower-cased title/category match) for the two derived hardening rows.
+_VERSION_DISCLOSURE_SIGNALS = (
+    "version disclosure",
+    "banner",
+    "x-powered-by",
+    "server header",
+    "software version",
+    "version information",
+)
+_OUTDATED_COMPONENT_SIGNALS = (
+    "outdated",
+    "end-of-life",
+    "end of life",
+    "obsolete",
+    "known vulnerabilities",
+    "vulnerable component",
+    "unsupported version",
+)
+
+
+def _finding_matches(finding_objs: list[dict[str, Any]], signals: tuple[str, ...]) -> list[str]:
+    """Titles of findings whose title OR category matches any signal (lower-cased)."""
+    hits: list[str] = []
+    for fb in finding_objs:
+        rr = fb.get("ragnarok", {}) or {}
+        hay = f"{rr.get('title') or ''} {rr.get('category') or ''}".lower()
+        if any(sig in hay for sig in signals):
+            title = rr.get("title")
+            if title:
+                hits.append(str(title))
+    return hits
+
+
+def _header_present(row: dict[str, Any]) -> bool:
+    """Tri-state header presence: a bool ``present`` or a ``status`` of 'present'.
+
+    ``build_header_analysis`` rows carry a bool ``present``; VH-008 security-header
+    rows carry a ``status`` of ``'present'`` / ``'missing'`` with no ``present`` key
+    (the same tri-state the asgard observed-headers reader handles)."""
+    present = row.get("present")
+    if present is None:
+        present = row.get("status")
+    return present in (True, "true", "yes", "present")
+
+
+def _tls_rows_status(tls: Any) -> str:
+    """Aggregate a single pass/weak/fail/Not-assessed status from the TLS analysis rows."""
+    rows = (tls or {}).get("rows") if isinstance(tls, dict) else None
+    if not rows:
+        return _NOT_ASSESSED
+    statuses = [str(r.get("status") or "").strip().lower() for r in rows if isinstance(r, dict)]
+    if "fail" in statuses:
+        return "fail"
+    if "weak" in statuses:
+        return "weak"
+    if "pass" in statuses:
+        return "pass"
+    return _NOT_ASSESSED
+
+
+def _tls_protocols_text(tls: Any) -> str | None:
+    """The negotiated-protocols result string from the TLS analysis, if present."""
+    rows = (tls or {}).get("rows") if isinstance(tls, dict) else None
+    for r in rows or []:
+        if isinstance(r, dict) and "protocol" in str(r.get("check") or "").lower():
+            res = r.get("result")
+            if res:
+                return str(res)
+    return None
+
+
+def _parse_port_numbers(ports: Any) -> list[int]:
+    """Extract distinct integer port numbers from the intel ``ports`` list."""
+    out: list[int] = []
+    for p in _as_list(ports):
+        raw = p.get("port") if isinstance(p, dict) else p
+        m = re.search(r"\d+", str(raw or ""))
+        if m:
+            n = int(m.group())
+            if n not in out:
+                out.append(n)
+    return sorted(out)
+
+
+def _detect_platform(intel: dict[str, Any]) -> str | None:
+    """Detect a hosting platform we have platform-specific hardening advice for."""
+    techs = intel.get("technologies") if isinstance(intel, dict) else None
+    hay = " ".join(str(t) for t in _as_list(techs)).lower()
+    if "vercel" in hay:
+        return "vercel"
+    return None
+
+
+_STANDARD_WEB_PORTS = frozenset({80, 443})
+
+
+def _hardening(
+    finding_objs: list[dict[str, Any]],
+    argus: dict[str, Any] | None,
+    *,
+    domain: str,
+    tier: str,
+) -> dict[str, Any] | None:
+    """Server-configuration / hardening review (§F3.6, Full Surface only).
+
+    A fixed checklist of five areas — transport security, HTTP headers, service
+    exposure, version disclosure, outdated components — each a row of Area ·
+    Observation · Status (pass/weak/fail/Not assessed) · Recommended setting · How to
+    verify. Every value is derived from collected data (``doc['argus']`` + findings);
+    a source that did not run yields an honest ``Not assessed`` row, never invented
+    data. Platform-specific advice is emitted only for a detected platform (Vercel →
+    ``vercel.json``), stack-neutral otherwise. Returns ``None`` below Full Surface or
+    when nothing at all was assessed (every row Not assessed).
+    """
+    if tier not in _TIERS_WITH_HARDENING:
+        return None
+    argus = argus or {}
+    intel = argus.get("intel") if isinstance(argus.get("intel"), dict) else {}
+    platform = _detect_platform(intel)
+    host = domain or "the target"
+    rows: list[dict[str, Any]] = []
+
+    # 1. Transport security (TLS) ------------------------------------------------
+    tls = argus.get("tls")
+    tls_status = _tls_rows_status(tls)
+    rows.append(
+        {
+            "area": "Transport security (TLS)",
+            "observation": _tls_protocols_text(tls) or _NOT_ASSESSED,
+            "status": tls_status,
+            "recommended": (
+                "Serve TLS 1.2+ only; disable SSLv3/TLS 1.0/1.1 and weak ciphers; enable HSTS."
+            ),
+            "verify": f"Re-test the TLS endpoint of {host} for enabled protocols and ciphers.",
+        }
+    )
+
+    # 2. HTTP security headers ---------------------------------------------------
+    headers = argus.get("headers")
+    hrows = headers.get("rows") if isinstance(headers, dict) else None
+    if hrows:
+        total = len(hrows)
+        missing = [
+            str(r.get("header")) for r in hrows if isinstance(r, dict) and not _header_present(r)
+        ]
+        present = total - len(missing)
+        if not missing:
+            h_status = "pass"
+        elif present > 0:
+            h_status = "weak"
+        else:
+            h_status = "fail"
+        obs = f"{present} of {total} recommended security headers set"
+        if missing:
+            obs += f" (missing: {', '.join(missing)})"
+        if platform == "vercel":
+            rec = "Set the missing response headers in vercel.json `headers` (or your framework config)."
+        else:
+            rec = "Set the missing response headers at the edge/application."
+        rows.append(
+            {
+                "area": "HTTP security headers",
+                "observation": obs,
+                "status": h_status,
+                "recommended": rec,
+                "verify": f"Inspect the response headers returned for https://{host}.",
+            }
+        )
+    else:
+        rows.append(
+            {
+                "area": "HTTP security headers",
+                "observation": _NOT_ASSESSED,
+                "status": _NOT_ASSESSED,
+                "recommended": "Set Content-Security-Policy, HSTS, X-Content-Type-Options, "
+                "Referrer-Policy and a frame-ancestors control.",
+                "verify": f"Inspect the response headers returned for https://{host}.",
+            }
+        )
+
+    # 3. Service exposure (ports) ------------------------------------------------
+    port_nums = _parse_port_numbers(intel.get("ports"))
+    if port_nums:
+        extra = [p for p in port_nums if p not in _STANDARD_WEB_PORTS]
+        p_status = "pass" if not extra else "weak"
+        obs = ", ".join(str(p) for p in port_nums)
+        if extra:
+            obs += f" (non-web services exposed: {', '.join(str(p) for p in extra)})"
+        rows.append(
+            {
+                "area": "Service exposure",
+                "observation": obs,
+                "status": p_status,
+                "recommended": "Expose only the services required externally; firewall "
+                "management and database ports.",
+                "verify": f"Scan the full TCP port range of {host}; confirm only required "
+                "services respond.",
+            }
+        )
+    else:
+        rows.append(
+            {
+                "area": "Service exposure",
+                "observation": _NOT_ASSESSED,
+                "status": _NOT_ASSESSED,
+                "recommended": "Expose only the services required externally; firewall "
+                "management and database ports.",
+                "verify": f"Scan the full TCP port range of {host}; confirm only required "
+                "services respond.",
+            }
+        )
+
+    # 4. Version / banner disclosure --------------------------------------------
+    version_hits = _finding_matches(finding_objs, _VERSION_DISCLOSURE_SIGNALS)
+    if version_hits:
+        rows.append(
+            {
+                "area": "Version disclosure",
+                "observation": "; ".join(version_hits[:5]),
+                "status": "weak",
+                "recommended": "Suppress version/banner tokens (Server, X-Powered-By) at the edge.",
+                "verify": f"Inspect the Server and X-Powered-By response headers of https://{host}.",
+            }
+        )
+    elif hrows:
+        # Headers were collected and carried no version banner finding.
+        rows.append(
+            {
+                "area": "Version disclosure",
+                "observation": "No version/banner token observed in the response headers.",
+                "status": "pass",
+                "recommended": "Keep version/banner tokens suppressed (Server, X-Powered-By).",
+                "verify": f"Inspect the Server and X-Powered-By response headers of https://{host}.",
+            }
+        )
+    else:
+        rows.append(
+            {
+                "area": "Version disclosure",
+                "observation": _NOT_ASSESSED,
+                "status": _NOT_ASSESSED,
+                "recommended": "Suppress version/banner tokens (Server, X-Powered-By) at the edge.",
+                "verify": f"Inspect the Server and X-Powered-By response headers of https://{host}.",
+            }
+        )
+
+    # 5. Outdated components -----------------------------------------------------
+    outdated_hits = _finding_matches(finding_objs, _OUTDATED_COMPONENT_SIGNALS)
+    if outdated_hits:
+        rows.append(
+            {
+                "area": "Outdated components",
+                "observation": "; ".join(outdated_hits[:5]),
+                "status": "fail",
+                "recommended": "Upgrade the flagged components to a supported, patched version.",
+                "verify": "Compare detected component versions against vendor security advisories.",
+            }
+        )
+    else:
+        rows.append(
+            {
+                "area": "Outdated components",
+                "observation": _NOT_ASSESSED,
+                "status": _NOT_ASSESSED,
+                "recommended": "Upgrade any out-of-support components to a maintained version.",
+                "verify": "Compare detected component versions against vendor security advisories.",
+            }
+        )
+
+    if all(r["status"] == _NOT_ASSESSED for r in rows):
+        return None
+    return {"rows": rows, "platform": platform}
+
+
 def build_ragnarok_json(
     data: ReportData,
     *,
@@ -737,6 +1070,10 @@ def build_ragnarok_json(
             "hosts": _as_list(sd.get("hosts")),
         }
 
+    # Computed once: the public Target-Intelligence payload feeds BOTH the ``argus``
+    # extension key and the F3.6 hardening review (TLS posture + headers + ports).
+    argus_public = _public_argus(ctx, tier)
+
     return {
         "agent": {
             "name": "ragnarok",
@@ -781,7 +1118,12 @@ def build_ragnarok_json(
         # F3.1 — single documented extension key carrying the tier-gated Target
         # Intelligence payload (WHOIS/DNS/mail-auth/web-stack for all tiers; TLS +
         # HTTP headers for Continuous/Full Surface). Rendered by the section registry.
-        "argus": _public_argus(ctx, tier),
+        "argus": argus_public,
+        # F3.6 — Full-Surface-only deliverables: a deterministic remediation roadmap
+        # (Now / 30d / 90d buckets) and a server-configuration hardening review. Both
+        # are None below Full Surface, which tier-gates their sections by presence.
+        "roadmap": _roadmap(finding_objs, tier=tier),
+        "hardening": _hardening(finding_objs, argus_public, domain=domain, tier=tier),
     }
 
 

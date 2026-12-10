@@ -195,6 +195,11 @@ td .z,td.z{color:var(--muted);}
 .finding .chips{margin:8pt 0 2pt;}
 .chip{display:inline-block;background:var(--chip);color:var(--accent-2);border-radius:7px;
   padding:2.5pt 9pt;font-size:8pt;font-weight:600;margin:0 5pt 5pt 0;}
+/* Hardening-review status chips (F3.6). */
+.chip.ok{background:#e7f6ec;color:#15803d;}
+.chip.warn{background:var(--sev-medium-bg);color:var(--sev-medium);}
+.chip.bad{background:var(--sev-critical-bg);color:var(--sev-critical);}
+.chip.muted{background:var(--panel-2);color:var(--muted);}
 .block-label{font-size:7.5pt;font-weight:800;text-transform:uppercase;letter-spacing:.08em;
   color:var(--accent);margin:11pt 0 3pt;}
 .proof{background:#0f172a;color:#e2e8f0;border-radius:9px;padding:10pt 12pt;font-family:var(--mono);

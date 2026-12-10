@@ -33,6 +33,9 @@ KIND_COMPLIANCE = "compliance"
 KIND_DARK_WEB = "dark_web"
 KIND_EXPOSED_IDENTITIES = "exposed_identities"
 KIND_ASSETS_APPENDIX = "assets_appendix"
+# F3.6 — Full-Surface-only deliverables.
+KIND_ROADMAP = "roadmap"
+KIND_HARDENING = "hardening"
 # Target Intelligence (§3 / F3.2) — a parent with per-sub-block children.
 KIND_TARGET_INTELLIGENCE = "target_intelligence"
 KIND_TI_DOMAIN = "ti_domain"
@@ -145,12 +148,22 @@ def build_sections(
                 Section(KIND_EXPOSED_IDENTITIES, "Exposed Identities", payload=doc.get("darkWeb"))
             )
         sections.append(Section(KIND_FIX_PLAN_OWNER, "Fix Plan by Owner", payload=doc))
+        if doc.get("roadmap"):
+            # §F3.6 — the Executive Summary carries a condensed roadmap after the owner
+            # plan (Full Surface only; the builder returns None below it).
+            sections.append(
+                Section(KIND_ROADMAP, "Remediation Roadmap", payload=doc.get("roadmap"))
+            )
         numbered = False
     elif document == "fix_actions":
         sections = [
             Section(KIND_FIX_PLAN_OWNER, "Fix Plan by Owner", payload=doc),
-            Section(KIND_FIX_ACTIONS, "Fix Actions", payload=findings),
         ]
+        if doc.get("roadmap"):
+            sections.append(
+                Section(KIND_ROADMAP, "Remediation Roadmap", payload=doc.get("roadmap"))
+            )
+        sections.append(Section(KIND_FIX_ACTIONS, "Fix Actions", payload=findings))
         numbered = False
     else:  # full_report (and the Markdown mirror)
         sections = [
@@ -173,6 +186,12 @@ def build_sections(
         target_intel = _target_intel_section(doc)
         if target_intel:
             sections.append(target_intel)
+        if doc.get("hardening"):
+            # §F3.6 — Server configuration review sits between Target Intelligence and
+            # Compliance (Full Surface only; the builder returns None below it).
+            sections.append(
+                Section(KIND_HARDENING, "Server Configuration Review", payload=doc.get("hardening"))
+            )
         if doc.get("compliance"):
             sections.append(
                 Section(KIND_COMPLIANCE, "Compliance Relevance", payload=doc.get("compliance"))
@@ -210,6 +229,8 @@ __all__ = [
     "KIND_DARK_WEB",
     "KIND_EXPOSED_IDENTITIES",
     "KIND_ASSETS_APPENDIX",
+    "KIND_ROADMAP",
+    "KIND_HARDENING",
     "KIND_TARGET_INTELLIGENCE",
     "KIND_TI_DOMAIN",
     "KIND_TI_DNS",

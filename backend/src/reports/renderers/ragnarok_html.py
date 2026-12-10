@@ -23,6 +23,8 @@ from src.reports.ragnarok_sections import (
     KIND_EXPOSED_IDENTITIES,
     KIND_FIX_ACTIONS,
     KIND_FIX_PLAN_OWNER,
+    KIND_HARDENING,
+    KIND_ROADMAP,
     KIND_TI_DNS,
     KIND_TI_DOMAIN,
     KIND_TI_EMAIL_AUTH,
@@ -649,6 +651,73 @@ def _compliance_body(doc: dict[str, Any]) -> str:
     return "".join(parts)
 
 
+_ROADMAP_INTRO = (
+    "A deterministic prioritisation of the findings into remediation horizons by severity "
+    "and risk score. Owners are the suggested teams; adjust to your own structure."
+)
+
+
+def _roadmap_body(roadmap: dict[str, Any]) -> str:
+    """Remediation Roadmap (§F3.6, Full Surface): Now / 30d / 90d buckets, each with its
+    count, owners and ``{weaknessId}: {title}`` items."""
+    buckets = (roadmap or {}).get("buckets") or []
+    parts: list[str] = [f"<p>{_e(_ROADMAP_INTRO)}</p>"]
+    for b in buckets:
+        owners = ", ".join(b.get("owners") or []) or "—"
+        parts.append(
+            f"<h3>{_e(b.get('label'))} <span class='chip'>{_e(b.get('count') or 0)}</span></h3>"
+        )
+        parts.append(f"<p><b>Owners:</b> {_e(owners)}</p>")
+        items = b.get("items") or []
+        parts.append(
+            "<ul>"
+            + "".join(
+                f"<li><b class='mono'>{_e(i.get('weaknessId'))}:</b> {_e(i.get('title'))} "
+                f"{_sev_pill_or_dash(i.get('severity'))}</li>"
+                for i in items
+            )
+            + "</ul>"
+        )
+    return "".join(parts)
+
+
+_HARDENING_INTRO = (
+    "An externally observable configuration review. Each area is rated from collected "
+    "evidence; an area a source did not reach is marked Not assessed, never assumed secure."
+)
+#: CSS-class suffix per hardening status (status text itself is printed verbatim).
+_HARDENING_STATUS_CLASS = {"pass": "ok", "weak": "warn", "fail": "bad"}
+
+
+def _hardening_status_badge(status: Any) -> str:
+    s = str(status or "").strip()
+    cls = _HARDENING_STATUS_CLASS.get(s.lower(), "muted")
+    return f"<span class='chip {cls}'>{_e(s or '—')}</span>"
+
+
+def _hardening_body(hardening: dict[str, Any]) -> str:
+    """Server Configuration Review (§F3.6, Full Surface): Area · Observation · Status ·
+    Recommended setting · How to verify. Observation/verify are escaped (host-derived)."""
+    rows = (hardening or {}).get("rows") or []
+    if not rows:
+        return "<p>Not assessed.</p>"
+    body = "".join(
+        "<tr>"
+        f"<td>{_e(r.get('area'))}</td>"
+        f"<td>{_e(r.get('observation'))}</td>"
+        f"<td>{_hardening_status_badge(r.get('status'))}</td>"
+        f"<td>{_e(r.get('recommended'))}</td>"
+        f"<td class='mono'>{_e(r.get('verify'))}</td>"
+        "</tr>"
+        for r in rows
+    )
+    return (
+        f"<p>{_e(_HARDENING_INTRO)}</p>"
+        "<table><thead><tr><th>Area</th><th>Observation</th><th>Status</th>"
+        f"<th>Recommended setting</th><th>How to verify</th></tr></thead><tbody>{body}</tbody></table>"
+    )
+
+
 def _exec_summary_body(doc: dict[str, Any], *, brand: dict[str, Any]) -> str:
     report = doc.get("report", {}) or {}
     scope = report.get("scope", {}) or {}
@@ -888,6 +957,10 @@ def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str
         return "".join(_finding_card(f, tier=tier, compact=False) for f in _sorted_findings(doc))
     if kind == KIND_COMPLIANCE:
         return _compliance_body(doc)
+    if kind == KIND_ROADMAP:
+        return _roadmap_body(section.payload)
+    if kind == KIND_HARDENING:
+        return _hardening_body(section.payload)
     if kind == KIND_DARK_WEB:
         return _dark_web_body(doc, tier=tier)
     if kind == KIND_EXPOSED_IDENTITIES:

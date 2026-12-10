@@ -20,6 +20,8 @@ from src.reports.ragnarok_sections import (
     KIND_DARK_WEB,
     KIND_EXECUTIVE_SUMMARY,
     KIND_EXPOSED_IDENTITIES,
+    KIND_HARDENING,
+    KIND_ROADMAP,
     KIND_TI_DNS,
     KIND_TI_DOMAIN,
     KIND_TI_EMAIL_AUTH,
@@ -276,6 +278,62 @@ def _md_compliance_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: A
             out.append("No findings mapped to this framework.")
         out.append("")
     out.append(f"> {_esc_inline(_COMPLIANCE_DISCLAIMER)}")
+    out.append("")
+    return out
+
+
+_ROADMAP_INTRO = (
+    "A deterministic prioritisation of the findings into remediation horizons by severity "
+    "and risk score. Owners are the suggested teams; adjust to your own structure."
+)
+
+
+def _md_roadmap_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: ARG001
+    """Remediation Roadmap (§F3.6): Now / 30d / 90d buckets with count, owners, items.
+
+    weaknessId/title/owner are projected report data; escaped with ``_esc_inline``."""
+    roadmap = doc.get("roadmap") or {}
+    out: list[str] = [_esc_inline(_ROADMAP_INTRO), ""]
+    for b in roadmap.get("buckets") or []:
+        out.append(f"### {_esc_inline(b.get('label'))} ({b.get('count') or 0})")
+        out.append("")
+        owners = ", ".join(b.get("owners") or []) or "—"
+        out.append(f"**Owners:** {_esc_inline(owners)}")
+        out.append("")
+        for i in b.get("items") or []:
+            sev = i.get("severity")
+            sev_txt = f" _({_esc_inline(sev)})_" if sev else ""
+            out.append(
+                f"- **{_esc_inline(i.get('weaknessId'))}:** {_esc_inline(i.get('title'))}{sev_txt}"
+            )
+        out.append("")
+    return out
+
+
+_HARDENING_INTRO = (
+    "An externally observable configuration review. Each area is rated from collected "
+    "evidence; an area a source did not reach is marked Not assessed, never assumed secure."
+)
+
+
+def _md_hardening_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: ARG001
+    """Server Configuration Review (§F3.6): Area · Observation · Status · Recommended ·
+    How to verify. Observation/verify are host-derived → escaped with ``_esc_inline``."""
+    hardening = doc.get("hardening") or {}
+    rows = hardening.get("rows") or []
+    out: list[str] = [_esc_inline(_HARDENING_INTRO), ""]
+    if not rows:
+        out.append("Not assessed.")
+        out.append("")
+        return out
+    out.append("| Area | Observation | Status | Recommended setting | How to verify |")
+    out.append("| --- | --- | --- | --- | --- |")
+    for r in rows:
+        out.append(
+            f"| {_esc_inline(r.get('area'))} | {_esc_inline(r.get('observation'))} "
+            f"| {_esc_inline(r.get('status'))} | {_esc_inline(r.get('recommended'))} "
+            f"| {_esc_inline(r.get('verify'))} |"
+        )
     out.append("")
     return out
 
@@ -545,6 +603,10 @@ def _md_emit_body(section: Section, doc: dict[str, Any], tier: str) -> list[str]
         return _md_weakness_details_body(doc, tier)
     if kind == KIND_COMPLIANCE:
         return _md_compliance_body(doc, tier)
+    if kind == KIND_ROADMAP:
+        return _md_roadmap_body(doc, tier)
+    if kind == KIND_HARDENING:
+        return _md_hardening_body(doc, tier)
     if kind == KIND_DARK_WEB:
         return _md_dark_web_body(doc, tier)
     if kind == KIND_EXPOSED_IDENTITIES:
