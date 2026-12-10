@@ -275,12 +275,16 @@ def _md_assets_appendix_body(doc: dict[str, Any], tier: str) -> list[str]:  # no
 # ``_public_argus`` and never reach here. HTML and MD render from the same payload.
 def _md_join_or_dash(values: Any) -> str:
     items = [str(v) for v in values if str(v or "").strip()] if isinstance(values, list) else []
-    return _esc(", ".join(items)) if items else "—"
+    # Target-derived values (DNS names, registrar strings, SPF/DMARC records, tech
+    # banners) are attacker-influenceable, so escape the FULL inline-Markdown control set
+    # (links/images/emphasis/pipes), not just the pipe — otherwise a crafted record could
+    # inject a clickable link into the customer's report (markdown-injection).
+    return _esc_inline(", ".join(items)) if items else "—"
 
 
 def _md_kv_table(pairs: list[tuple[str, Any]]) -> list[str]:
     out = ["| Field | Value |", "| --- | --- |"]
-    out.extend(f"| {_esc(k)} | {_esc(v)} |" for k, v in pairs)
+    out.extend(f"| {_esc_inline(k)} | {_esc_inline(v)} |" for k, v in pairs)
     out.append("")
     return out
 
@@ -325,7 +329,7 @@ def _md_ti_web_stack_body(tech: Any) -> list[str]:
     techs = [str(t) for t in tech if str(t or "").strip()] if isinstance(tech, list) else []
     if not techs:
         return ["Not collected", ""]
-    return [*(f"- {_esc(t)}" for t in techs), ""]
+    return [*(f"- {_esc_inline(t)}" for t in techs), ""]
 
 
 def _md_ti_tls_body(tls: Any) -> list[str]:
@@ -339,13 +343,13 @@ def _md_ti_tls_body(tls: Any) -> list[str]:
         out.append("| --- | --- | --- | --- |")
         for r in rows:
             out.append(
-                f"| {_esc(r.get('check'))} | {_esc(r.get('result'))} "
-                f"| {_esc(r.get('status'))} | {_esc(r.get('detail'))} |"
+                f"| {_esc_inline(r.get('check'))} | {_esc_inline(r.get('result'))} "
+                f"| {_esc_inline(r.get('status'))} | {_esc_inline(r.get('detail'))} |"
             )
         out.append("")
     remediation = [x for x in (t.get("remediation") or []) if str(x or "").strip()]
     if remediation:
-        out.extend(f"- {_esc(x)}" for x in remediation)
+        out.extend(f"- {_esc_inline(x)}" for x in remediation)
         out.append("")
     return out or ["Not assessed", ""]
 
@@ -361,7 +365,9 @@ def _md_ti_headers_body(hdr: Any) -> list[str]:
         out.append("| --- | --- | --- |")
         for r in rows:
             status = "Present" if r.get("present") else "Missing"
-            out.append(f"| {_esc(r.get('header'))} | {status} | {_esc(r.get('recommended'))} |")
+            out.append(
+                f"| {_esc_inline(r.get('header'))} | {status} | {_esc_inline(r.get('recommended'))} |"
+            )
         out.append("")
     return out or ["Not assessed", ""]
 

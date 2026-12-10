@@ -226,3 +226,29 @@ def test_no_internal_collector_or_subdomain_names_leak() -> None:
         for blob in (html_doc, md_doc, json_doc):
             for token in _LEAK_TOKENS:
                 assert token not in blob, (tier_str, token)
+
+
+def test_target_derived_values_cannot_inject_markdown_or_html() -> None:
+    # TI values come from recon of an attacker-influenceable target (crafted WHOIS
+    # registrant, SPF TXT record, tech banner). They must not inject a clickable link
+    # (Markdown) or markup (HTML) into the customer report.
+    payload_md = "[pwn](http://evil.example) | *x*"
+    payload_html = "<img src=x onerror=alert(1)>"
+    ctx = _ctx()
+    ctx["argus"]["intel"]["whois"]["registrar"] = payload_md
+    ctx["argus"]["intel"]["technologies"] = [payload_html]
+    ctx["argus"]["intel"]["email_auth"]["spf"] = payload_md
+    projected = classify_for_tier(_data(), ReportTier.VALHALLA)
+
+    md_doc = render_markdown(projected, tier="valhalla", context=ctx)
+    # The injected link syntax is neutralised (control chars backslash-escaped): the
+    # raw link never appears, and the escaped form of the payload is present instead.
+    # (The document legitimately contains other reference links, so scope the check to
+    # the injected payload itself, not to any ``](http`` anywhere.)
+    assert "[pwn](http://evil.example)" not in md_doc
+    assert "\\[pwn\\]\\(http://evil.example\\)" in md_doc
+
+    html_doc = render_document_html(projected, tier="valhalla", document="full_report", context=ctx)
+    # The raw tag never survives HTML-escaping.
+    assert "<img src=x" not in html_doc
+    assert "&lt;img src=x onerror=alert(1)&gt;" in html_doc
