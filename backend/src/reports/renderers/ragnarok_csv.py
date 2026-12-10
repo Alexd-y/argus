@@ -42,6 +42,7 @@ CSV_COLUMNS: tuple[str, ...] = (
     "references",
     "iso27001",
     "soc2",
+    "visibility",
     "locked",
 )
 
@@ -88,6 +89,7 @@ def _row_for(finding: dict[str, Any]) -> dict[str, str]:
     rem = finding.get("remediation") or {}
     fw = cls.get("frameworkMappings") or {}
     labels = (finding.get("metadata", {}) or {}).get("labels", {}) or {}
+    visibility = str(labels.get("visibility") or "full")
     refs = _join((rem or {}).get("references"), key="url")
     return {
         "weakness_id": r.get("weaknessId", ""),
@@ -114,7 +116,11 @@ def _row_for(finding: dict[str, Any]) -> dict[str, str]:
         "references": refs,
         "iso27001": _join(fw.get("iso27001"), key="id"),
         "soc2": _join(fw.get("soc2"), key="id"),
-        "locked": labels.get("locked", False),
+        # EXP-CSV-16 — ``visibility`` is the three-state label; ``locked`` is TRUE for
+        # both locked and short rows (anything whose paid columns are gated), so a
+        # reader never mistakes a gated Asgard short row for a complete one.
+        "visibility": visibility,
+        "locked": visibility != "full",
     }
 
 

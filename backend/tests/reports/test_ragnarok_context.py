@@ -248,7 +248,10 @@ async def test_locked_finding_source_is_brand_not_argus() -> None:
     projected = classify_for_tier(rd, ReportTier.MIDGARD)
     doc = json.loads(render_ragnarok_json_str(projected, tier="midgard", context=ctx))
 
-    locked = [f for f in doc["findings"] if (f.get("metadata") or {}).get("labels", {}).get("locked")]
+    # F5.1 — the per-finding visibility aid now lives under the single ``argus``
+    # extension key (the canonical finding carries only the sample's compliance labels).
+    vis = doc["argus"]["findings"]
+    locked = [f for f in doc["findings"] if vis.get(f["id"], {}).get("locked")]
     assert locked, "Overview must lock at least one finding"
     for f in locked:
         assert f["source"]["name"] == "Ragnarøk"

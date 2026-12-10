@@ -23,6 +23,7 @@ from typing import Any
 from src.findings.severity import SeverityBand, normalize_severity
 from src.reports import ragnarok_mapping as rm
 from src.reports.generators import ReportData
+from src.reports.owasp_classifier import normalize_owasp_code
 from src.reports.renderers._redact import redact_internal_paths
 from src.reports.tier_classifier import VISIBILITY_FULL, VISIBILITY_LOCKED, VISIBILITY_SHORT
 
@@ -99,6 +100,153 @@ _INTEL_INTERNAL_KEYS = frozenset({"_provenance", "subdomains"})
 _SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schema" / "ragnarok-2.1.0.schema.json"
 
 _NOT_ASSESSED = "Not assessed"
+
+# F5.1 / SCHEMA-14 — canonical-export constants. The source identity and the
+# external-observation auditor note are scan-level (never a tool/collector name),
+# so they are safe at every tier.
+_SOURCE_ID = "external-security-scan"
+_SOURCE_PROVIDER = "ragnarok"
+_AUDITOR_NOTE = (
+    "This finding records an externally observable condition or a clearly labeled "
+    "external inference. Framework mappings indicate control relevance only and do "
+    "not by themselves establish an ISO 27001 nonconformity or SOC 2 exception. "
+    "Internal scope, control design, compensating controls, and operating "
+    "effectiveness require separate assessment."
+)
+# HTTP evidence body cap (chars) before the literal truncation marker the PDF uses.
+_HTTP_BODY_CAP = 2000
+_HTTP_TRUNC_MARK = "[… truncated …]"
+
+# Minimal CWE id → name table for the common external-assessment weaknesses. The
+# converter falls back to ``None`` (name unknown) per spec rather than inventing one.
+_CWE_NAMES: dict[str, str] = {
+    "16": "Configuration",
+    "200": "Exposure of Sensitive Information to an Unauthorized Actor",
+    "209": "Generation of Error Message Containing Sensitive Information",
+    "259": "Use of Hard-coded Password",
+    "284": "Improper Access Control",
+    "287": "Improper Authentication",
+    "295": "Improper Certificate Validation",
+    "306": "Missing Authentication for Critical Function",
+    "311": "Missing Encryption of Sensitive Data",
+    "319": "Cleartext Transmission of Sensitive Information",
+    "326": "Inadequate Encryption Strength",
+    "327": "Use of a Broken or Risky Cryptographic Algorithm",
+    "352": "Cross-Site Request Forgery (CSRF)",
+    "359": "Exposure of Private Personal Information to an Unauthorized Actor",
+    "384": "Session Fixation",
+    "400": "Uncontrolled Resource Consumption",
+    "434": "Unrestricted Upload of File with Dangerous Type",
+    "444": "HTTP Request/Response Smuggling",
+    "521": "Weak Password Requirements",
+    "522": "Insufficiently Protected Credentials",
+    "523": "Unprotected Transport of Credentials",
+    "525": "Use of Web Browser Cache Containing Sensitive Information",
+    "548": "Exposure of Information Through Directory Listing",
+    "601": "URL Redirection to Untrusted Site (Open Redirect)",
+    "611": "Improper Restriction of XML External Entity Reference",
+    "614": "Sensitive Cookie in HTTPS Session Without Secure Attribute",
+    "693": "Protection Mechanism Failure",
+    "732": "Incorrect Permission Assignment for Critical Resource",
+    "755": "Improper Handling of Exceptional Conditions",
+    "776": "Improper Restriction of Recursive Entity References in DTDs",
+    "778": "Insufficient Logging",
+    "787": "Out-of-bounds Write",
+    "798": "Use of Hard-coded Credentials",
+    "829": "Inclusion of Functionality from Untrusted Control Sphere",
+    "862": "Missing Authorization",
+    "918": "Server-Side Request Forgery (SSRF)",
+    "1021": "Improper Restriction of Rendered UI Layers or Frames (Clickjacking)",
+    "1104": "Use of Unmaintained Third Party Components",
+    "1275": "Sensitive Cookie with Improper SameSite Attribute",
+}
+
+
+def _idname_items(raw: Any) -> list[dict[str, str | None]]:
+    """Normalise a classification list into ``[{id, name}]`` items (deduped by id)."""
+    out: list[dict[str, str | None]] = []
+    seen: set[str] = set()
+    for v in _as_list(raw):
+        if isinstance(v, dict):
+            iid = str(v.get("id") or "").strip() or None
+            name = v.get("name")
+        else:
+            iid = str(v or "").strip() or None
+            name = None
+        if iid and iid not in seen:
+            seen.add(iid)
+            out.append({"id": iid, "name": name})
+    return out
+
+
+def _owasp_items(raw: Any) -> list[dict[str, str | None]]:
+    """OWASP codes → ``[{id, name}]`` for ONE edition (labels as in the sample).
+
+    F5.1 — a single converter keeps the whole document on one OWASP edition. The
+    canonical form from :func:`normalize_owasp_code` is ``"Axx:2021 — Name"``; it is
+    split into ``id`` (``A07:2021``) and ``name`` (``Identification and …``).
+    """
+    out: list[dict[str, str | None]] = []
+    seen: set[str] = set()
+    for v in _as_list(raw):
+        if isinstance(v, dict):
+            iid = str(v.get("id") or "").strip() or None
+            name = v.get("name")
+        else:
+            canon = normalize_owasp_code(str(v)) or str(v or "").strip()
+            if "—" in canon:
+                iid_part, name_part = (p.strip() for p in canon.split("—", 1))
+                iid = iid_part or None
+                name = name_part or None
+            else:
+                iid = canon or None
+                name = None
+        if iid and iid not in seen:
+            seen.add(iid)
+            out.append({"id": iid, "name": name})
+    return out
+
+
+def _cwe_items(raw: Any) -> list[dict[str, str | None]]:
+    """CWE values → ``[{id, name}]`` with the numeric id and a looked-up name.
+
+    The id is the bare number (``"306"``, matching the sample); the name comes from
+    :data:`_CWE_NAMES` or is ``None`` when unknown (never invented)."""
+    out: list[dict[str, str | None]] = []
+    seen: set[str] = set()
+    for v in _as_list(raw):
+        if isinstance(v, dict):
+            iid = str(v.get("id") or "").strip() or None
+            name = v.get("name") or (_CWE_NAMES.get(iid) if iid else None)
+        else:
+            m = re.search(r"(\d+)", str(v))
+            iid = m.group(1) if m else (str(v).strip() or None)
+            name = _CWE_NAMES.get(iid) if iid else None
+        if iid and iid not in seen:
+            seen.add(iid)
+            out.append({"id": iid, "name": name})
+    return out
+
+
+def _http_evidence(f: Any, *, timestamp: str | None) -> list[dict[str, str | None]]:
+    """Raw request/response → a single ``{title, request, response, timestamp}`` item
+    (F5.1 / EXP-JSON-23). Bodies are path-redacted and truncated with the literal
+    ``[… truncated …]`` marker. Returns ``[]`` when there is no raw exchange."""
+
+    def _clip(value: Any) -> str | None:
+        if not value:
+            return None
+        s = redact_internal_paths(str(value))
+        if len(s) > _HTTP_BODY_CAP:
+            s = s[:_HTTP_BODY_CAP].rstrip() + "\n" + _HTTP_TRUNC_MARK
+        return s
+
+    req = _clip(_g(f, "raw_request"))
+    resp = _clip(_g(f, "raw_response"))
+    if not req and not resp:
+        return []
+    title = _g(f, "title") or "HTTP exchange"
+    return [{"title": title, "request": req, "response": resp, "timestamp": timestamp}]
 
 
 def load_schema() -> dict[str, Any]:
@@ -196,11 +344,11 @@ def _evidence_block(f: Any, ctx: dict[str, Any], *, raw_ok: bool) -> dict[str, A
     and the raw HTTP is path-redacted."""
     ev = rm.finding_evidence(f, ctx, raw_ok=raw_ok)
     extracted = ev["extractedResults"] if raw_ok else []
-    http = (
-        [redact_internal_paths(str(b)) for b in (_g(f, "raw_request"), _g(f, "raw_response")) if b]
-        if raw_ok
-        else []
-    )
+    # F5.1 / EXP-JSON-23 — raw HTTP evidence is emitted as ONE structured exchange
+    # object {title, request, response, timestamp} (Valhalla-only), bodies truncated
+    # with the literal ``[… truncated …]`` marker — never two bare strings.
+    first_seen = _g(f, "first_seen_at") or _g(f, "timestamp_utc")
+    http = _http_evidence(f, timestamp=first_seen) if raw_ok else []
     return {
         "summary": ev["summary"],
         "matcher": ev["matcher"],
@@ -217,7 +365,10 @@ def _remediation_block(f: Any, rem: dict[str, Any], *, steps_ok: bool) -> dict[s
     mapping/KB layer; numbered steps and a raw verification command are Valhalla-only
     (``steps_ok``). Asgard gets the solution paragraph + a safe validation line."""
     steps = list(rem["steps"]) if steps_ok else []
-    validation = rem["validation"]
+    # EXP-VAL-24 — "How to validate the fix" is a Full-Surface deliverable, gated to
+    # the same tier as the numbered steps so JSON/CSV never surface a validation line
+    # the HTML/MD documents of that tier withhold (cross-format parity §6.5).
+    validation = rem["validation"] if steps_ok else None
     if steps_ok and not validation:
         validation = _g(f, "verification_command")
     return {
@@ -238,6 +389,7 @@ def _finding_block(
     visibility: str,
     ctx: dict[str, Any] | None = None,
     source_brand: str = _BRAND_SOURCE_NAME,
+    scan_id: str | None = None,
 ) -> dict[str, Any]:
     ctx = ctx or {}
     is_full = visibility == VISIBILITY_FULL
@@ -299,15 +451,26 @@ def _finding_block(
 
     first_seen = _g(f, "first_seen_at") or _g(f, "timestamp_utc")
     last_seen = _g(f, "timestamp_utc") or first_seen
+    # F5.1 — compliance labels are derived from the per-finding framework mappings so
+    # the sample-shaped ``labels`` (controlAssessment | iso27001 | soc2) is honest at
+    # every tier: a locked / non-compliance-tier finding carries no control mapping and
+    # both booleans fall to False.
+    fw_map = classification.get("frameworkMappings") or {}
+    has_iso = bool(fw_map.get("iso27001"))
+    has_soc = bool(fw_map.get("soc2"))
     block = {
         "id": _g(f, "finding_id") or rm.weakness_id(tenant_id, f),
         "ragnarok": ragnarok,
         "source": {
-            "provider": "argus",
+            # F5.1 — id/scanId are scan-level (never a tool/collector name) and the
+            # provider is the PRODUCT name, never the internal codename (F0 no-internals).
+            "id": _SOURCE_ID,
             "name": source_name,
             "type": "external-scan",
+            "provider": _SOURCE_PROVIDER,
             "version": None if is_locked else _g(f, "tool_version"),
             "findingId": _g(f, "finding_id"),
+            "scanId": scan_id,
         },
         "target": target,
         "classification": classification,
@@ -323,6 +486,11 @@ def _finding_block(
             {
                 "findingType": "external-security-observation",
                 "complianceConclusion": "requires-review",
+                # F5.1 — the standard external-observation disclaimer; management
+                # response / risk acceptance are the client's to fill in (null here).
+                "auditorNote": _AUDITOR_NOTE,
+                "managementResponse": None,
+                "riskAcceptance": None,
             }
             if with_frameworks
             else None
@@ -330,17 +498,28 @@ def _finding_block(
         "timestamps": {
             "firstSeenAt": first_seen,
             "lastSeenAt": last_seen,
+            # Lifecycle timestamps are not tracked for an external observation.
+            "createdAt": None,
+            "updatedAt": None,
+            "resolvedAt": None,
         },
         # raw is Valhalla-only.
         "raw": None,
         "metadata": {
             "schemaVersion": SCHEMA_VERSION,
-            "normalizedBy": "argus",
+            "normalizedBy": _SOURCE_PROVIDER,
             "synthetic": False,
-            # F2.9 — add the three-state visibility label (full | short | locked).
-            # ``locked`` keeps its existing meaning (true ONLY for a locked finding)
-            # because the HTML/MD/CSV card renderers key the all-null / card-hidden
-            # treatment off it; a SHORT (paid) finding keeps its own target.
+            # Sample-shaped compliance labels (F5.1). controlAssessment is False —
+            # ARGUS performs external observation, not a formal control assessment.
+            "controlLabels": {
+                "controlAssessment": False,
+                "iso27001": has_iso,
+                "soc2": has_soc,
+            },
+            # F2.9 — the three-state visibility label (full | short | locked) is an
+            # ARGUS rendering aid: the HTML/MD/CSV card renderers key the all-null /
+            # card-hidden treatment off ``locked``. It is stripped from the canonical
+            # export (the single documented extension is the top-level ``argus`` key).
             "labels": {"locked": is_locked, "visibility": visibility_label},
         },
     }
@@ -1144,6 +1323,9 @@ def build_ragnarok_json(
     dark_web = _dark_web_block(data.dark_web_monitoring, tier=tier)
 
     brand_source = (ctx.get("brand") or {}).get("product") or _BRAND_SOURCE_NAME
+    scan_id = (
+        ctx.get("scanId") or getattr(data, "scan_id", None) or getattr(data, "report_id", None)
+    )
     finding_objs = [
         _finding_block(
             f,
@@ -1152,6 +1334,7 @@ def build_ragnarok_json(
             visibility=_visibility_for(f),
             ctx=ctx,
             source_brand=brand_source,
+            scan_id=scan_id,
         )
         for f in findings
     ]
@@ -1161,12 +1344,18 @@ def build_ragnarok_json(
     # file and ``open`` reflects the lifecycle (not a hardcoded len(findings)).
     by_sev = dict.fromkeys(("critical", "high", "medium", "low", "info"), 0)
     open_count = 0
+    synthetic_demo = 0
     for fb in finding_objs:
         rr = fb["ragnarok"]
         sv = rr["severity"] if rr["severity"] in by_sev else "info"
         by_sev[sv] += 1
         if rr["status"] == "open":
             open_count += 1
+        if (fb.get("metadata") or {}).get("synthetic"):
+            synthetic_demo += 1
+    # F5.1 — sample-shaped provenance split: how many findings are real source
+    # observations vs. synthetic demo rows (0 in production; the fixture flags demo).
+    source_derived = len(finding_objs) - synthetic_demo
 
     subdomains = None
     if tier in _TIERS_WITH_SUBDOMAINS and ctx.get("subdomains"):
@@ -1210,6 +1399,8 @@ def build_ragnarok_json(
             # Continuous summary (the "Subdomains Discovered (0)" defect).
             "subdomainsDiscovered": subdomains.get("discovered") if subdomains else None,
             "darkWebExposures": len(dark_web["exposures"]) if dark_web else 0,
+            "sourceDerived": source_derived,
+            "syntheticDemo": synthetic_demo,
             "assessmentBasis": ctx.get("assessmentBasis")
             or "Unauthenticated external security observations.",
             "note": ctx.get("note"),
@@ -1248,20 +1439,253 @@ def build_ragnarok_json(
     }
 
 
+# --------------------------------------------------------------------------- #
+# Canonical export (F5.1 / SCHEMA-14 / EXP-JSON-23 / VAL-JSON-23)
+# --------------------------------------------------------------------------- #
+#: The rich document returned by :func:`build_ragnarok_json` carries ARGUS rendering
+#: aids as extra top-level keys and per-finding extension fields the HTML/MD/CSV
+#: renderers read. The customer-facing ``report.json`` must instead reproduce exactly
+#: the structure of ``sample_report.json`` plus ONE documented extension — the
+#: top-level ``argus`` object. :func:`canonical_document` performs that projection.
+_SAMPLE_TOP_KEYS = ("agent", "report", "summary", "frameworks", "findings", "subdomains", "darkWeb")
+#: The top-level rendering aids folded into the single ``argus`` extension key.
+_ARGUS_EXTENSION_KEYS = (
+    ("targetIntelligence", "argus"),
+    ("attackSurface", "attackSurface"),
+    ("compliance", "compliance"),
+    ("roadmap", "roadmap"),
+    ("hardening", "hardening"),
+    ("upsell", "upsell"),
+    ("methodology", "methodology"),
+    ("pricingUrl", "pricingUrl"),
+)
+_RAGNAROK_KEYS = (
+    "title",
+    "weaknessId",
+    "weaknessType",
+    "description",
+    "summary",
+    "severity",
+    "status",
+    "category",
+    "impact",
+    "recommendation",
+    "confidence",
+    "riskScore",
+    "isDuplicate",
+    "duplicateOf",
+    "falsePositiveProbability",
+)
+_SOURCE_KEYS = ("id", "name", "type", "provider", "version", "findingId", "scanId")
+_TARGET_KEYS = (
+    "assetId",
+    "host",
+    "hostname",
+    "ipAddress",
+    "port",
+    "protocol",
+    "scheme",
+    "url",
+    "path",
+    "resource",
+)
+
+
+def _canon_fw(fw: Any) -> dict[str, list[dict[str, str | None]]] | None:
+    if not isinstance(fw, dict):
+        return None
+    return {
+        "iso27001": _idname_items(fw.get("iso27001")),
+        "soc2": _idname_items(fw.get("soc2")),
+    }
+
+
+def _canon_evidence(ev: Any) -> dict[str, Any] | None:
+    if not isinstance(ev, dict):
+        return None
+    http = [
+        {
+            "title": h.get("title"),
+            "request": h.get("request"),
+            "response": h.get("response"),
+            "timestamp": h.get("timestamp"),
+        }
+        for h in (ev.get("http") or [])
+        if isinstance(h, dict)
+    ]
+    return {
+        "summary": ev.get("summary"),
+        "matcher": ev.get("matcher"),
+        "matchedAt": ev.get("matchedAt"),
+        "parameter": ev.get("parameter"),
+        "extractedResults": [str(x) for x in (ev.get("extractedResults") or [])],
+        "http": http,
+        "assessmentMethod": [str(x) for x in (ev.get("assessmentMethod") or [])],
+    }
+
+
+def _canon_remediation(rem: Any) -> dict[str, Any] | None:
+    if not isinstance(rem, dict):
+        return None
+    refs = [
+        {"title": r.get("title"), "url": r.get("url")}
+        for r in (rem.get("references") or [])
+        if isinstance(r, dict)
+    ]
+    return {
+        "solution": rem.get("solution"),
+        "steps": [str(s) for s in (rem.get("steps") or [])],
+        "suggestedOwner": rem.get("suggestedOwner"),
+        "validation": rem.get("validation"),
+        "priorityRationale": rem.get("priorityRationale"),
+        "references": refs,
+    }
+
+
+def _canon_assessment(asmt: Any) -> dict[str, Any] | None:
+    if not isinstance(asmt, dict):
+        return None
+    return {
+        "findingType": asmt.get("findingType"),
+        "complianceConclusion": asmt.get("complianceConclusion"),
+        "auditorNote": asmt.get("auditorNote"),
+        "managementResponse": asmt.get("managementResponse"),
+        "riskAcceptance": asmt.get("riskAcceptance"),
+    }
+
+
+def canonical_finding(f: dict[str, Any]) -> dict[str, Any]:
+    """Project ONE rich finding to the canonical sample shape.
+
+    Drops the ARGUS extension fields (``ragnarok.suggestedOwner`` and the
+    ``metadata.labels`` visibility aids), rebuilds ``metadata.labels`` from the
+    sample-shaped compliance flags in ``metadata.controlLabels``, and converts
+    ``classification`` codes to ``{id, name}`` items. Every object has exactly the
+    sample's key set.
+    """
+    r = f.get("ragnarok") or {}
+    cls = f.get("classification") or {}
+    md = f.get("metadata") or {}
+    control = md.get("controlLabels") or {}
+    tgt = f.get("target") or {}
+    src = f.get("source") or {}
+    ts = f.get("timestamps") or {}
+    return {
+        "id": f.get("id"),
+        "ragnarok": {k: r.get(k) for k in _RAGNAROK_KEYS},
+        "source": {k: src.get(k) for k in _SOURCE_KEYS},
+        "target": {k: tgt.get(k) for k in _TARGET_KEYS},
+        "classification": {
+            "owasp": _owasp_items(cls.get("owasp")),
+            "cwe": _cwe_items(cls.get("cwe")),
+            "wasc": _idname_items(cls.get("wasc")),
+            "cve": _idname_items(cls.get("cve")),
+            "tags": [str(t) for t in (cls.get("tags") or [])],
+            "frameworkMappings": _canon_fw(cls.get("frameworkMappings")),
+            "impactTypes": [str(t) for t in (cls.get("impactTypes") or [])],
+        },
+        "evidence": _canon_evidence(f.get("evidence")),
+        "remediation": _canon_remediation(f.get("remediation")),
+        "assessment": _canon_assessment(f.get("assessment")),
+        "timestamps": {
+            k: ts.get(k)
+            for k in ("firstSeenAt", "lastSeenAt", "createdAt", "updatedAt", "resolvedAt")
+        },
+        "raw": f.get("raw"),
+        "metadata": {
+            "schemaVersion": md.get("schemaVersion"),
+            "normalizedBy": md.get("normalizedBy"),
+            "synthetic": md.get("synthetic"),
+            "labels": {
+                "controlAssessment": bool(control.get("controlAssessment")),
+                "iso27001": bool(control.get("iso27001")),
+                "soc2": bool(control.get("soc2")),
+            },
+        },
+    }
+
+
+def _canon_dark_web(dw: Any) -> dict[str, Any] | None:
+    """Drop the ARGUS-only ``status`` key so darkWeb matches the sample key set."""
+    if not isinstance(dw, dict):
+        return None
+    summary = dw.get("summary")
+    return {
+        "monitored": dw.get("monitored"),
+        "query": dw.get("query"),
+        "exposuresFound": dw.get("exposuresFound"),
+        "summary": (
+            {
+                "accounts": summary.get("accounts"),
+                "sources": summary.get("sources"),
+                "plaintext": summary.get("plaintext"),
+                "hashed": summary.get("hashed"),
+            }
+            if isinstance(summary, dict)
+            else None
+        ),
+        "exposures": [
+            {
+                k: e.get(k)
+                for k in (
+                    "id",
+                    "identity",
+                    "identityKind",
+                    "source",
+                    "breachedAt",
+                    "exposed",
+                    "secretKind",
+                    "algorithm",
+                    "secret",
+                    "severity",
+                    "notes",
+                )
+            }
+            for e in (dw.get("exposures") or [])
+            if isinstance(e, dict)
+        ],
+    }
+
+
+def canonical_document(doc: dict[str, Any]) -> dict[str, Any]:
+    """Project the rich document to the canonical ``report.json`` shape: exactly the
+    sample's top-level keys plus the single documented ``argus`` extension object that
+    folds in every ARGUS rendering aid (F5.1)."""
+    out: dict[str, Any] = {k: doc.get(k) for k in _SAMPLE_TOP_KEYS}
+    out["findings"] = [canonical_finding(f) for f in (doc.get("findings") or [])]
+    out["darkWeb"] = _canon_dark_web(doc.get("darkWeb"))
+    argus_ext: dict[str, Any] = {dest: doc.get(src) for dest, src in _ARGUS_EXTENSION_KEYS}
+    # The three-state visibility aid lives here (NOT on the canonical finding) so a
+    # consumer can still tell which findings are locked / short without the sample's
+    # finding objects gaining a non-canonical key.
+    argus_ext["findings"] = {
+        f.get("id"): {
+            "visibility": (
+                ((f.get("metadata") or {}).get("labels") or {}).get("visibility") or "full"
+            ),
+            "locked": bool(((f.get("metadata") or {}).get("labels") or {}).get("locked")),
+        }
+        for f in (doc.get("findings") or [])
+        if f.get("id")
+    }
+    out["argus"] = argus_ext
+    return out
+
+
 def render_ragnarok_json_str(
     data: ReportData, *, tier: str, context: dict[str, Any] | None = None
 ) -> str:
-    # C-29 / F0.5 — strip any leaked internal storage key (``<tenant>/<scan>/…/<uuid>.json``)
-    # to its basename, exactly as the legacy client-facing renderers do.
-    return redact_internal_paths(
-        json.dumps(
-            build_ragnarok_json(data, tier=tier, context=context), indent=2, ensure_ascii=False
-        )
-    )
+    # The shipped report.json is the CANONICAL projection (sample shape + the single
+    # ``argus`` extension), never the rich rendering document. C-29 / F0.5 — strip any
+    # leaked internal storage key (``<tenant>/<scan>/…/<uuid>.json``) to its basename.
+    canonical = canonical_document(build_ragnarok_json(data, tier=tier, context=context))
+    return redact_internal_paths(json.dumps(canonical, indent=2, ensure_ascii=False))
 
 
 __all__ = [
     "build_ragnarok_json",
+    "canonical_document",
+    "canonical_finding",
     "render_ragnarok_json_str",
     "load_schema",
     "redact_secret",

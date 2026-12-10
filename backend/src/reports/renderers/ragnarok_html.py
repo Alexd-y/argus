@@ -662,13 +662,21 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
             kv.append("method: " + ", ".join(str(m) for m in method))
         if kv:
             proof_parts.append(f'<div class="proof">{_e(chr(10).join(kv))}</div>')
-        for raw in http:
-            s = str(raw)
-            clipped = s[:1500]
-            # F4.9 — mark truncation so a reader knows the evidence was cut, not complete.
-            if len(s) > 1500:
-                clipped += "\n… (truncated)"
-            proof_parts.append(f'<div class="proof">{_e(clipped)}</div>')
+        # F5.1 / EXP-MD-14 — evidence.http is a list of {title, request, response,
+        # timestamp} exchanges; render the request and response as SEPARATE fenced
+        # blocks (the builder already truncates each body with ``[… truncated …]``).
+        for ex in http:
+            if not isinstance(ex, dict):
+                continue
+            title = ex.get("title")
+            if title:
+                proof_parts.append(f'<p class="evref">{_e(title)}</p>')
+            for label, body in (("Request", ex.get("request")), ("Response", ex.get("response"))):
+                if body:
+                    proof_parts.append(
+                        f'<div class="proof"><span class="block-label">{label}</span>'
+                        f"\n{_e(body)}</div>"
+                    )
     if proof_parts:
         parts.append('<div class="block-label">Proof</div>')
         parts.extend(proof_parts)

@@ -11,6 +11,7 @@ from src.api.schemas import Finding
 from src.reports.generators import ReportData, ReportSummary
 from src.reports.renderers.ragnarok_json import (
     build_ragnarok_json,
+    canonical_document,
     load_schema,
     redact_secret,
 )
@@ -96,7 +97,9 @@ def test_every_tier_validates(tier: str, validator: jsonschema.Draft202012Valida
     }[tier]
     projected = classify_for_tier(_report_data(), rt)
     ctx = {"subdomains": {"target": "x.test", "discovered": 2, "method": ["ct"], "hosts": []}}
-    doc = build_ragnarok_json(projected, tier=tier, context=ctx)
+    # The schema constrains the CANONICAL export (sample shape + the single ``argus``
+    # extension), not the rich rendering document.
+    doc = canonical_document(build_ragnarok_json(projected, tier=tier, context=ctx))
     errors = sorted(validator.iter_errors(doc), key=lambda e: list(e.path))
     assert errors == [], [f"{list(e.path)}: {e.message}" for e in errors[:10]]
 
@@ -247,7 +250,9 @@ def test_status_open_and_severity_parity(
         technologies=[],
     )
     projected = classify_for_tier(data, ReportTier.VALHALLA)
-    doc = build_ragnarok_json(projected, tier="valhalla", context={"domain": "x.test"})
+    doc = canonical_document(
+        build_ragnarok_json(projected, tier="valhalla", context={"domain": "x.test"})
+    )
     validator.validate(doc)  # non-canonical severity must not break the enum
     assert doc["summary"]["total"] == 3
     assert doc["summary"]["open"] == 1  # only the lifecycle=open finding

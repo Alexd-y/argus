@@ -100,3 +100,19 @@ def test_asgard_short_rows_have_no_solution() -> None:
     assert med
     assert med[0]["solution"] == ""  # medium is "short" in Asgard — no fix
     assert med[0]["iso27001"]  # compliance mapping present at Asgard
+    # EXP-CSV-16 — a short row is flagged locked=true (its paid columns are gated),
+    # never locked=false, and carries the three-state visibility label.
+    assert med[0]["visibility"] == "short"
+    assert med[0]["locked"] == "true"
+
+
+def test_visibility_column_and_owner_on_every_row() -> None:
+    """EXP-CSV-16 — every row carries a visibility label and an owner (owner is not a
+    paid column), and the full teaser row is visibility=full / locked=false."""
+    text = render_findings_csv(classify_for_tier(_data(), ReportTier.MIDGARD), tier="midgard")
+    header, rows = _parse(text)
+    assert "visibility" in header
+    assert all(r["visibility"] in {"full", "short", "locked"} for r in rows)
+    assert all(r["owner"] for r in rows), "owner must be present on every row (not paid)"
+    full = [r for r in rows if r["visibility"] == "full"]
+    assert len(full) == 1 and full[0]["locked"] == "false"

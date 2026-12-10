@@ -376,7 +376,9 @@ def test_locked_finding_target_absent_in_midgard() -> None:
 
     rendered = _render_all_formats("midgard")
     doc = _json.loads(rendered["json"])
-    locked_ids = {f["id"] for f in doc["findings"] if f["metadata"]["labels"]["locked"]}
+    # F5.1 — per-finding visibility lives under the single ``argus`` extension key.
+    vis = doc["argus"]["findings"]
+    locked_ids = {fid for fid, m in vis.items() if m.get("locked")}
     assert locked_ids, "fixture must produce at least one locked finding"
     for fid in locked_ids:
         host = f"HOST-{fid}.internal"
@@ -417,8 +419,9 @@ def test_midgard_locks_non_teaser_remediation() -> None:
     import json as _json
 
     doc = _json.loads(rendered["json"])
-    full = [f for f in doc["findings"] if not f["metadata"]["labels"]["locked"]]
-    locked = [f for f in doc["findings"] if f["metadata"]["labels"]["locked"]]
+    vis = doc["argus"]["findings"]
+    full = [f for f in doc["findings"] if not vis.get(f["id"], {}).get("locked")]
+    locked = [f for f in doc["findings"] if vis.get(f["id"], {}).get("locked")]
     assert len(full) == 1, "Midgard must expose exactly one teaser finding"
     assert len(locked) == 4
     for f in locked:

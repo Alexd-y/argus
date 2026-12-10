@@ -133,8 +133,8 @@ def _md_weakness_summary_body(doc: dict[str, Any], tier: str) -> list[str]:  # n
         g = groups[wid]
         r = g["f"].get("ragnarok", {}) or {}
         out.append(
-            f"| {g['count']} | {_esc(_fmt_date(g['first']))} | {_esc(r.get('title'))} "
-            f"| {_esc(wid)} | {_esc(r.get('weaknessType'))} | {_sev_text(r)} |"
+            f"| {g['count']} | {_esc(_fmt_date(g['first']))} | {_esc_inline(r.get('title'))} "
+            f"| {_esc(wid)} | {_esc_inline(r.get('weaknessType'))} | {_sev_text(r)} |"
         )
     out.append("")
     return out
@@ -198,7 +198,7 @@ def _md_finding_detail(f: dict[str, Any], tier: str) -> list[str]:
     out: list[str] = []
     r = f.get("ragnarok", {}) or {}
     locked = bool((f.get("metadata", {}) or {}).get("labels", {}).get("locked"))
-    out.append(f"#### {_esc(r.get('weaknessId'))}: {_esc(r.get('title'))} — {_sev_text(r)}")
+    out.append(f"#### {_esc(r.get('weaknessId'))}: {_esc_inline(r.get('title'))} — {_sev_text(r)}")
     out.append("")
     if locked:
         nxt = _NEXT_TIER.get(tier, "a higher tier")
@@ -244,13 +244,27 @@ def _md_finding_detail(f: dict[str, Any], tier: str) -> list[str]:
         if kv:
             out.append("> " + "  \n> ".join(_esc_inline(x) for x in kv))
             out.append("")
-        if http:
-            body = "\n".join(str(block)[:2000] for block in http)
-            fence = _code_fence(body)
-            out.append(fence)
-            out.append(body)
-            out.append(fence)
-            out.append("")
+        # F5.1 / EXP-MD-14 — evidence.http is a list of {title, request, response,
+        # timestamp} exchanges; fence the request and response SEPARATELY (the builder
+        # already truncates each body with ``[… truncated …]``).
+        for ex in http:
+            if not isinstance(ex, dict):
+                continue
+            if ex.get("title"):
+                out.append(f"_{_esc_inline(str(ex['title']))}_")
+                out.append("")
+            for label, raw_body in (
+                ("Request", ex.get("request")),
+                ("Response", ex.get("response")),
+            ):
+                if not raw_body:
+                    continue
+                out.append(f"**{label}.**")
+                fence = _code_fence(str(raw_body))
+                out.append(fence)
+                out.append(str(raw_body))
+                out.append(fence)
+                out.append("")
     rem = f.get("remediation")
     if rem:
         if rem.get("solution"):
@@ -773,10 +787,38 @@ def _render_md(doc: dict[str, Any], *, tier: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+#: EXP-MD-15 — inline control characters backslash-escaped in a prose block so
+#: scanned-target text can never inject emphasis, code, links or images. Angle
+#: brackets are entity-escaped (``&lt;``/``&gt;``) just above.
+_MD_BLOCK_INLINE = re.compile(r"([\\`*_\[\]!|])")
+#: Line-leading block markers neutralised so a line can never become a heading,
+#: blockquote, list item or thematic break (``>`` is already entity-escaped).
+_MD_LINE_LEAD = re.compile(r"^(\s*)([#\-+=])")
+_MD_LINE_NUM = re.compile(r"^(\s*)(\d+)([.)])")
+
+
 def _esc_block(text: Any) -> str:
-    """Escape a prose block for Markdown body (collapse, strip HTML angle brackets)."""
+    """Escape a prose block for the Markdown body (EXP-MD-15).
+
+    Backslash-escapes the inline control characters (``\\ ` * _ [ ] ! |``), entity-
+    escapes angle brackets, and neutralises line-leading ``#``/``-``/``+``/``=`` and
+    ``N.``/``N)`` so untrusted finding text cannot change the document structure or
+    add live links/images. Paragraph breaks (newlines) are preserved; raw text is
+    only ever emitted inside a fenced code block."""
     s = str(text if text is not None else "")
-    return s.replace("<", "&lt;").replace(">", "&gt;").strip()
+    s = s.replace("<", "&lt;").replace(">", "&gt;")
+    s = _MD_BLOCK_INLINE.sub(r"\\\1", s)
+    lines: list[str] = []
+    for line in s.split("\n"):
+        lead = _MD_LINE_LEAD.match(line)
+        if lead:
+            line = f"{lead.group(1)}\\{lead.group(2)}{line[lead.end():]}"
+        else:
+            num = _MD_LINE_NUM.match(line)
+            if num:
+                line = f"{num.group(1)}{num.group(2)}\\{num.group(3)}{line[num.end():]}"
+        lines.append(line)
+    return "\n".join(lines).strip()
 
 
 def _code_fence(text: str) -> str:
