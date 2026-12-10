@@ -232,7 +232,10 @@ async def _serve_stored_bundle_object(
         ctx = await build_ragnarok_context(session, report=report, tier=tier_str, scan_id=scan_id)
         disp = _bundle_object_name(ctx, fmt, document)
         if redirect:
-            url = get_presigned_url_by_key(ro.object_key, expires_in=7 * 24 * 3600)
+            # Short TTL: the client follows this 302 immediately. The long-lived
+            # (7-day) presigned links belong to the email delivery path (F6.4),
+            # not an interactive download redirect.
+            url = get_presigned_url_by_key(ro.object_key, expires_in=300)
             if url:
                 return RedirectResponse(url=url, status_code=302)
         data = download_by_key(ro.object_key)
@@ -627,12 +630,20 @@ async def download_report(
 
         use_cache = not regenerate
         if use_cache:
+            # Only reached for the non-Ragnarøk exports (xml/sarif/junit); the five
+            # core formats always return above. Those exports are single-document,
+            # but pin document='full_report' so this stays a one-row lookup even if
+            # a document-split variant is added later (the bundle can hold several
+            # rows per (report_id, format), which would break scalar_one_or_none).
             ro_result = await session.execute(
-                select(ReportObject).where(
+                select(ReportObject)
+                .where(
                     cast(ReportObject.report_id, String) == report_id,
                     ReportObject.format == fmt,
+                    ReportObject.document == "full_report",
                     cast(ReportObject.tenant_id, String) == t_id,
                 )
+                .limit(1)
             )
             ro = ro_result.scalar_one_or_none()
             if ro and ro.object_key:

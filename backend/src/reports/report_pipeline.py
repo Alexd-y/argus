@@ -679,6 +679,15 @@ async def _upsert_report_object(
     (the invariant self-heals even before the unique index of migration 085 lands).
     """
     doc = (document or "full_report").strip() or "full_report"
+    # The session runs with autoflush=False (db/session.py), so rows added by an
+    # earlier upsert in THIS transaction are not visible to the SELECT below until
+    # they are flushed. Flush first, or a later upsert for the same
+    # (report_id, format, document) — e.g. the Ragnarøk bundle's full_report
+    # json/pdf/html/md/csv landing on top of the legacy per-format rows — SELECTs
+    # empty and INSERTs a duplicate, which the migration-085 unique index then
+    # rejects at commit. One flush makes this "one row per key" helper correct
+    # regardless of caller order.
+    await session.flush()
     result = await session.execute(
         select(ReportObject).where(
             cast(ReportObject.report_id, String) == report_id,
