@@ -83,7 +83,10 @@ from src.quick.scheduler import (
 from src.quick.schemas import QuickTaskStage
 from src.quick.workflow import QuickWorkflow, is_quick_execution, resolve_quick_plan
 from src.recon.attack_surface import build_attack_surface
-from src.recon.dns_security.coordinator import collect_dns_security_findings
+from src.recon.dns_security.coordinator import (
+    collect_dns_security_findings,
+    collect_email_auth_posture,
+)
 from src.recon.exploitation.custom_xss_poc import run_custom_xss_poc
 from src.recon.pipeline import run_recon_planned_tool_gather
 from src.recon.recon_runtime import build_recon_runtime_config
@@ -1376,6 +1379,59 @@ def _parse_dig_any(dig_stdout: str) -> tuple[list[str], list[str], str]:
     return sorted(set(ns)), sorted(set(mx)), soa
 
 
+# Posture status -> customer-facing email-auth panel label. "weak" means the
+# record exists but its policy is weak (still "Present"/"Signed" in the panel; the
+# weakness is carried as a separate finding).
+_EMAIL_AUTH_DISPLAY: dict[str, dict[str, str]] = {
+    "dnssec": {
+        "present": "Signed",
+        "signed": "Signed",
+        "weak": "Signed",
+        "missing": "Missing",
+        "not_assessed": "Not assessed",
+    },
+    "spf": {
+        "present": "Present",
+        "weak": "Present",
+        "missing": "Missing",
+        "not_assessed": "Not assessed",
+    },
+}
+
+
+def _email_auth_display_from_posture(posture: Any) -> dict[str, str] | None:
+    """Map the structured ``email_auth_posture`` to panel labels (REAL-MID-07).
+
+    The posture carries an explicit per-check status derived from the probe
+    outcome (``present``/``signed``/``weak``/``missing``/``not_assessed``), so the
+    panel reflects what was actually collected instead of inferring from finding
+    titles. Returns ``None`` when no posture was collected so the caller can fall
+    back to the finding-derived path."""
+    if not isinstance(posture, dict) or not posture:
+        return None
+
+    def label(check: str, present_label: str) -> str:
+        row = posture.get(check)
+        status = ""
+        if isinstance(row, dict):
+            status = str(row.get("status") or "").lower()
+        mapping = _EMAIL_AUTH_DISPLAY.get(check)
+        if mapping is not None and status in mapping:
+            return mapping[status]
+        if status in ("present", "signed", "weak"):
+            return present_label
+        if status == "missing":
+            return "Missing"
+        return "Not assessed"
+
+    return {
+        "dnssec": label("dnssec", "Signed"),
+        "spf": label("spf", "Present"),
+        "dmarc": label("dmarc", "Present"),
+        "dkim": label("dkim", "Present"),
+    }
+
+
 def _email_auth_from_dns_findings(findings: Any) -> dict[str, str]:
     """Derive dnssec/spf/dmarc/dkim status strings from dns_security_findings.
 
@@ -1385,10 +1441,18 @@ def _email_auth_from_dns_findings(findings: Any) -> dict[str, str]:
 
     ``findings is None`` means the DNS-security step did not run at all, so we must
     NOT assert "Present"/"Signed" — that would claim the records exist when nothing
-    was checked. Report "Unknown" in that case; an empty-but-present list means the
-    step ran and flagged nothing, which legitimately maps to the present defaults."""
+    was checked. Report "Not assessed" in that case (spec: a value that was not
+    collected renders the literal "Not assessed", never "Unknown"); an
+    empty-but-present list means the step ran and flagged nothing, which
+    legitimately maps to the present defaults. Prefer
+    ``_email_auth_display_from_posture`` when a structured posture is available."""
     if findings is None:
-        return {"dnssec": "Unknown", "spf": "Unknown", "dmarc": "Unknown", "dkim": "Unknown"}
+        return {
+            "dnssec": "Not assessed",
+            "spf": "Not assessed",
+            "dmarc": "Not assessed",
+            "dkim": "Not assessed",
+        }
     blob = " ".join(
         f"{f.get('vuln_type', '')} {f.get('title', '')}".lower()
         for f in (findings or [])
@@ -1402,7 +1466,9 @@ def _email_auth_from_dns_findings(findings: Any) -> dict[str, str]:
         "dnssec": status(("dnssec_missing", "dnssec not", "dnssec disabled"), "Signed"),
         "spf": status(("spf record missing", "spf missing", "no spf"), "Present"),
         "dmarc": status(("dmarc record missing", "dmarc missing", "no dmarc"), "Present"),
-        "dkim": status(("dkim missing", "dkim record missing", "no dkim"), "Present"),
+        "dkim": status(
+            ("dkim missing", "dkim record missing", "no dkim", "dkim not detected"), "Present"
+        ),
     }
 
 
@@ -1468,7 +1534,10 @@ def build_stage1_recon_results(domain: str, recon_out: Any) -> dict[str, Any]:
             "org": asn_org,
             "country": asn_country,
         },
-        "email_auth": _email_auth_from_dns_findings(tr.get("dns_security_findings")),
+        "email_auth": (
+            _email_auth_display_from_posture(tr.get("email_auth_posture"))
+            or _email_auth_from_dns_findings(tr.get("dns_security_findings"))
+        ),
     }
 
 
@@ -1612,22 +1681,40 @@ async def run_recon(
         forms=crawl_forms,
     )
 
-    # Block 2: DNS/email-security recon (SPF/DMARC/DKIM, DNSSEC, AXFR, CAA,
-    # subdomain enum, breach). Findings are stashed for vuln_analysis to merge;
-    # discovered subdomains extend the surface. Skipped in quick mode.
-    if not is_quick_execution(options) and getattr(settings, "dns_security_recon_enabled", True):
+    # Block 2: DNS/email-security recon. The cheap, passive, dig-only email-auth +
+    # DNSSEC posture (SPF/DMARC/DKIM/DNSSEC) runs on EVERY profile including quick
+    # (D6 / REAL-MID-07 — Overview promises Target Intelligence and the probes are
+    # passive). The heavier checks (CAA, AXFR, subdomain enumeration, breach) run
+    # outside quick mode only. Findings are stashed for vuln_analysis to merge;
+    # discovered subdomains extend the surface.
+    if getattr(settings, "dns_security_recon_enabled", True):
         try:
 
             async def _dns_run_cmd(cmd: str, use_sandbox: bool = False) -> dict[str, Any]:
                 return await asyncio.to_thread(execute_command, cmd, use_sandbox=use_sandbox)
 
-            dns_subdomains, dns_findings = await collect_dns_security_findings(
-                domain,
-                run_cmd=_dns_run_cmd,
-                emails=_harvest_emails(tool_results, domain),
-            )
-            if dns_findings:
-                tool_results["dns_security_findings"] = dns_findings
+            dns_subdomains: list[str] = []
+            if is_quick_execution(options):
+                email_auth_posture, dns_findings = await collect_email_auth_posture(
+                    domain,
+                    run_cmd=_dns_run_cmd,
+                )
+            else:
+                (
+                    dns_subdomains,
+                    dns_findings,
+                    email_auth_posture,
+                ) = await collect_dns_security_findings(
+                    domain,
+                    run_cmd=_dns_run_cmd,
+                    emails=_harvest_emails(tool_results, domain),
+                )
+            # Always persist the posture and the findings list — an explicit empty
+            # list means "the step ran and flagged nothing" (renders Present /
+            # Signed), as opposed to the key being absent, which renders
+            # "Not assessed". (REAL-MID-07)
+            tool_results["email_auth_posture"] = email_auth_posture
+            tool_results["dns_security_findings"] = dns_findings
             if dns_subdomains:
                 merged_subs = sorted(set(recon_out.subdomains) | set(dns_subdomains))
                 recon_out.subdomains = merged_subs
@@ -1639,6 +1726,7 @@ async def run_recon(
                     "scan_id": scan_id,
                     "findings": len(dns_findings),
                     "subdomains": len(dns_subdomains),
+                    "quick": is_quick_execution(options),
                 },
             )
         except Exception as exc:  # noqa: BLE001 — never break recon on DNS probes
