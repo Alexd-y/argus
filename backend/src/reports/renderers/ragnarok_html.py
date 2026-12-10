@@ -10,6 +10,7 @@ pixel-parity tuning against the reference PDFs is a later refinement.
 from __future__ import annotations
 
 import html
+import logging
 import re
 from typing import Any
 
@@ -48,6 +49,8 @@ from src.reports.renderers.ragnarok_json import build_ragnarok_json
 from src.reports.renderers.ragnarok_md import _safe_url
 
 ReportDocument = str  # "fix_actions" | "executive_summary" | "full_report"
+
+_logger = logging.getLogger(__name__)
 
 _TIER_BADGE = {"midgard": "Overview", "asgard": "Continuous", "valhalla": "Full Surface"}
 _NEXT_TIER = {"midgard": "Continuous", "asgard": "Full Surface"}
@@ -1213,7 +1216,7 @@ def render_document_html(
     # regex is idempotent (skips any <th> that already carries a scope) and never
     # matches <thead>. Safe on `body` alone: base64 font data lives in <style>.
     body = re.sub(r"<th(?=[\s>])(?![^>]*\sscope=)", '<th scope="col"', body)
-    title = f"External Security Assessment — {_DOC_TITLE.get(document, document)}"
+    meta_tags, title = _pdf_head_metadata(doc, document, brand)
     footer = (
         '<div class="doc-footer">'
         f"<span>{_e(brand.get('footer'))}</span>"
@@ -1227,9 +1230,39 @@ def render_document_html(
 <html lang="en"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>{_e(title)}</title>
+{meta_tags}
 <style>{_css(brand.get('footer'))}</style></head>
 <body>{_cover(doc, tier=tier, document=document, brand=brand)}
 <main class="screen-wrap">{body}{footer}</main></body></html>""")
+
+
+def _pdf_head_metadata(
+    doc: dict[str, Any], document: str, brand: dict[str, Any]
+) -> tuple[str, str]:
+    """F4.14 — document <title> (incl. client) and the <meta> tags the PDF engines fold
+    into PDF metadata: Author, Subject (description), Keywords and CreationDate
+    (``dcterms.created``). Title: ``External Security Assessment — {Document} — {Client}``.
+    """
+    report = doc.get("report", {}) or {}
+    client = (report.get("client") or {}).get("name") or ""
+    domain = (report.get("scope") or {}).get("domain") or client
+    doc_label = _DOC_TITLE.get(document, document)
+    title = f"External Security Assessment — {doc_label}"
+    if client:
+        title = f"{title} — {client}"
+    author = brand.get("company") or "Svalbard Security"
+    subject = f"External security assessment of {domain} — {doc_label}".strip(" —")
+    keywords = f"security assessment, external, {domain}, {doc_label}".strip(", ")
+    created = report.get("completedAt") or ""
+    tags = [
+        f'<meta name="author" content="{_e(author)}"/>',
+        f'<meta name="description" content="{_e(subject)}"/>',
+        f'<meta name="keywords" content="{_e(keywords)}"/>',
+        '<meta name="generator" content="Ragnarok"/>',
+    ]
+    if created:
+        tags.append(f'<meta name="dcterms.created" content="{_e(created)}"/>')
+    return "\n".join(tags), title
 
 
 def render_document_pdf(
@@ -1273,6 +1306,19 @@ def render_document_pdf(
                 last_err = exc
                 continue
             if ok and out.exists() and out.stat().st_size > 0:
+                # F4.14 — a WeasyPrint render means the preferred Chromium backend was
+                # unavailable; it cannot emit a tagged/outlined PDF, so record the
+                # fallback for operators watching PDF accessibility parity.
+                if getattr(backend, "name", "") != "chromium":
+                    _logger.warning(
+                        "report_pdf_backend_fallback",
+                        extra={
+                            "event": "report_pdf_backend_fallback",
+                            "backend": getattr(backend, "name", type(backend).__name__),
+                            "document": document,
+                            "tier": tier,
+                        },
+                    )
                 return out.read_bytes()
         raise RuntimeError(f"PDF render failed across backends: {last_err}")
 

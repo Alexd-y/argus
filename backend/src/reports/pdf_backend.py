@@ -837,11 +837,23 @@ class ChromiumBackend:
                     page = context.new_page()
                     page.route("**/*", _abort_remote_request)
                     page.set_content(safe_html, wait_until="load")
-                    page.pdf(
-                        path=str(output_path),
-                        print_background=True,
-                        prefer_css_page_size=True,
-                    )
+                    # F4.14 — emit a tagged PDF with a document outline so pdfinfo
+                    # reports "Tagged: yes" (accessibility parity with the reference).
+                    # Older Playwright builds lack the tagged/outline kwargs; fall back
+                    # to a plain render rather than failing the whole report.
+                    pdf_kwargs = {
+                        "path": str(output_path),
+                        "print_background": True,
+                        "prefer_css_page_size": True,
+                        "tagged": True,
+                        "outline": True,
+                    }
+                    try:
+                        page.pdf(**pdf_kwargs)
+                    except TypeError:
+                        pdf_kwargs.pop("tagged", None)
+                        pdf_kwargs.pop("outline", None)
+                        page.pdf(**pdf_kwargs)
                 finally:
                     browser.close()
             return output_path.exists() and output_path.stat().st_size > 0
