@@ -44,81 +44,238 @@ def _report_data() -> ReportData:
     )
 
 
-def _session(scan: object, report: object, *, added_opts: dict) -> MagicMock:
+def _session(scan: object, report: object, *, stored: int = 9) -> MagicMock:
+    """Mock session dispatching by query: scan lookup, report lookup, the stored-object
+    COUNT (returns ``stored``). ``commit`` mutates nothing — the helper sets options on
+    the live ``scan`` objects the test inspects directly."""
+
     async def execute_mock(query: object, *a: object, **k: object) -> MagicMock:
         r = MagicMock()
         qstr = str(query).lower()
-        r.scalar_one_or_none.return_value = scan if ("from scans" in qstr or "scans." in qstr) else report
+        if "count(" in qstr:
+            r.scalar_one.return_value = stored
+        elif "from scans" in qstr or "scans." in qstr:
+            r.scalar_one_or_none.return_value = scan
+        else:
+            r.scalar_one_or_none.return_value = report
         return r
-
-    async def commit() -> None:
-        # capture the options the helper set on the scan
-        if getattr(scan, "options", None):
-            added_opts.update(scan.options)
 
     session = MagicMock()
     session.execute = AsyncMock(side_effect=execute_mock)
-    session.commit = AsyncMock(side_effect=commit)
+    session.commit = AsyncMock()
     return session
 
 
+def _scan(**over: object) -> SimpleNamespace:
+    base = dict(
+        id=_SCAN,
+        tenant_id=_TENANT,
+        email="owner@svalbard.ca",
+        target_url="svalbard.ca",
+        scan_profile="deep",  # → valhalla (report_tier_for_scan)
+        options={},
+    )
+    base.update(over)
+    return SimpleNamespace(**base)
+
+
+def _report(**meta: object) -> SimpleNamespace:
+    md = {"bundle_id": "bundle-9", "source": "post_scan_complete"}
+    md.update(meta)
+    return SimpleNamespace(report_metadata=md, tier="valhalla", created_at=None)
+
+
+def _patch_email_internals(send_ret: tuple = (True, "msg-1")):
+    """Patch the heavy email internals so the tests exercise the F6.3 send DECISION."""
+    return (
+        patch(
+            "src.notifications.resend.notify_report_bundle_ready",
+            new=AsyncMock(return_value=send_ret),
+        ),
+        patch(
+            "src.reports.ragnarok_context.build_ragnarok_context",
+            new=AsyncMock(
+                return_value={"clientName": "Svalbard Security", "domain": "svalbard.ca"}
+            ),
+        ),
+        patch(
+            "src.reports.report_pipeline._stored_bundle_email_attachments",
+            new=AsyncMock(return_value=[{"filename": f"f{i}", "content": "x"} for i in range(4)]),
+        ),
+    )
+
+
 @pytest.mark.asyncio
-async def test_sends_once_and_is_idempotent() -> None:
-    scan = SimpleNamespace(id=_SCAN, tenant_id=_TENANT, email="owner@svalbard.ca", target_url="svalbard.ca", options={})
-    report = SimpleNamespace(report_metadata={"bundle_id": "bundle-9"})
-    added: dict = {}
-    session = _session(scan, report, added_opts=added)
-    with patch("src.notifications.resend.notify_report_bundle_ready", new=AsyncMock(return_value=True)) as mock_send:
+async def test_sends_once_on_tier_and_is_idempotent() -> None:
+    scan, report = _scan(), _report()
+    session = _session(scan, report)
+    m_send, m_ctx, m_att = _patch_email_internals()
+    with m_send as mock_send, m_ctx, m_att:
         await _send_bundle_email_safe(
-            session, tenant_id=_TENANT, scan_id=_SCAN, report_id=_REPORT,
-            tier="valhalla", release_status="ready", report_data=_report_data(),
+            session,
+            tenant_id=_TENANT,
+            scan_id=_SCAN,
+            report_id=_REPORT,
+            tier="valhalla",
+            release_status="ready",
+            report_data=_report_data(),
         )
         assert mock_send.await_count == 1
-        # second call with the idempotency flag already set → no resend
-        scan.options = {"_argus_report_email:bundle-9": True}
+        # the idempotency header is the (scan, bundle) marker key
+        assert mock_send.await_args.kwargs["idempotency_key"] == f"report-email:{_SCAN}:bundle-9"
+        # the marker is now 'sent' → a second call does not resend
+        assert scan.options[f"report-email:{_SCAN}:bundle-9"]["state"] == "sent"
         await _send_bundle_email_safe(
-            session, tenant_id=_TENANT, scan_id=_SCAN, report_id=_REPORT,
-            tier="valhalla", release_status="ready", report_data=_report_data(),
+            session,
+            tenant_id=_TENANT,
+            scan_id=_SCAN,
+            report_id=_REPORT,
+            tier="valhalla",
+            release_status="ready",
+            report_data=_report_data(),
         )
         assert mock_send.await_count == 1  # still once
 
 
 @pytest.mark.asyncio
-async def test_skips_on_generation_failure() -> None:
-    scan = SimpleNamespace(id=_SCAN, tenant_id=_TENANT, email="owner@svalbard.ca", target_url="svalbard.ca", options={})
-    report = SimpleNamespace(report_metadata={})
-    session = _session(scan, report, added_opts={})
-    with patch("src.notifications.resend.notify_report_bundle_ready", new=AsyncMock()) as mock_send:
+async def test_failure_leaves_marker_retryable() -> None:
+    scan, report = _scan(), _report()
+    session = _session(scan, report)
+    m_send, m_ctx, m_att = _patch_email_internals(send_ret=(False, None))
+    with m_send as mock_send, m_ctx, m_att:
         await _send_bundle_email_safe(
-            session, tenant_id=_TENANT, scan_id=_SCAN, report_id=_REPORT,
-            tier="valhalla", release_status="failed", report_data=_report_data(),
+            session,
+            tenant_id=_TENANT,
+            scan_id=_SCAN,
+            report_id=_REPORT,
+            tier="valhalla",
+            release_status="ready",
+            report_data=_report_data(),
+        )
+        assert mock_send.await_count == 1
+        # provider failure → marker cleared so a retry can resend
+        assert f"report-email:{_SCAN}:bundle-9" not in scan.options
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["draft", "failed", "processing"])
+async def test_skips_non_ready(status: str) -> None:
+    scan, report = _scan(), _report()
+    session = _session(scan, report)
+    m_send, m_ctx, m_att = _patch_email_internals()
+    with m_send as mock_send, m_ctx, m_att:
+        await _send_bundle_email_safe(
+            session,
+            tenant_id=_TENANT,
+            scan_id=_SCAN,
+            report_id=_REPORT,
+            tier="valhalla",
+            release_status=status,
+            report_data=_report_data(),
+        )
+        mock_send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_skips_off_tier() -> None:
+    """REAL-PIPE-12 — a valhalla render for a quick (midgard) scan never emails."""
+    scan, report = _scan(scan_profile="quick"), _report(bundle_id="b-off")
+    session = _session(scan, report)
+    m_send, m_ctx, m_att = _patch_email_internals()
+    with m_send as mock_send, m_ctx, m_att:
+        await _send_bundle_email_safe(
+            session,
+            tenant_id=_TENANT,
+            scan_id=_SCAN,
+            report_id=_REPORT,
+            tier="valhalla",
+            release_status="ready",
+            report_data=_report_data(),
+        )
+        mock_send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_skips_when_not_post_scan_source() -> None:
+    """REAL-PIPE-12 — an ad-hoc single-report generation (no post_scan_complete source)
+    does not email the owner."""
+    scan = _scan()
+    report = SimpleNamespace(report_metadata={"bundle_id": "b1"}, tier="valhalla", created_at=None)
+    session = _session(scan, report)
+    m_send, m_ctx, m_att = _patch_email_internals()
+    with m_send as mock_send, m_ctx, m_att:
+        await _send_bundle_email_safe(
+            session,
+            tenant_id=_TENANT,
+            scan_id=_SCAN,
+            report_id=_REPORT,
+            tier="valhalla",
+            release_status="ready",
+            report_data=_report_data(),
+        )
+        mock_send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_skips_incomplete_bundle() -> None:
+    scan, report = _scan(), _report()
+    session = _session(scan, report, stored=6)  # < 9 stored objects
+    m_send, m_ctx, m_att = _patch_email_internals()
+    with m_send as mock_send, m_ctx, m_att:
+        await _send_bundle_email_safe(
+            session,
+            tenant_id=_TENANT,
+            scan_id=_SCAN,
+            report_id=_REPORT,
+            tier="valhalla",
+            release_status="ready",
+            report_data=_report_data(),
         )
         mock_send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_skips_placeholder_recipient() -> None:
-    scan = SimpleNamespace(id=_SCAN, tenant_id=_TENANT, email="unknown@argus.local", target_url="svalbard.ca", options={})
-    report = SimpleNamespace(report_metadata={})
-    session = _session(scan, report, added_opts={})
-    with patch("src.notifications.resend.notify_report_bundle_ready", new=AsyncMock()) as mock_send:
+    scan, report = _scan(email="unknown@argus.local"), _report()
+    session = _session(scan, report)
+    m_send, m_ctx, m_att = _patch_email_internals()
+    with m_send as mock_send, m_ctx, m_att:
         await _send_bundle_email_safe(
-            session, tenant_id=_TENANT, scan_id=_SCAN, report_id=_REPORT,
-            tier="valhalla", release_status="ready", report_data=_report_data(),
+            session,
+            tenant_id=_TENANT,
+            scan_id=_SCAN,
+            report_id=_REPORT,
+            tier="valhalla",
+            release_status="ready",
+            report_data=_report_data(),
         )
         mock_send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_skips_operator_report() -> None:
-    """F1.7 — a report tagged report_metadata.operator=true never emails the owner."""
-    scan = SimpleNamespace(id=_SCAN, tenant_id=_TENANT, email="owner@svalbard.ca", target_url="svalbard.ca", options={})
-    report = SimpleNamespace(report_metadata={"operator": True, "bundle_id": "bundle-op"})
-    session = _session(scan, report, added_opts={})
-    with patch("src.notifications.resend.notify_report_bundle_ready", new=AsyncMock()) as mock_send:
+async def test_skips_operator_report_without_optin() -> None:
+    """F1.7 — a report tagged operator=true never emails unless notify_customer=true."""
+    scan = _scan()
+    report = SimpleNamespace(
+        report_metadata={
+            "operator": True,
+            "bundle_id": "bundle-op",
+            "source": "post_scan_complete",
+        },
+        tier="valhalla",
+        created_at=None,
+    )
+    session = _session(scan, report)
+    m_send, m_ctx, m_att = _patch_email_internals()
+    with m_send as mock_send, m_ctx, m_att:
         await _send_bundle_email_safe(
-            session, tenant_id=_TENANT, scan_id=_SCAN, report_id=_REPORT,
-            tier="valhalla", release_status="ready", report_data=_report_data(),
+            session,
+            tenant_id=_TENANT,
+            scan_id=_SCAN,
+            report_id=_REPORT,
+            tier="valhalla",
+            release_status="ready",
+            report_data=_report_data(),
         )
         mock_send.assert_not_awaited()
 

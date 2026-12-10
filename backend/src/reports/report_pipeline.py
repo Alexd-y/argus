@@ -11,7 +11,7 @@ from typing import Any
 
 import jinja2
 from pydantic import ValidationError
-from sqlalchemy import String, cast, select, update
+from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
@@ -1575,8 +1575,10 @@ def _align_valhalla_wstg_display(
     def _carrier_cov(carrier: Any) -> None:
         if carrier is None:
             return
-        cov = carrier.get("wstg_coverage") if isinstance(carrier, dict) else getattr(
-            carrier, "wstg_coverage", None
+        cov = (
+            carrier.get("wstg_coverage")
+            if isinstance(carrier, dict)
+            else getattr(carrier, "wstg_coverage", None)
         )
         if isinstance(cov, dict) and id(cov) not in seen:
             seen.add(id(cov))
@@ -1594,7 +1596,6 @@ def _align_valhalla_wstg_display(
         d["coverage_pct"] = auth
 
 
-_REPORT_EMAIL_OPTION_PREFIX = "_argus_report_email"
 #: Cap on the total base64-encoded attachment payload (§5.2 — Resend's hard limit
 #: is 40 MB; stay under it). Above this the email drops attachments and sends links.
 _REPORT_EMAIL_ATTACHMENT_CAP_BYTES = 35 * 1024 * 1024
@@ -1781,7 +1782,9 @@ async def _stored_bundle_email_attachments(
             attachments.append({"filename": name, "content": enc})
         enc_zip = base64.b64encode(data_zip).decode("ascii")
         total += len(enc_zip)
-        attachments.append({"filename": bundle_filename(context, "data", "zip"), "content": enc_zip})
+        attachments.append(
+            {"filename": bundle_filename(context, "data", "zip"), "content": enc_zip}
+        )
         if total > cap:
             logger.warning(
                 "report_email_attachments_too_large",
@@ -1797,9 +1800,68 @@ async def _stored_bundle_email_attachments(
         return None
 
 
-def _guarded_ragnarok_gate(
-    objects: list[Any], *, tier: str, tenant_id: str | None
-) -> list[str]:
+def _bundle_email_links(*, scan_id: str) -> tuple[dict[str, str], str | None]:
+    """F6.4 — the three signed document links (7-day TTL) + the results deep link.
+
+    Returns ``(links, expiry_date)``. When no signing key is configured the email
+    carries only the results-page deep link (never a dead authenticated URL); the
+    expiry date is ``None``. The base is the public frontend origin.
+    """
+    from datetime import UTC, datetime
+
+    from src.reports.signed_links import (
+        LINK_TTL_SECONDS,
+        build_signed_document_url,
+        signing_configured,
+    )
+
+    base = (settings.public_report_base_url or settings.vercel_frontend_url or "").rstrip("/")
+    links: dict[str, str] = {}
+    expiry_date: str | None = None
+    if not base:
+        logger.info(
+            "report_email_links_missing_base_url",
+            extra={"event": "report_email_links_missing_base_url"},
+        )
+        return links, expiry_date
+    if signing_configured():
+        exp = int(datetime.now(UTC).timestamp()) + LINK_TTL_SECONDS
+        expiry_date = datetime.fromtimestamp(exp, UTC).date().isoformat()
+        for label, document in (
+            ("Fix Actions (PDF)", "fix_actions"),
+            ("Executive Summary (PDF)", "executive_summary"),
+            ("Full Report (PDF)", "full_report"),
+        ):
+            links[label] = build_signed_document_url(base, scan_id, document, "pdf", exp)
+    else:
+        logger.info(
+            "report_email_links_unsigned",
+            extra={"event": "report_email_links_unsigned", "scan_id": scan_id},
+        )
+    # Always offer the working results page (a deep link straight to the downloads).
+    links["View results online"] = f"{base}/scan/{scan_id}#downloads"
+    return links, expiry_date
+
+
+def _bundle_email_attachment_note(
+    attachments: list[dict[str, str]] | None, *, expiry_date: str | None
+) -> str:
+    """F6.5 — one sentence on what is attached (3 PDFs + data ZIP) or, when the
+    attachments were dropped for size, that the files are behind the links."""
+    if attachments:
+        note = (
+            "Attached: your three PDF reports (Fix Actions, Executive Summary and "
+            "Full Report) and a data ZIP with the machine-readable exports "
+            "(JSON, Markdown, CSV) and the HTML reports."
+        )
+    else:
+        note = "Your report files are available through the links below."
+    if expiry_date:
+        note += f" The download links expire on {expiry_date}."
+    return note
+
+
+def _guarded_ragnarok_gate(objects: list[Any], *, tier: str, tenant_id: str | None) -> list[str]:
     """Run the F6.1 bundle gate fail-closed: any error (even the import) is a blocker."""
     try:
         from src.reports.ragnarok_release_gate import ragnarok_bundle_blockers
@@ -1831,11 +1893,19 @@ async def _send_bundle_email_safe(
     Idempotent per (scan, bundle) via a ``Scan.options`` flag so a re-render never
     re-sends. NEVER raises — email problems must not break report generation.
     """
+    from datetime import UTC, datetime
+
     try:
-        if release_status not in ("ready", "draft"):
+        # F6.3 — the 'is ready' email fires ONLY for a released bundle. A draft
+        # (honest-draft) or a gate-failed report is never emailed as finished.
+        if release_status != "ready":
             logger.info(
                 "report_email_skipped_generation_failed",
-                extra={"event": "report_email_skipped_generation_failed", "scan_id": scan_id},
+                extra={
+                    "event": "report_email_skipped_generation_failed",
+                    "scan_id": scan_id,
+                    "release_status": release_status,
+                },
             )
             return
         from sqlalchemy import String as _String
@@ -1864,18 +1934,90 @@ async def _send_bundle_email_safe(
         ).scalar_one_or_none()
         meta = getattr(report, "report_metadata", None) or {}
         # F1.7 — operator-generated bundles (admin generate-all / off-tier regenerate)
-        # carry report_metadata.operator=true and must NEVER email the scan owner.
-        if meta.get("operator"):
+        # carry report_metadata.operator=true and must NEVER email the scan owner
+        # unless the operator explicitly opted in via notify_customer=true.
+        if meta.get("operator") and not meta.get("notify_customer"):
             logger.info(
                 "report_email_skipped_operator_report",
                 extra={"event": "report_email_skipped_operator_report", "scan_id": scan_id},
             )
             return
+
+        from src.reports.bundle_enqueue import report_tier_for_scan as _entitled_tier
+
+        entitled = _entitled_tier(scan)
+
+        # F6.3 / REAL-PIPE-12 — email only the scan's OWN tier bundle. A report row for
+        # another tier (operator render) never emails the owner a report the tier gate
+        # would refuse.
+        if entitled is not None and str(tier).lower() != str(entitled).lower():
+            logger.info(
+                "report_email_skipped_off_tier",
+                extra={
+                    "event": "report_email_skipped_off_tier",
+                    "scan_id": scan_id,
+                    "rendered_tier": str(tier).lower(),
+                    "entitled_tier": str(entitled).lower(),
+                },
+            )
+            return
+
+        # F6.3 / REAL-PIPE-12 — the owner is emailed only for the post-scan bundle
+        # (bundle_enqueue sets source=post_scan_complete), not for an ad-hoc
+        # single-report generation, unless an operator opted in with notify_customer.
+        if meta.get("source") != "post_scan_complete" and not meta.get("notify_customer"):
+            logger.info(
+                "report_email_skipped_not_post_scan",
+                extra={"event": "report_email_skipped_not_post_scan", "scan_id": scan_id},
+            )
+            return
+
         bundle_id = str(meta.get("bundle_id") or report_id)
-        email_key = f"{_REPORT_EMAIL_OPTION_PREFIX}:{bundle_id}"
+        # F6.3 — three-state delivery marker keyed on (scan, bundle).
+        email_key = f"report-email:{scan_id}:{bundle_id}"
         opts = dict(getattr(scan, "options", None) or {})
-        if opts.get(email_key):
-            return  # already sent for this bundle (idempotent)
+        marker = opts.get(email_key)
+        if isinstance(marker, dict):
+            state = marker.get("state")
+            if state == "sent":
+                return  # already delivered for this bundle (idempotent)
+            if state == "sending":
+                # In flight elsewhere; retry only if stale (> 15 min) — else back off.
+                ts = str(marker.get("at") or "")
+                try:
+                    started = datetime.fromisoformat(ts)
+                    if started.tzinfo is None:
+                        started = started.replace(tzinfo=UTC)
+                    age = (datetime.now(UTC) - started).total_seconds()
+                except ValueError:
+                    age = 1e9
+                if age < 900:
+                    return
+        elif marker:
+            return  # legacy boolean flag → already sent
+
+        # F6.3 — require the complete nine-file stored bundle before emailing.
+        stored_count = (
+            await session.execute(
+                select(func.count())
+                .select_from(ReportObject)
+                .where(
+                    cast(ReportObject.report_id, String) == report_id,
+                    cast(ReportObject.tenant_id, String) == tenant_id,
+                    ReportObject.format.in_(("pdf", "html", "json", "md", "csv")),
+                )
+            )
+        ).scalar_one()
+        if int(stored_count or 0) < 9:
+            logger.warning(
+                "report_email_skipped_incomplete_bundle",
+                extra={
+                    "event": "report_email_skipped_incomplete_bundle",
+                    "scan_id": scan_id,
+                    "stored_count": int(stored_count or 0),
+                },
+            )
+            return
 
         summary = getattr(report_data, "summary", None)
         counts = {
@@ -1884,17 +2026,16 @@ async def _send_bundle_email_safe(
         }
         domain = str(getattr(report_data, "target", "") or getattr(scan, "target_url", "") or "")
 
-        # Mark sent BEFORE dispatch so a transient double-call cannot double-send.
-        opts[email_key] = True
+        # F6.3 — mark 'sending' (committed BEFORE dispatch) so a concurrent call backs
+        # off, but DO NOT mark 'sent' yet: a provider failure must leave the marker
+        # retryable (REAL-PIPE-08), not permanently suppress the only delivery.
+        opts[email_key] = {"state": "sending", "at": datetime.now(UTC).isoformat()}
         scan.options = opts
         await session.commit()
 
         report_date = ""
         if report is not None and getattr(report, "created_at", None) is not None:
             report_date = report.created_at.date().isoformat()
-        # Only attach the scan's OWN entitled tier (mirror the download tier gate);
-        # a mismatch degrades to links-only, which are themselves tier-gated.
-        from src.reports.bundle_enqueue import report_tier_for_scan as _entitled_tier
         from src.reports.ragnarok_context import build_ragnarok_context
 
         email_ctx = await build_ragnarok_context(
@@ -1911,11 +2052,8 @@ async def _send_bundle_email_safe(
         # scans). The entitled-tier gate (never email a higher tier's content) is
         # applied to both paths — the stored path guards here, the render path guards
         # inside _build_bundle_email_attachments.
-        entitled = _entitled_tier(scan)
         attachments: list[dict[str, str]] | None = None
-        if getattr(settings, "report_email_attachments_enabled", True) and (
-            entitled is None or str(tier).lower() == str(entitled).lower()
-        ):
+        if getattr(settings, "report_email_attachments_enabled", True):
             cap = int(
                 getattr(
                     settings,
@@ -1940,7 +2078,12 @@ async def _send_bundle_email_safe(
                 context=email_ctx,
             )
 
-        await notify_report_bundle_ready(
+        # F6.4 — signed, 7-day document links + a deep link to the results page; F6.5 —
+        # one sentence on what is attached / behind the links, and the expiry date.
+        links, expiry_date = _bundle_email_links(scan_id=scan_id)
+        attachment_note = _bundle_email_attachment_note(attachments, expiry_date=expiry_date)
+
+        ok, message_id = await notify_report_bundle_ready(
             to_email=recipient,
             tier=tier,
             domain=domain,
@@ -1949,7 +2092,41 @@ async def _send_bundle_email_safe(
             report_id=report_id,
             counts=counts,
             attachments=attachments,
+            links=links,
+            attachment_note=attachment_note,
+            idempotency_key=email_key,
         )
+
+        # F6.3 / REAL-PIPE-08 — commit 'sent' + provider id ONLY on success; on failure
+        # clear the marker so a Celery retry (with backoff) can resend.
+        fresh = (
+            await session.execute(
+                select(_Scan).where(
+                    _cast(_Scan.id, _String) == scan_id,
+                    _cast(_Scan.tenant_id, _String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if fresh is not None:
+            opts2 = dict(getattr(fresh, "options", None) or {})
+            if ok:
+                opts2[email_key] = {
+                    "state": "sent",
+                    "at": datetime.now(UTC).isoformat(),
+                    "message_id": message_id,
+                }
+            else:
+                opts2.pop(email_key, None)
+                logger.warning(
+                    "report_bundle_email_failed",
+                    extra={
+                        "event": "report_bundle_email_failed",
+                        "scan_id": scan_id,
+                        "retryable": True,
+                    },
+                )
+            fresh.options = opts2
+            await session.commit()
     except Exception:  # noqa: BLE001 — email is fire-and-forget; never break the pipeline
         logger.warning(
             "report_bundle_email_failed",

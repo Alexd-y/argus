@@ -1551,6 +1551,14 @@ class Settings(BaseSettings):
     # operator can watch the gate before switching it to fail-closed in a new
     # environment. Env: RAGNAROK_RELEASE_GATE_ENABLED
     ragnarok_release_gate_enabled: bool = True
+    # F6.4 — HMAC-SHA256 secret for the signed customer document links in the bundle
+    # email (``scan_id|document|format|exp``, 7-day TTL). When empty the email omits
+    # the document links and carries only the results-page link (never dead links).
+    # Env: REPORT_LINK_SIGNING_KEY
+    report_link_signing_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("REPORT_LINK_SIGNING_KEY", "report_link_signing_key"),
+    )
     # VA-007 — after vuln findings, exploitation phase may enqueue Celery sqlmap (policy + approval)
     va_exploit_aggressive_enabled: bool = False
     # ── Self-hosted stack feature flags (PROMPT-selfhosted-stack-DETAILED Part IV) ──

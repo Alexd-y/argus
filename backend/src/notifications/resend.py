@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 
 _RESEND_ENDPOINT = "https://api.resend.com/emails"
 _TIMEOUT = 10.0
+#: §5.2 / REAL-PIPE-08 — a bundle email carries three PDFs plus a data ZIP (up to
+#: ~35 MB base64); the 10 s per-operation timeout is too tight for that upload, so
+#: requests WITH attachments get a longer budget.
+_ATTACHMENT_TIMEOUT = 60.0
 
 
 def _report_view_url(scan_id: str) -> str:
@@ -37,32 +41,30 @@ def _buy_url() -> str:
     return f"{base}/?buy=1" if base else "/?buy=1"
 
 
-async def send_email(
+async def _post_email(
     to: str,
     subject: str,
     html: str,
     *,
     text: str | None = None,
     attachments: list[dict[str, str]] | None = None,
-) -> bool:
-    """Send one email via Resend. Returns True on accepted delivery.
+    idempotency_key: str | None = None,
+    timeout: float | None = None,
+) -> tuple[bool, str | None]:
+    """POST one email to Resend. Returns ``(accepted, message_id)``.
 
-    Returns False (no raise) when Resend is not configured or the API rejects
-    the request, so callers can fire-and-forget without breaking their flow.
-
-    ``attachments`` is a list of Resend attachment objects
-    (``{"filename": str, "content": <base64 str>}``) forwarded verbatim.
+    ``(False, None)`` (never raises) when Resend is not configured or the API
+    rejects the request, so callers can fire-and-forget without breaking their
+    flow. ``idempotency_key`` is sent as Resend's ``Idempotency-Key`` header so a
+    safe retry of the same bundle cannot double-send (§5.2).
     """
     to = (to or "").strip()
     if not settings.resend_api_key:
-        logger.info(
-            "resend_disabled",
-            extra={"event": "resend_disabled", "reason": "no_api_key"},
-        )
-        return False
+        logger.info("resend_disabled", extra={"event": "resend_disabled", "reason": "no_api_key"})
+        return False, None
     if not to or "@" not in to:
         logger.warning("resend_invalid_recipient", extra={"event": "resend_invalid_recipient"})
-        return False
+        return False, None
 
     payload: dict[str, object] = {
         "from": settings.resend_from_email,
@@ -75,22 +77,22 @@ async def send_email(
     if attachments:
         payload["attachments"] = attachments
 
+    headers = {
+        "Authorization": f"Bearer {settings.resend_api_key}",
+        "Content-Type": "application/json",
+    }
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
+
+    budget = timeout if timeout is not None else (_ATTACHMENT_TIMEOUT if attachments else _TIMEOUT)
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            resp = await client.post(
-                _RESEND_ENDPOINT,
-                headers={
-                    "Authorization": f"Bearer {settings.resend_api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
+        async with httpx.AsyncClient(timeout=budget) as client:
+            resp = await client.post(_RESEND_ENDPOINT, headers=headers, json=payload)
     except httpx.HTTPError as exc:
         logger.warning(
-            "resend_send_failed",
-            extra={"event": "resend_send_failed", "error": str(exc)},
+            "resend_send_failed", extra={"event": "resend_send_failed", "error": str(exc)}
         )
-        return False
+        return False, None
 
     if resp.status_code >= 400:
         # Never log the response body verbatim (may echo the API key context).
@@ -98,12 +100,47 @@ async def send_email(
             "resend_send_rejected",
             extra={"event": "resend_send_rejected", "status_code": resp.status_code},
         )
-        return False
+        return False, None
+    message_id: str | None = None
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            message_id = body.get("id") or None
+    except Exception:  # noqa: BLE001 — a missing/garbled id does not fail an accepted send
+        message_id = None
     logger.info(
         "resend_send_ok",
         extra={"event": "resend_send_ok", "status_code": resp.status_code},
     )
-    return True
+    return True, message_id
+
+
+async def send_email(
+    to: str,
+    subject: str,
+    html: str,
+    *,
+    text: str | None = None,
+    attachments: list[dict[str, str]] | None = None,
+    idempotency_key: str | None = None,
+    timeout: float | None = None,
+) -> bool:
+    """Send one email via Resend. Returns True on accepted delivery.
+
+    Thin bool wrapper over :func:`_post_email` for callers that do not need the
+    provider message id. ``attachments`` is a list of Resend attachment objects
+    (``{"filename": str, "content": <base64 str>}``) forwarded verbatim.
+    """
+    ok, _ = await _post_email(
+        to,
+        subject,
+        html,
+        text=text,
+        attachments=attachments,
+        idempotency_key=idempotency_key,
+        timeout=timeout,
+    )
+    return ok
 
 
 async def notify_report_ready(*, to_email: str | None, target: str, scan_id: str) -> bool:
@@ -138,19 +175,35 @@ async def notify_report_bundle_ready(
     report_id: str,
     counts: dict[str, int],
     attachments: list[dict[str, str]] | None = None,
-) -> bool:
-    """Send the bundle-ready email (links to the three documents, plus the 3 PDFs
-    and a data ZIP as ``attachments`` when supplied — §5.2). Fire-and-forget."""
+    links: dict[str, str] | None = None,
+    attachment_note: str | None = None,
+    idempotency_key: str | None = None,
+) -> tuple[bool, str | None]:
+    """Send the bundle-ready email (§5.2). Returns ``(accepted, message_id)``.
+
+    ``links`` are the signed document links the caller built (F6.4); when omitted
+    the legacy results-page links are used. ``attachment_note`` is the one sentence
+    describing what is attached / behind the links (F6.5). ``idempotency_key`` is
+    forwarded to Resend so a safe retry of the same bundle never double-sends.
+    """
     if not to_email:
-        return False
+        return False, None
     subject, html, text = report_bundle_email(
         tier=tier,
         client=client,
         domain=domain,
         counts=counts,
-        links=_bundle_links(scan_id=scan_id, report_id=report_id),
+        links=links if links is not None else _bundle_links(scan_id=scan_id, report_id=report_id),
+        attachment_note=attachment_note,
     )
-    return await send_email(to_email, subject, html, text=text, attachments=attachments)
+    return await _post_email(
+        to_email,
+        subject,
+        html,
+        text=text,
+        attachments=attachments,
+        idempotency_key=idempotency_key,
+    )
 
 
 async def notify_quota_low(*, to_email: str | None, target: str, remaining: int) -> bool:
