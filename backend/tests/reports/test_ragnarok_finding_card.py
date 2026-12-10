@@ -55,6 +55,14 @@ def _html() -> str:
     )
 
 
+def _fix_html() -> str:
+    """The Fix Actions document, which renders the compact finding card (F4.10)."""
+    projected = classify_for_tier(_data(), ReportTier.VALHALLA)
+    return render_document_html(
+        projected, tier="valhalla", document="fix_actions", context={"domain": "svalbard.ca"}
+    )
+
+
 def test_crit_high_have_remediation_share_callout() -> None:
     html = _html()
     # 2 crit/high findings -> each addresses round(100/2)=50%.
@@ -89,3 +97,35 @@ def test_full_cards_are_borderless_variant() -> None:
     html = _html()
     assert 'class="finding full' in html
     assert 'class="finding compact' not in html  # full report never uses the compact variant
+
+
+# --- F4.10 — Fix Actions (compact) finding card ---------------------------- #
+
+
+def test_fix_actions_uses_compact_variant() -> None:
+    html = _fix_html()
+    assert 'class="finding compact' in html
+    assert 'class="finding full' not in html  # Fix Actions never uses the full variant
+
+
+def test_compact_card_affected_asset_is_a_bullet_not_a_table() -> None:
+    html = _fix_html()
+    # The compact card renders Affected Asset as a single bullet, not the 5-col table.
+    assert 'class="assetlist"' in html
+    assert 'class="assets"' not in html  # no Asset/IP/Service/Location/Severity table
+    assert ">Affected Asset</div>" in html
+
+
+def test_compact_card_drops_details_proof_and_compliance() -> None:
+    html = _fix_html()
+    # The compact card is "what to fix": no Details, no Proof, no Compliance chips.
+    assert ">Details</div>" not in html
+    assert ">Proof</div>" not in html
+    assert ">Compliance Relevance</div>" not in html
+
+
+def test_compact_card_keeps_mitigation_owner_and_references() -> None:
+    html = _fix_html()
+    assert ">Mitigation</div>" in html  # the fix itself stays
+    assert 'class="ownerbox"' in html  # suggested-owner box stays
+    assert 'class="reflist"' in html  # references stay

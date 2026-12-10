@@ -165,6 +165,29 @@ def _affected_table(target: dict[str, Any] | None, r: dict[str, Any]) -> str:
     )
 
 
+def _affected_bullet(target: dict[str, Any] | None) -> str:
+    """F4.10 — the compact (Fix Actions) Affected Asset is a single bullet
+    ``host (URL | PROTO / port)``, not the five-column table."""
+    t = target or {}
+    if not any(t.get(k) for k in ("host", "ipAddress", "url", "resource", "port")):
+        return ""
+    host = t.get("host") or t.get("resource") or t.get("ipAddress") or "—"
+    url = t.get("url")
+    port = t.get("port")
+    proto = (t.get("protocol") or "tcp").upper()
+    inner_parts: list[str] = []
+    if url:
+        inner_parts.append(f'<span class="mono">{_e(url)}</span>')
+    if port:
+        inner_parts.append(f"{_e(proto)} / {_e(port)}")
+    inner = " | ".join(inner_parts)
+    label = f"{_e(host)} ({inner})" if inner else _e(host)
+    return (
+        '<div class="block-label">Affected Asset</div>'
+        f'<ul class="assetlist"><li>{label}</li></ul>'
+    )
+
+
 def _fmt_score(score: Any) -> str:
     """F4.9 — render a risk score as a whole number when it is integral (``9`` not
     ``9.0``), else one decimal. Non-numeric falls back to the raw value."""
@@ -443,11 +466,16 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
     locked = bool((f.get("metadata", {}) or {}).get("labels", {}).get("locked"))
     sev = str(r.get("severity", "info")).lower()
     variant = "compact" if compact else "full"
+    # F4.10 — the compact (Fix Actions) meta is {weaknessId} · {category}; the full
+    # (Full Report) meta is {weaknessId} · {type label} · {category label}.
+    if compact:
+        meta = f'{_e(r.get("weaknessId"))} · {_e(r.get("category"))}'
+    else:
+        meta = f'{_e(r.get("weaknessId"))} · {_e(r.get("weaknessType"))} · {_e(r.get("category"))}'
     head = (
         f'<div class="fhead"><div><h3 class="ftitle">{_e(r.get("weaknessId"))}: '
         f'{_e(r.get("title"))}</h3>'
-        f'<div class="fmeta">{_e(r.get("weaknessId"))} · {_e(r.get("weaknessType"))} · '
-        f'{_e(r.get("category"))}</div></div>'
+        f'<div class="fmeta">{meta}</div></div>'
         f"<div>{_pill(r)}</div></div>"
     )
     if locked:
@@ -487,7 +515,8 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
             if owner_chip:
                 chips.append(f'<span class="chip">Owner {_e(owner_chip)}</span>')
             parts.append(f'<div class="chips">{"".join(chips)}</div>')
-    if r.get("description"):
+    # F4.10 — the compact Fix Actions card has NO Details block (title + what to fix).
+    if not compact and r.get("description"):
         parts.append(f'<div class="block-label">Details</div><p>{_e(r.get("description"))}</p>')
     # F4.9 — the impact paragraph follows the description inside Details (full cards only).
     if not compact and r.get("impact"):
@@ -506,8 +535,12 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
         # F4.9 — references as a bulleted list of bold links with an external-link glyph.
         lis = "".join(_ref_li(x) for x in refs)
         parts.append(f'<div class="block-label">References</div><ul class="reflist">{lis}</ul>')
-    # Affected Asset table (DES-FR-13) — after References, before Proof.
-    parts.append(_affected_table(f.get("target"), r))
+    # Affected Asset — after References, before Proof. F4.10: compact (Fix Actions)
+    # renders a single bullet ``host (URL | PROTO / port)``; full renders the table.
+    if compact:
+        parts.append(_affected_bullet(f.get("target")))
+    else:
+        parts.append(_affected_table(f.get("target"), r))
     # Proof (REAL-RR-02 / TIER-ALL-06): evidence sentence + a mono key/value block
     # (matched at / extracted / method). Rendered whenever ANY evidence field is
     # present — never gated solely on the summary, and never the impact/description.
@@ -525,7 +558,8 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
         proof_parts.append(
             f'<p class="evref">Evidence against <span class="mono">{_e(proof_url)}</span></p>'
         )
-    if summary:
+    # F4.10 — the compact Fix Actions card carries no Proof block at all.
+    if not compact and summary:
         proof_parts.append(f"<p>{_e(summary)}</p>")
     if not compact:
         kv: list[str] = []
@@ -548,6 +582,7 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
         parts.append('<div class="block-label">Proof</div>')
         parts.extend(proof_parts)
     # Per-card compliance chips (F3.4): ``{id} · {name}`` grouped by framework.
+    # F4.10 — the compact Fix Actions card carries no compliance chips.
     fw = (f.get("classification", {}) or {}).get("frameworkMappings") or {}
 
     def _fw_chips(controls: list[dict[str, Any]]) -> str:
@@ -557,8 +592,8 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
             if isinstance(c, dict) and c.get("id")
         )
 
-    iso_chips = _fw_chips(fw.get("iso27001") or [])
-    soc_chips = _fw_chips(fw.get("soc2") or [])
+    iso_chips = _fw_chips(fw.get("iso27001") or []) if not compact else ""
+    soc_chips = _fw_chips(fw.get("soc2") or []) if not compact else ""
     if iso_chips or soc_chips:
         parts.append('<div class="block-label">Compliance Relevance</div>')
         if iso_chips:
@@ -570,8 +605,9 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
     owner = r.get("suggestedOwner") or rem.get("suggestedOwner")
     # F3.7 — "How to validate the fix" is a Full Surface deliverable only; the owner
     # is not paid detail and shows at every tier.
+    # F4.10 — the owner/validate box is part of the compact Fix Actions card too.
     validation = rem.get("validation") if tier == "valhalla" else None
-    if not compact and (owner or validation):
+    if owner or validation:
         validation_cell = (
             f"<div><b>How to validate the fix</b><br/>{_e(validation)}</div>" if validation else ""
         )

@@ -255,6 +255,11 @@ tr{break-inside:avoid;}
 .finding.full p{margin:0 0 8pt;}
 .finding.full .callout,.finding.full .ownerbox,.finding.full .proof,
 .finding.full .reflist,.finding.full table{break-inside:avoid;}
+/* F4.10 — the compact (Fix Actions) card keeps the boxed shell; its title is 13pt ink
+   (vs the full card's 12.5pt heading) and the Affected Asset is a single bullet. */
+.finding.compact .ftitle{font-size:13pt;color:var(--ink);}
+.assetlist{list-style:disc;margin:4pt 0 7pt 1.2em;padding:0;}
+.assetlist li{margin:2.5pt 0;font-size:9pt;}
 /* F4.9 — critical/high summary callout; the Details impact paragraph; bulleted,
    bold references with an external-link glyph. */
 .fcallout{margin:8pt 0;}
