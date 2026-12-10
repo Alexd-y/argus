@@ -1256,6 +1256,17 @@ async def _rgp_generate_formats(
     # N-times slower bundle. The per-format rows still guarantee every format is
     # emitted, exactly once each.
     for fmt in fmt_list:
+        # F1.8 — retire the legacy per-format customer generators behind an operator
+        # flag. When disabled, Midgard/Asgard skip the legacy core formats entirely:
+        # the Ragnarøk bundle (F1.2, stored just after this) is the sole customer
+        # deliverable and downloads serve its stored bytes. Valhalla is never skipped
+        # (its canonical-snapshot + companion CSVs are built from this path).
+        if (
+            not settings.report_legacy_customer_formats_enabled
+            and tier_str != "valhalla"
+            and fmt in ("pdf", "html", "json", "md", "csv")
+        ):
+            continue
         if fmt == "html":
             content = generate_html(
                 report_data,
@@ -1686,6 +1697,104 @@ def _build_bundle_email_attachments(
         return None
 
 
+def _email_attachment_filename(context: dict[str, Any], fmt: str, document: str) -> str:
+    """Client-facing F1.4 attachment name for a stored ``(format, document)`` object
+    (same mapping as the customer router's ``_bundle_object_name``)."""
+    from src.reports.ragnarok_bundle import bundle_filename
+
+    f = str(fmt or "").lower()
+    if f in ("pdf", "html"):
+        return bundle_filename(context, document, f)
+    if f == "csv":
+        return bundle_filename(context, "findings", "csv")
+    return bundle_filename(context, "report", f)  # json, md
+
+
+async def _stored_bundle_email_attachments(
+    session: AsyncSession,
+    *,
+    report_id: str,
+    tenant_id: str,
+    context: dict[str, Any],
+    cap: int,
+) -> list[dict[str, str]] | None:
+    """F1.3 — package the nine bundle files the pipeline already stored (3 PDFs +
+    one data ZIP of the 3 HTML + JSON/MD/CSV) as Resend base64 attachments, read
+    straight from object storage via ``download_by_key`` — no re-render.
+
+    Returns ``None`` (caller re-renders / degrades to links) when the stored set is
+    incomplete: fewer than nine rows, a missing blob, not exactly three PDFs, or an
+    over-cap encoded payload. Never raises."""
+    import base64
+    import io
+    import zipfile
+
+    try:
+        from src.storage.s3 import download_by_key
+
+        rows = list(
+            (
+                await session.execute(
+                    select(ReportObject).where(
+                        cast(ReportObject.report_id, String) == report_id,
+                        cast(ReportObject.tenant_id, String) == tenant_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(rows) < 9:
+            return None
+        pdfs: list[tuple[str, bytes]] = []
+        others: dict[str, bytes] = {}
+        for ro in rows:
+            key = getattr(ro, "object_key", None)
+            if not key:
+                return None
+            data = download_by_key(key)
+            if data is None:
+                return None
+            name = _email_attachment_filename(context, ro.format, ro.document or "full_report")
+            if str(ro.format).lower() == "pdf":
+                pdfs.append((name, data))
+            else:
+                others[name] = data
+        if len(pdfs) != 3:
+            return None
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in others.items():
+                zf.writestr(name, data)
+        buf.seek(0)
+        data_zip = buf.read()
+
+        from src.reports.ragnarok_bundle import bundle_filename
+
+        attachments: list[dict[str, str]] = []
+        total = 0
+        for name, data in pdfs:
+            enc = base64.b64encode(data).decode("ascii")
+            total += len(enc)
+            attachments.append({"filename": name, "content": enc})
+        enc_zip = base64.b64encode(data_zip).decode("ascii")
+        total += len(enc_zip)
+        attachments.append({"filename": bundle_filename(context, "data", "zip"), "content": enc_zip})
+        if total > cap:
+            logger.warning(
+                "report_email_attachments_too_large",
+                extra={"event": "report_email_attachments_too_large", "encoded_bytes": total},
+            )
+            return None
+        return attachments
+    except Exception:  # noqa: BLE001 — stored packaging is best-effort; fall back to render
+        logger.warning(
+            "report_email_attachments_stored_failed",
+            extra={"event": "report_email_attachments_stored_failed", "report_id": report_id},
+        )
+        return None
+
+
 async def _send_bundle_email_safe(
     session: AsyncSession,
     *,
@@ -1736,6 +1845,14 @@ async def _send_bundle_email_safe(
             await session.execute(select(_Report).where(cast(_Report.id, String) == report_id))
         ).scalar_one_or_none()
         meta = getattr(report, "report_metadata", None) or {}
+        # F1.7 — operator-generated bundles (admin generate-all / off-tier regenerate)
+        # carry report_metadata.operator=true and must NEVER email the scan owner.
+        if meta.get("operator"):
+            logger.info(
+                "report_email_skipped_operator_report",
+                extra={"event": "report_email_skipped_operator_report", "scan_id": scan_id},
+            )
+            return
         bundle_id = str(meta.get("bundle_id") or report_id)
         email_key = f"{_REPORT_EMAIL_OPTION_PREFIX}:{bundle_id}"
         opts = dict(getattr(scan, "options", None) or {})
@@ -1771,14 +1888,39 @@ async def _send_bundle_email_safe(
             scan_id=scan_id,
         )
 
-        attachments = _build_bundle_email_attachments(
-            report_data,
-            tier=tier,
-            domain=domain,
-            date=report_date,
-            entitled_tier=_entitled_tier(scan),
-            context=email_ctx,
-        )
+        # F1.3 — serve the bytes rendered ONCE at pipeline time: package the stored
+        # ReportObject blobs. Re-render only when the stored set is incomplete (old
+        # scans). The entitled-tier gate (never email a higher tier's content) is
+        # applied to both paths — the stored path guards here, the render path guards
+        # inside _build_bundle_email_attachments.
+        entitled = _entitled_tier(scan)
+        attachments: list[dict[str, str]] | None = None
+        if getattr(settings, "report_email_attachments_enabled", True) and (
+            entitled is None or str(tier).lower() == str(entitled).lower()
+        ):
+            cap = int(
+                getattr(
+                    settings,
+                    "report_email_attachment_max_bytes",
+                    _REPORT_EMAIL_ATTACHMENT_CAP_BYTES,
+                )
+            )
+            attachments = await _stored_bundle_email_attachments(
+                session,
+                report_id=report_id,
+                tenant_id=tenant_id,
+                context=email_ctx,
+                cap=cap,
+            )
+        if attachments is None:
+            attachments = _build_bundle_email_attachments(
+                report_data,
+                tier=tier,
+                domain=domain,
+                date=report_date,
+                entitled_tier=entitled,
+                context=email_ctx,
+            )
 
         await notify_report_bundle_ready(
             to_email=recipient,

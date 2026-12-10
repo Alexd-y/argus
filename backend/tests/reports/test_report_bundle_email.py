@@ -109,6 +109,20 @@ async def test_skips_placeholder_recipient() -> None:
         mock_send.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_skips_operator_report() -> None:
+    """F1.7 — a report tagged report_metadata.operator=true never emails the owner."""
+    scan = SimpleNamespace(id=_SCAN, tenant_id=_TENANT, email="owner@svalbard.ca", target_url="svalbard.ca", options={})
+    report = SimpleNamespace(report_metadata={"operator": True, "bundle_id": "bundle-op"})
+    session = _session(scan, report, added_opts={})
+    with patch("src.notifications.resend.notify_report_bundle_ready", new=AsyncMock()) as mock_send:
+        await _send_bundle_email_safe(
+            session, tenant_id=_TENANT, scan_id=_SCAN, report_id=_REPORT,
+            tier="valhalla", release_status="ready", report_data=_report_data(),
+        )
+        mock_send.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # §5.2 attachments: 3 PDFs + one data ZIP, size-gated, fail-soft to links-only
 # ---------------------------------------------------------------------------

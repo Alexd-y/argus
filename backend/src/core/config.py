@@ -1534,6 +1534,14 @@ class Settings(BaseSettings):
     # enforcing would block current reports. Operators who emit references can opt in.
     # Env: REPORT_REQUIRE_PROSE_REFERENCES
     report_require_prose_references: bool = False
+    # F1.8 — legacy per-format generators (generate_pdf/html/json/md/csv) on the
+    # customer tiers (Midgard/Asgard). The Ragnarøk nine-file bundle (F1.2) is now
+    # the sole customer deliverable and downloads serve its stored bytes; the legacy
+    # single-file objects only duplicate those full_report rows. Kept TRUE for one
+    # release (no behaviour change) so an operator can disable them before the code
+    # is deleted; Valhalla is never gated here (its canonical/companion CSVs depend
+    # on this path). Env: REPORT_LEGACY_CUSTOMER_FORMATS_ENABLED
+    report_legacy_customer_formats_enabled: bool = True
     # VA-007 — after vuln findings, exploitation phase may enqueue Celery sqlmap (policy + approval)
     va_exploit_aggressive_enabled: bool = False
     # ── Self-hosted stack feature flags (PROMPT-selfhosted-stack-DETAILED Part IV) ──
