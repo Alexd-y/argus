@@ -940,6 +940,15 @@ class ReportObject(Base):
     """Report object — report artifacts in MinIO (PDF, HTML, etc.)."""
 
     __tablename__ = "report_objects"
+    __table_args__ = (
+        # F1.2 — one stored object per (report_id, format, document); the three
+        # customer documents no longer collapse on a shared (report_id, format).
+        # Mirrors Alembic migration 085.
+        UniqueConstraint(
+            "report_id", "format", "document",
+            name="uq_report_objects_report_format_document",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     tenant_id: Mapped[str] = mapped_column(

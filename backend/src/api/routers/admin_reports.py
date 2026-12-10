@@ -402,6 +402,10 @@ async def admin_download_report(
     report_id: str,
     format: str,
     tenant_id: UUID = Query(..., description="Tenant UUID"),
+    document: str | None = Query(
+        None,
+        description="fix_actions|executive_summary|full_report (required for pdf/html)",
+    ),
     _: None = Depends(require_admin),
     role: str = Depends(_admin_role_dep),
     role_tenant: str | None = Depends(_admin_tenant_dep),
@@ -415,6 +419,24 @@ async def admin_download_report(
 
     if not report_id or len(report_id) > 36:
         raise HTTPException(status_code=422, detail="Invalid report_id")
+
+    # F1.7 — a (format, document) object is unique; without ``document`` a pdf/html
+    # ``.limit(1)`` returned an arbitrary one of the three documents.
+    fmt = format.lower()
+    doc = (document or "").strip().lower()
+    if fmt in ("pdf", "html"):
+        from src.reports.bundle_enqueue import REPORT_DOCUMENTS
+
+        if doc not in REPORT_DOCUMENTS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "document is required for pdf/html: "
+                    "fix_actions|executive_summary|full_report"
+                ),
+            )
+    else:
+        doc = doc or "full_report"
 
     async with async_session_factory() as session:
         await set_session_tenant(session, effective_tenant or query_tid)
@@ -435,7 +457,9 @@ async def admin_download_report(
                 .where(
                     cast(ReportObject.report_id, String) == report_id,
                     ReportObject.format == format,
+                    ReportObject.document == doc,
                 )
+                .order_by(desc(ReportObject.created_at))
                 .limit(1)
             )
         ).scalar_one_or_none()
@@ -443,7 +467,7 @@ async def admin_download_report(
         if not obj:
             raise HTTPException(
                 status_code=404,
-                detail=f"No artifact found for format '{format}'",
+                detail=f"No artifact found for format '{format}' document '{doc}'",
             )
 
     try:

@@ -352,6 +352,28 @@ async def enqueue_generate_all_bundle(
     # tier" operator tool may pass an explicit ``tiers`` list to override this.
     selected_tiers = list(tiers) if tiers is not None else list(report_tiers_for_scan(scan))
 
+    # F1.5 — seed the customer bundle row(s) with the finalize anchor's
+    # summary/technologies so the row carries real severity counts and the web
+    # summary is right even before the render pipeline finishes.
+    anchor_summary: dict[str, Any] = {}
+    anchor_tech: Any = None
+    try:
+        anchor_rows = (
+            await session.execute(
+                select(ReportModel).where(
+                    cast(ReportModel.scan_id, String) == scan_id,
+                    cast(ReportModel.tenant_id, String) == tenant_id,
+                )
+            )
+        ).scalars().all()
+        for r in anchor_rows:
+            if (r.report_metadata or {}).get("role") == "anchor":
+                anchor_summary = dict(r.summary or {})
+                anchor_tech = r.technologies
+                break
+    except Exception:  # noqa: BLE001 — seeding is best-effort; the pipeline recomputes
+        logger.debug("bundle_anchor_summary_copy_failed", exc_info=True)
+
     report_ids: list[str] = []
     meta_extra = "post_scan_complete" if set_post_scan_idempotency_flag else None
     for tier in selected_tiers:
@@ -383,8 +405,8 @@ async def enqueue_generate_all_bundle(
                 document="full_report",
                 generation_status="pending",
                 requested_formats=tier_formats,
-                summary={},
-                technologies=None,
+                summary=dict(anchor_summary),
+                technologies=anchor_tech,
                 report_metadata=md,
             )
         )

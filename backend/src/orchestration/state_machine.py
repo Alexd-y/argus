@@ -987,6 +987,10 @@ async def _persist_report_and_findings(
             "wstg": report_dict.get("wstg"),
         },
         technologies=technologies if technologies else None,
+        # F1.5 — the finalize "anchor" row holds the scan's summary/findings but is
+        # not a customer deliverable; tag it so listings and selection skip it and
+        # prefer the generate-all bundle row(s).
+        report_metadata={"role": "anchor"},
     )
     session.add(report)
     await session.flush()

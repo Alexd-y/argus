@@ -1353,13 +1353,17 @@ async def get_scan_report(
         )
 
         async def _newest_report(*extra_where: Any) -> ReportModel | None:
+            # F1.5 — prefer the customer bundle row; skip the finalize "anchor"
+            # row (report_metadata.role == "anchor") which carries no deliverable.
             stmt = (
                 select(ReportModel)
                 .where(*base_where, *extra_where)
                 .order_by(desc(ReportModel.created_at))
-                .limit(1)
+                .limit(10)
             )
-            return (await session.execute(stmt)).scalar_one_or_none()
+            rows = list((await session.execute(stmt)).scalars().all())
+            non_anchor = [r for r in rows if (r.report_metadata or {}).get("role") != "anchor"]
+            return (non_anchor or rows)[0] if rows else None
 
         async def _newest_report_with_artifact(
             prefer_requested_tier: bool,
@@ -1482,14 +1486,19 @@ async def get_scan_report_bundle(
         )
 
         async def _newest_bundle_report(*extra_where: Any) -> ReportModel | None:
-            return (
-                await session.execute(
-                    select(ReportModel)
-                    .where(*base_where, *extra_where)
-                    .order_by(desc(ReportModel.created_at))
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
+            # F1.5 — skip the finalize "anchor" row; it has no bundle objects.
+            rows = list(
+                (
+                    await session.execute(
+                        select(ReportModel)
+                        .where(*base_where, *extra_where)
+                        .order_by(desc(ReportModel.created_at))
+                        .limit(10)
+                    )
+                ).scalars().all()
+            )
+            non_anchor = [r for r in rows if (r.report_metadata or {}).get("role") != "anchor"]
+            return (non_anchor or rows)[0] if rows else None
 
         # 1) the entitled tier (any status — draft Valhalla renders on demand)
         report = await _newest_bundle_report(ReportModel.tier == entitled_tier)

@@ -175,6 +175,82 @@ def _attachment_content_disposition(filename: str) -> str:
     return f"attachment; filename=\"{safe_ascii}\"; filename*=UTF-8''{encoded}"
 
 
+def _bundle_object_media(fmt: str) -> str:
+    """Media type for a stored Ragnarøk bundle object, matching the on-demand render."""
+    return {
+        "pdf": "application/pdf",
+        "html": "text/html; charset=utf-8",
+        "json": "application/json",
+        "md": "text/markdown; charset=utf-8",
+        "csv": "text/csv; charset=utf-8",
+    }.get(fmt, CONTENT_TYPES.get(fmt, "application/octet-stream"))
+
+
+def _bundle_object_name(ctx: dict, fmt: str, document: str) -> str:
+    """F1.4 client-facing filename for a (format, document) bundle object."""
+    if fmt in ("pdf", "html"):
+        return _bundle_filename(ctx, document, fmt)
+    if fmt == "csv":
+        return _bundle_filename(ctx, "findings", "csv")
+    return _bundle_filename(ctx, "report", fmt)  # json, md
+
+
+async def _serve_stored_bundle_object(
+    session,
+    *,
+    report,
+    report_id: str,
+    tenant_id: str,
+    fmt: str,
+    document: str,
+    tier_str: str,
+    scan_id: str | None,
+    redirect: bool,
+):
+    """Serve the stored ``(format, document)`` ``ReportObject`` bytes rendered once
+    at pipeline time (F1.3 / rule 2). Returns a response, or ``None`` to fall back
+    to an on-demand render when nothing is stored for this scan (old scans).
+
+    Best-effort: any lookup/storage error returns ``None`` so the caller renders
+    on demand (F6 will make the stored bytes authoritative and fail-closed)."""
+    try:
+        ro = (
+            await session.execute(
+                select(ReportObject)
+                .where(
+                    cast(ReportObject.report_id, String) == report_id,
+                    ReportObject.format == fmt,
+                    ReportObject.document == document,
+                    cast(ReportObject.tenant_id, String) == tenant_id,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if ro is None or not getattr(ro, "object_key", None):
+            return None
+        # Lightweight context (no render) just for the F1.4 Content-Disposition name.
+        ctx = await build_ragnarok_context(session, report=report, tier=tier_str, scan_id=scan_id)
+        disp = _bundle_object_name(ctx, fmt, document)
+        if redirect:
+            url = get_presigned_url_by_key(ro.object_key, expires_in=7 * 24 * 3600)
+            if url:
+                return RedirectResponse(url=url, status_code=302)
+        data = download_by_key(ro.object_key)
+        if data is None:
+            return None
+        return StreamingResponse(
+            io.BytesIO(data),
+            media_type=_bundle_object_media(fmt),
+            headers={"Content-Disposition": _attachment_content_disposition(disp)},
+        )
+    except Exception:  # noqa: BLE001 — stored-serve is an optimization; render on error
+        logger.warning(
+            "ragnarok_stored_serve_failed",
+            extra={"report_id": report_id, "format": fmt, "document": document},
+        )
+        return None
+
+
 def _report_to_summary(report: Report) -> ReportSummary:
     """Build ReportSummary from Report.summary JSONB."""
     s = dict(report.summary or {})
@@ -234,9 +310,15 @@ def _findings_to_schema(findings: list[FindingModel]) -> list[Finding]:
 )
 async def list_reports(
     target: str | None = Query(None, description="Filter by target URL"),
+    scan_id: str | None = Query(None, description="Filter by scan id (F1.5 — resolve a scan's report)"),
     tenant_id: str = Depends(get_current_tenant_id),
 ) -> list[ReportListResponse]:
-    """List reports. Filtered by tenant (IDOR-safe). Optional filter by target."""
+    """List reports. Filtered by tenant (IDOR-safe). Optional filter by target or scan.
+
+    The finalize "anchor" row (``report_metadata.role == 'anchor'``) is never a
+    customer deliverable and is excluded (F1.5) — so the newest listed row for a
+    scan/target is the generate-all bundle row.
+    """
     async with async_session_factory() as session:
         await set_session_tenant(session, tenant_id)
         q = (
@@ -244,10 +326,15 @@ async def list_reports(
             .where(cast(Report.tenant_id, String) == tenant_id)
             .order_by(Report.created_at.desc())
         )
+        if scan_id:
+            q = q.where(cast(Report.scan_id, String) == scan_id)
         if target:
             q = q.where(Report.target == target)
         result = await session.execute(q)
-        reports = list(result.scalars().all())
+        reports = [
+            r for r in result.scalars().all()
+            if (r.report_metadata or {}).get("role") != "anchor"
+        ]
 
         # Frontend historically passed host-only (?target=example.com) while Report.target is full URL.
         if target and not reports:
@@ -263,6 +350,7 @@ async def list_reports(
                     r
                     for r in result2.scalars().all()
                     if _hostname_from_target_string(r.target or "") == want_host
+                    and (r.report_metadata or {}).get("role") != "anchor"
                 ]
 
         if not reports:
@@ -445,6 +533,23 @@ async def download_report(
                     status_code=400,
                     detail="Report export is unavailable: no scan linked to this report.",
                 )
+            # F1.3 (rule 2) — serve the bytes rendered once by the pipeline; only
+            # fall back to an on-demand render when nothing is stored for this scan
+            # (scans predating the store, or an explicit ?regenerate=true).
+            if not regenerate:
+                stored = await _serve_stored_bundle_object(
+                    session,
+                    report=report,
+                    report_id=report_id,
+                    tenant_id=str(tenant_id),
+                    fmt=fmt,
+                    document=doc,
+                    tier_str=tier_str,
+                    scan_id=effective_scan_id,
+                    redirect=redirect,
+                )
+                if stored is not None:
+                    return stored
             try:
                 rd, jctx = await build_report_export_payload(
                     session,
@@ -453,7 +558,7 @@ async def download_report(
                     scan_id=effective_scan_id,
                     tier=tier_str,
                     include_minio=True,
-                    sync_ai=True,
+                    sync_ai=False,
                 )
                 projected = _classify_for_tier(rd, _ReportTier(tier_str))
                 # F1.1 — one context builder (client name, dates, hosts, brand,
@@ -711,38 +816,69 @@ async def download_report_bundle(
         )
         if not effective_scan_id:
             raise HTTPException(status_code=400, detail="No scan linked to this report.")
+        _BUNDLE_FORMATS = ("pdf", "html", "json", "md", "csv")
+        files: dict[str, bytes] = {}
+        ctx: dict | None = None
+        # F1.3 (rule 2) — assemble the ZIP from the stored, once-rendered objects.
         try:
-            rd, jctx = await build_report_export_payload(
-                session, tenant_id=tenant_id, report_id=report_id,
-                scan_id=effective_scan_id, tier=tier_str, include_minio=True, sync_ai=True,
+            stored_rows = (
+                await session.execute(
+                    select(ReportObject).where(
+                        cast(ReportObject.report_id, String) == report_id,
+                        cast(ReportObject.tenant_id, String) == tenant_id,
+                        ReportObject.format.in_(_BUNDLE_FORMATS),
+                    )
+                )
+            ).scalars().all()
+            valid = [r for r in stored_rows if r.object_key]
+            if len(valid) >= 9:
+                ctx = await build_ragnarok_context(
+                    session, report=report, tier=tier_str, scan_id=effective_scan_id
+                )
+                for ro in valid:
+                    data = download_by_key(ro.object_key)
+                    if data is not None:
+                        files[_bundle_object_name(ctx, ro.format, ro.document or "full_report")] = data
+        except Exception:  # noqa: BLE001 — stored read is best-effort; fall back to render
+            logger.warning(
+                "ragnarok_bundle_stored_read_failed", extra={"report_id": report_id}
             )
-            projected = _classify_for_tier(rd, _ReportTier(tier_str))
-            # F1.1 — one shared context drives cover meta, brand and filenames.
-            ctx = await build_ragnarok_context(
-                session,
-                report=report,
-                report_data=rd,
-                template_context=jctx,
-                tier=tier_str,
-                scan_id=effective_scan_id,
-            )
-            domain = ctx.get("domain") or str(report.target or "report")
-            date = (report.created_at.date().isoformat() if report.created_at else "")
-            files = _render_ragnarok_bundle(
-                projected, tier=tier_str, domain=domain, date=date, context=ctx
-            )
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("ragnarok_bundle_failed", extra={"report_id": report_id})
-            raise HTTPException(status_code=503, detail="Report bundle is temporarily unavailable.") from None
+            files = {}
+        # Rule 3: a nine-file ZIP never contains six — if the stored set is
+        # incomplete (old scans, a failed object), render the whole bundle fresh.
+        if len(files) < 9:
+            try:
+                rd, jctx = await build_report_export_payload(
+                    session, tenant_id=tenant_id, report_id=report_id,
+                    scan_id=effective_scan_id, tier=tier_str, include_minio=True, sync_ai=False,
+                )
+                projected = _classify_for_tier(rd, _ReportTier(tier_str))
+                # F1.1 — one shared context drives cover meta, brand and filenames.
+                ctx = await build_ragnarok_context(
+                    session,
+                    report=report,
+                    report_data=rd,
+                    template_context=jctx,
+                    tier=tier_str,
+                    scan_id=effective_scan_id,
+                )
+                domain = ctx.get("domain") or str(report.target or "report")
+                date = (report.created_at.date().isoformat() if report.created_at else "")
+                files = _render_ragnarok_bundle(
+                    projected, tier=tier_str, domain=domain, date=date, context=ctx
+                )
+            except HTTPException:
+                raise
+            except Exception:
+                logger.exception("ragnarok_bundle_failed", extra={"report_id": report_id})
+                raise HTTPException(status_code=503, detail="Report bundle is temporarily unavailable.") from None
+        zip_name = _bundle_filename(ctx or {}, "bundle", "zip")
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for name, data in files.items():
             zf.writestr(name, data)
     buf.seek(0)
-    zip_name = _bundle_filename(ctx, "bundle", "zip")
     return StreamingResponse(
         io.BytesIO(buf.read()),
         media_type="application/zip",

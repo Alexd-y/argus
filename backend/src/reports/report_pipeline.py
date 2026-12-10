@@ -665,19 +665,25 @@ async def _upsert_report_object(
     fmt: str,
     object_key: str,
     size_bytes: int,
+    document: str = "full_report",
 ) -> None:
-    """One row per (report_id, format): overwrite object_key and size.
+    """One row per (report_id, format, document): overwrite object_key and size.
 
-    Tolerant of pre-existing duplicates: there is no unique constraint on
-    (report_id, format), so a race or a prior double-write can leave more than one
-    row — ``scalar_one_or_none`` would then raise ``MultipleResultsFound`` and abort
-    the whole canonical bundle (observed as ``canonical_snapshot_llm_merge_failed`` →
-    "no PDF"). Update the first row, collapse any extras, so the invariant self-heals.
+    F1.2 split: the three customer documents (fix_actions / executive_summary /
+    full_report) share a ``(report_id, format)`` for pdf/html and must not collapse
+    into one row — so the match key includes ``document``. Machine formats
+    (json/md/csv/xml) keep ``document='full_report'``.
+
+    Tolerant of pre-existing duplicates: a race or a prior double-write can leave
+    more than one row for the same key, so update the first and collapse the extras
+    (the invariant self-heals even before the unique index of migration 085 lands).
     """
+    doc = (document or "full_report").strip() or "full_report"
     result = await session.execute(
         select(ReportObject).where(
             cast(ReportObject.report_id, String) == report_id,
             ReportObject.format == fmt,
+            ReportObject.document == doc,
         )
     )
     rows = list(result.scalars().all())
@@ -687,6 +693,7 @@ async def _upsert_report_object(
         existing.size_bytes = size_bytes
         existing.scan_id = scan_id
         existing.tenant_id = tenant_id
+        existing.document = doc
         for extra in rows[1:]:
             await session.delete(extra)
     else:
@@ -698,6 +705,7 @@ async def _upsert_report_object(
                 format=fmt,
                 object_key=object_key,
                 size_bytes=size_bytes,
+                document=doc,
             )
         )
 
@@ -1390,6 +1398,115 @@ async def _rgp_generate_formats(
     return (vfmt,)
 
 
+async def _rgp_store_ragnarok_bundle(
+    session: AsyncSession,
+    *,
+    built: Any,
+    report: Any,
+    report_data: Any,
+    report_id: str,
+    scan_id: str,
+    tenant_id: str,
+    tier_str: str,
+) -> dict[str, Any]:
+    """Render the nine-file Ragnarøk customer bundle ONCE and store each file as
+    its own ``(format, document)`` ``ReportObject`` (F1.2 / rule 2 render-once).
+
+    The customer download/bundle/email paths then serve these stored bytes
+    instead of re-rendering per request. Additive + fail-soft: a failure here is
+    logged and never aborts the pipeline (the download path keeps an on-demand
+    fallback for old scans); F6 turns the nine-pair completeness into a
+    fail-closed release gate. Writes ``report_metadata['documents']`` (per-file
+    document/format/filename/bytes/pages/object_key) for the web manifest (F8.2).
+
+    Returns ``{'documents': [...], 'pairs': [(fmt, doc), ...]}``.
+    """
+    try:
+        from src.reports.ragnarok_bundle import render_ragnarok_bundle_objects
+        from src.reports.ragnarok_context import build_ragnarok_context
+        from src.reports.report_bundle import ReportTier
+        from src.reports.tier_classifier import classify_for_tier
+        from src.services.reporting import normalize_report_tier
+        from src.storage.s3 import upload_report_artifact
+
+        norm = normalize_report_tier(tier_str)
+        projected = classify_for_tier(report_data, ReportTier(norm))
+        ctx = await build_ragnarok_context(
+            session,
+            report=report,
+            report_data=report_data,
+            template_context=built.template_context,
+            tier=norm,
+            scan_id=scan_id,
+        )
+        objects = render_ragnarok_bundle_objects(projected, tier=norm, context=ctx)
+        docs_meta: list[dict[str, Any]] = []
+        pairs: list[tuple[str, str]] = []
+        for obj in objects:
+            key = upload_report_artifact(
+                tenant_id,
+                scan_id,
+                norm,
+                report_id,
+                obj.format,
+                obj.data,
+                content_type=CONTENT_TYPES.get(obj.format, "application/octet-stream"),
+                document=obj.document,
+            )
+            if not key:
+                logger.warning(
+                    "ragnarok_bundle_object_store_skipped",
+                    extra={
+                        "event": "ragnarok_bundle_object_store_skipped",
+                        "report_id": report_id,
+                        "format": obj.format,
+                        "document": obj.document,
+                    },
+                )
+                continue
+            await _upsert_report_object(
+                session,
+                tenant_id=tenant_id,
+                scan_id=scan_id,
+                report_id=report_id,
+                fmt=obj.format,
+                object_key=key,
+                size_bytes=len(obj.data),
+                document=obj.document,
+            )
+            pairs.append((obj.format, obj.document))
+            docs_meta.append(
+                {
+                    "document": obj.document,
+                    "format": obj.format,
+                    "filename": obj.filename,
+                    "bytes": len(obj.data),
+                    "pages": obj.pages,
+                    "object_key": key,
+                }
+            )
+        if docs_meta:
+            merged = dict(report.report_metadata or {})
+            merged["documents"] = docs_meta
+            await session.execute(
+                update(Report)
+                .where(cast(Report.id, String) == report_id)
+                .values(report_metadata=merged)
+            )
+        return {"documents": docs_meta, "pairs": pairs}
+    except Exception:  # noqa: BLE001 — additive store must not break the pipeline (F6 gates it)
+        logger.warning(
+            "ragnarok_bundle_store_failed",
+            extra={
+                "event": "ragnarok_bundle_store_failed",
+                "report_id": report_id,
+                "tier": tier_str,
+            },
+            exc_info=True,
+        )
+        return {"documents": [], "pairs": []}
+
+
 def _align_valhalla_wstg_display(
     report_data: Any,
     template_context: dict[str, Any] | None,
@@ -1872,6 +1989,30 @@ async def run_generate_report_pipeline(
             tenant_pdf_format,
             tier_str,
             upload,
+        )
+
+        # F1.2 (rule 2) — render the nine-file Ragnarøk customer bundle ONCE and
+        # store it as (format, document) objects so downloads serve stored bytes.
+        # Additive + fail-soft here; F6 will make the nine-pair completeness a
+        # fail-closed release gate.
+        ragnarok_bundle_meta = await _rgp_store_ragnarok_bundle(
+            session,
+            built=built,
+            report=report,
+            report_data=report_data,
+            report_id=report_id,
+            scan_id=scan_id,
+            tenant_id=tenant_id,
+            tier_str=tier_str,
+        )
+        logger.info(
+            "ragnarok_bundle_stored",
+            extra={
+                "event": "ragnarok_bundle_stored",
+                "report_id": report_id,
+                "tier": tier_str,
+                "stored_pairs": len(ragnarok_bundle_meta.get("pairs") or []),
+            },
         )
 
         # R7 — canonical immutable snapshot: emit JSON/MD/XML(/PDF) companion
