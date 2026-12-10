@@ -230,8 +230,9 @@ svg text{font-family:var(--font);}
 /* Tables ----------------------------------------------------------------- */
 table{width:100%;border-collapse:collapse;font-size:var(--fs-table);margin:9pt 0;}
 th{background:var(--panel-2);text-align:left;font-weight:700;color:var(--ink-2);
-  padding:6.5pt 9pt;border-bottom:1.5px solid var(--line);font-size:var(--fs-th);text-transform:uppercase;letter-spacing:.05em;}
-td{padding:6.5pt 9pt;border-bottom:1px solid var(--line);vertical-align:top;}
+  padding:5pt 9pt;border-bottom:1.5px solid var(--line);font-size:var(--fs-th);text-transform:uppercase;letter-spacing:.05em;}
+/* F4.5 — denser table rows (as in the reference) keep multi-row tables within budget. */
+td{padding:5pt 9pt;border-bottom:1px solid var(--line);vertical-align:top;}
 tbody tr:last-child td{border-bottom:none;}
 td .z,td.z{color:var(--muted);}
 /* F4.7 — the header row repeats on every page a table spans; rows never split. */
@@ -322,6 +323,14 @@ ul.cols2 li{break-inside:avoid;}
 .endmark{margin-top:12pt;color:var(--muted);font-size:8pt;}
 
 /* TOC / sections --------------------------------------------------------- */
+/* F4.5 — roadmap-section density: tight list rows keep the three horizons inside
+   the Executive-Summary page budget. */
+.roadmap ul{list-style:disc;margin:3pt 0 9pt 1.2em;padding:0;}
+.roadmap li{margin:1.4pt 0;font-size:9pt;line-height:1.36;}
+.roadmap h3{margin:11pt 0 4pt;break-after:avoid;}
+.roadmap h3 .chip{margin-left:2pt;}
+.roadmap>p{margin:0 0 5pt;}
+
 .toc{list-style:none;margin:8pt 0;padding:0;}
 .toc li{margin:4pt 0;border-bottom:1px dotted var(--line);padding-bottom:3pt;}
 .toc .pg{float:right;color:var(--muted);}

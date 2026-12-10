@@ -989,7 +989,10 @@ def _roadmap_body(roadmap: dict[str, Any]) -> str:
     """Remediation Roadmap (§F3.6, Full Surface): Now / 30d / 90d buckets, each with its
     count, owners and ``{weaknessId}: {title}`` items."""
     buckets = (roadmap or {}).get("buckets") or []
-    parts: list[str] = [f"<p>{_e(_ROADMAP_INTRO)}</p>"]
+    # F4.5 — the roadmap is the longest Executive-Summary section; the ``.roadmap``
+    # wrapper tightens its list density so the three horizons stay within the page
+    # budget without touching the SSIM-measured pages 1-2.
+    parts: list[str] = [f'<div class="roadmap"><p>{_e(_ROADMAP_INTRO)}</p>']
     for b in buckets:
         owners = ", ".join(b.get("owners") or []) or "—"
         parts.append(
@@ -1006,6 +1009,7 @@ def _roadmap_body(roadmap: dict[str, Any]) -> str:
             )
             + "</ul>"
         )
+    parts.append("</div>")
     return "".join(parts)
 
 
