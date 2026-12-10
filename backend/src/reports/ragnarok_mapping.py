@@ -736,29 +736,44 @@ def _compose_evidence_summary(
     sentence, the response snippet and tool-output excerpts are deep proof — they are
     withheld so no raw HTTP material reaches the Overview/Continuous customer bytes.
     """
+    text: str | None = None
     rec = poc.get("observed_record") or poc.get("record")
     if rec:
-        return _truncate(f"Observed record: {str(rec).strip()}", 300)
-    if raw_ok:
+        text = f"Observed record: {str(rec).strip()}"
+    elif raw_ok and poc.get("request") and poc.get("response"):
         req, resp = poc.get("request"), poc.get("response")
         tool = poc.get("tool") or _field(finding, "tool_name", None)
-        if req and resp:
-            sentence = f"{str(req).strip()} returned {str(resp).strip()}"
-            return _truncate(f"{sentence} ({tool})" if tool else sentence, 300)
-    # ``response_snippet`` is a slice of the raw response — Full-Report-only;
-    # ``observation`` / ``summary`` are parsed/descriptive and safe at every tier.
-    keys = ("response_snippet", "observation", "summary") if raw_ok else ("observation", "summary")
-    for key in keys:
-        val = poc.get(key)
-        if val:
-            return _truncate(str(val).strip(), 300)
-    if raw_ok:
-        excerpt = _field(finding, "tool_output_excerpt", None) or _field(
-            finding, "exploit_summary", None
+        sentence = f"{str(req).strip()} returned {str(resp).strip()}"
+        text = f"{sentence} ({tool})" if tool else sentence
+    else:
+        # ``response_snippet`` is a slice of the raw response — Full-Report-only;
+        # ``observation`` / ``summary`` are parsed/descriptive and safe at every tier.
+        keys = (
+            ("response_snippet", "observation", "summary")
+            if raw_ok
+            else ("observation", "summary")
         )
-        if excerpt:
-            return _truncate(str(excerpt).strip(), 300)
-    return None
+        for key in keys:
+            val = poc.get(key)
+            if val:
+                text = str(val).strip()
+                break
+        if text is None and raw_ok:
+            excerpt = _field(finding, "tool_output_excerpt", None) or _field(
+                finding, "exploit_summary", None
+            )
+            if excerpt:
+                text = str(excerpt).strip()
+    if not text:
+        return None
+    # SEC-REDACT-EVID — scrub any secret from the COMPOSED string itself, idempotently.
+    # The projection redact set already scrubs the string PoC keys this reads, but this
+    # closes the residual gap for a non-string / dict PoC value (which the projection
+    # skips and we stringify here) and for any direct, non-projected call of the mapper.
+    # Lazy import keeps ``ragnarok_mapping`` free of a renderer import cycle.
+    from src.reports.renderers._redact import redact_evidence_text
+
+    return _truncate(redact_evidence_text(text) or text, 300)
 
 
 def finding_evidence(

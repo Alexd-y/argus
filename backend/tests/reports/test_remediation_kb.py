@@ -202,6 +202,30 @@ def test_evidence_summary_none_when_no_poc_fields() -> None:
     assert e["summary"] is None  # never falls back to description/impact
 
 
+def test_evidence_summary_redacts_secret_on_direct_call() -> None:
+    """SEC-REDACT-EVID — the mapper scrubs secrets from the COMPOSED summary itself,
+    so even a direct (non-projected) call cannot surface a token sitting in a PoC
+    text field the summary reads."""
+    f = {
+        "title": "x",
+        "proof_of_concept": {
+            "response_snippet": "Authorization: Bearer SENTINELTOKENVALUE12345",
+        },
+    }
+    e = rm.finding_evidence(f)  # raw_ok defaults True → response_snippet is read
+    assert "SENTINELTOKENVALUE12345" not in (e["summary"] or "")
+    assert "[REDACTED]" in (e["summary"] or "")
+
+
+def test_evidence_summary_does_not_over_redact_dmarc_record() -> None:
+    """The redaction of the composed summary is idempotent and conservative: a benign
+    DMARC observed_record (``p=none`` is not a sensitive param) passes through intact."""
+    e = rm.finding_evidence(
+        {"title": "x", "proof_of_concept": {"observed_record": "v=DMARC1;p=none"}}
+    )
+    assert e["summary"] == "Observed record: v=DMARC1;p=none"
+
+
 # --------------------------------------------------------------------------- #
 # text helpers
 # --------------------------------------------------------------------------- #

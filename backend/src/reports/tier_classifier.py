@@ -79,11 +79,15 @@ _POC_REDACT_KEYS: Final[tuple[str, ...]] = (
     "record",
     "response_snippet",
     "observation",
+    "summary",
 )
 _FINDING_REDACT_FIELDS: Final[tuple[str, ...]] = (
     "raw_request",
     "raw_response",
     "tool_output_excerpt",
+    # SEC-REDACT-EVID — read into the Full-Report evidence summary (raw_ok-gated);
+    # scrubbed here so a secret in the exploit note never reaches the rendered summary.
+    "exploit_summary",
     # F2 / SEC-REDACT-URL — affected_endpoint feeds the card's Affected Asset line,
     # matchedAt and the CSV endpoint column; affected_asset can hold a URL via the
     # PoC ``host`` fallback. Both may carry credentials in the URL; redact at
