@@ -19,6 +19,7 @@ from src.reports.ragnarok_sections import (
     KIND_COMPLIANCE,
     KIND_DARK_WEB,
     KIND_EXECUTIVE_SUMMARY,
+    KIND_EXPOSED_IDENTITIES,
     KIND_TI_DNS,
     KIND_TI_DOMAIN,
     KIND_TI_EMAIL_AUTH,
@@ -279,36 +280,84 @@ def _md_compliance_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: A
     return out
 
 
-def _md_dark_web_body(doc: dict[str, Any], tier: str) -> list[str]:
+_DARK_WEB_CALLOUT = (
+    "Exposed credentials should be rotated and the affected accounts forced to "
+    "re-authenticate. Monitoring is advisory: absence of a hit is not proof an identity "
+    "is uncompromised."
+)
+
+
+def _dw_identity_sentence(s: dict[str, Any]) -> str:
+    accounts = s.get("accounts") or 0
+    sources = s.get("sources") or 0
+    plaintext = s.get("plaintext") or 0
+    hashed = s.get("hashed") or 0
+    return (
+        f"{accounts} exposed identit{'y' if accounts == 1 else 'ies'} observed across "
+        f"{sources} source(s): {plaintext} with a plaintext secret, {hashed} hashed."
+    )
+
+
+def _md_exposed_identities_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: ARG001
+    """§1.3 Exposed Identities (Executive Summary): sentence + top-5 identity rows."""
     dw = doc.get("darkWeb") or {}
-    # DES-ES-14 / TIER-ASG-03 — the Secret column is Full Surface only.
+    s = dw.get("summary") or {}
+    out = [_dw_identity_sentence(s), ""]
+    top = (dw.get("exposures") or [])[:5]
+    if top:
+        out.append("| Identity | Source | Severity |")
+        out.append("| --- | --- | --- |")
+        for e in top:
+            out.append(
+                f"| {_esc_inline(e.get('identity') or '—')} | {_esc_inline(e.get('source') or '—')} "
+                f"| {_esc_inline(e.get('severity') or '—')} |"
+            )
+        out.append("")
+    return out
+
+
+def _md_dark_web_body(doc: dict[str, Any], tier: str) -> list[str]:
+    """Full Report Dark-Web Exposures: KPI sentence + full table (ID · Identity · Source
+    · Date · [Secret] · Exposed · Severity) + callout. Secret column is Full Surface
+    only. Identity/source/secret are external data → escaped with ``_esc_inline``."""
+    dw = doc.get("darkWeb") or {}
     show_secret = (tier or "").strip().lower() == "valhalla"
     s = dw.get("summary") or {}
     out = [
-        f"Monitored `{_esc(dw.get('query'))}` — "
-        f"{s.get('accounts') or 0} account(s), {s.get('plaintext') or 0} plaintext, "
-        f"{s.get('hashed') or 0} hashed.",
+        f"Monitored {_esc_inline(dw.get('query'))} — " + _dw_identity_sentence(s),
         "",
     ]
     exposures = dw.get("exposures") or []
     if exposures:
         if show_secret:
-            out.append("| Identity | Source | Kind | Secret (redacted) | Severity |")
-            out.append("| --- | --- | --- | --- | --- |")
-            for e in exposures:
-                out.append(
-                    f"| {_esc(e.get('identity'))} | {_esc(e.get('source'))} | {_esc(e.get('secretKind'))} "
-                    f"| `{_esc(e.get('secret'))}` | {_esc(e.get('severity'))} |"
-                )
+            out.append("| ID | Identity | Source | Date | Secret (redacted) | Exposed | Severity |")
+            out.append("| --- | --- | --- | --- | --- | --- | --- |")
         else:
-            out.append("| Identity | Source | Kind | Severity |")
-            out.append("| --- | --- | --- | --- |")
-            for e in exposures:
-                out.append(
-                    f"| {_esc(e.get('identity'))} | {_esc(e.get('source'))} | {_esc(e.get('secretKind'))} "
-                    f"| {_esc(e.get('severity'))} |"
-                )
+            out.append("| ID | Identity | Source | Date | Exposed | Severity |")
+            out.append("| --- | --- | --- | --- | --- | --- |")
+        for e in exposures:
+            exposed = ", ".join(str(x) for x in (e.get("exposed") or [])) or "—"
+            cells = [
+                _esc_inline(e.get("id") or "—"),
+                _esc_inline(e.get("identity") or "—"),
+                _esc_inline(e.get("source") or "—"),
+                _esc_inline(e.get("breachedAt") or "—"),
+            ]
+            if show_secret:
+                cells.append(_esc_inline(e.get("secret") or "—"))
+            cells.append(_esc_inline(exposed))
+            cells.append(_esc_inline(e.get("severity") or "—"))
+            out.append("| " + " | ".join(cells) + " |")
         out.append("")
+    else:
+        out.append("No exposures were found for the monitored identities.")
+        out.append("")
+    notes = [e.get("notes") for e in exposures if e.get("notes")]
+    if notes:
+        out.append("_" + _esc_inline(" · ".join(str(n) for n in notes[:3])) + "_")
+        out.append("")
+    out.append(f"> {_esc_inline(_DARK_WEB_CALLOUT)}")
+    out.append("")
     return out
 
 
@@ -498,6 +547,8 @@ def _md_emit_body(section: Section, doc: dict[str, Any], tier: str) -> list[str]
         return _md_compliance_body(doc, tier)
     if kind == KIND_DARK_WEB:
         return _md_dark_web_body(doc, tier)
+    if kind == KIND_EXPOSED_IDENTITIES:
+        return _md_exposed_identities_body(doc, tier)
     if kind == KIND_ASSETS_APPENDIX:
         return _md_assets_appendix_body(doc, tier)
     if kind == KIND_TI_DOMAIN:

@@ -31,6 +31,7 @@ KIND_WEAKNESS_SUMMARY = "weakness_summary"
 KIND_WEAKNESS_DETAILS = "weakness_details"
 KIND_COMPLIANCE = "compliance"
 KIND_DARK_WEB = "dark_web"
+KIND_EXPOSED_IDENTITIES = "exposed_identities"
 KIND_ASSETS_APPENDIX = "assets_appendix"
 # Target Intelligence (§3 / F3.2) — a parent with per-sub-block children.
 KIND_TARGET_INTELLIGENCE = "target_intelligence"
@@ -137,8 +138,11 @@ def build_sections(
             Section(KIND_TOP_WEAKNESSES, "Top Weaknesses", payload=findings),
         ]
         if _dark_web_present(doc):
+            # §1.3 — the Executive Summary carries the condensed Exposed Identities
+            # (top identities + plaintext/hashed split + sentence); the full Dark-Web
+            # Exposures table lives in the Full Report.
             sections.append(
-                Section(KIND_DARK_WEB, "Dark-Web Exposures", payload=doc.get("darkWeb"))
+                Section(KIND_EXPOSED_IDENTITIES, "Exposed Identities", payload=doc.get("darkWeb"))
             )
         sections.append(Section(KIND_FIX_PLAN_OWNER, "Fix Plan by Owner", payload=doc))
         numbered = False
@@ -204,6 +208,7 @@ __all__ = [
     "KIND_WEAKNESS_DETAILS",
     "KIND_COMPLIANCE",
     "KIND_DARK_WEB",
+    "KIND_EXPOSED_IDENTITIES",
     "KIND_ASSETS_APPENDIX",
     "KIND_TARGET_INTELLIGENCE",
     "KIND_TI_DOMAIN",

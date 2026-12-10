@@ -20,6 +20,7 @@ from src.reports.ragnarok_sections import (
     KIND_COMPLIANCE,
     KIND_DARK_WEB,
     KIND_EXECUTIVE_SUMMARY,
+    KIND_EXPOSED_IDENTITIES,
     KIND_FIX_ACTIONS,
     KIND_FIX_PLAN_OWNER,
     KIND_TI_DNS,
@@ -196,14 +197,21 @@ def _kpis(doc: dict[str, Any]) -> str:
     s = doc.get("summary", {}) or {}
     by = s.get("bySeverity", {}) or {}
     crit_high = int(by.get("critical", 0) or 0) + int(by.get("high", 0) or 0)
-    dwe = int(s.get("darkWebExposures", 0) or 0)
+    # F3.5 — when the target was NOT monitored (darkWeb null) the Exposed Identities KPI
+    # shows an em dash ("Not monitored"), never a misleading 0.
+    if doc.get("darkWeb") is None:
+        dwe: Any = "—"
+        dwe_alert = False
+    else:
+        dwe = int(s.get("darkWebExposures", 0) or 0)
+        dwe_alert = dwe > 0
     # Unknown host count renders as an em dash, never a misleading 0 (VAL-META-16).
     hosts = (doc.get("report", {}).get("scope", {}) or {}).get("hostsAssessed")
     tiles = [
         ("Findings", s.get("total", 0), False),
         ("Critical + High", crit_high, crit_high > 0),
         ("Assets Assessed", hosts if hosts is not None else "—", False),
-        ("Exposed Identities", dwe, dwe > 0),
+        ("Exposed Identities", dwe, dwe_alert),
     ]
     cells = "".join(
         f'<div class="kpi"><div class="n{" alert" if alert else ""}">{_e(n)}</div>'
@@ -474,31 +482,129 @@ def _weakness_summary_table(findings: list[dict[str, Any]]) -> str:
     )
 
 
-def _dark_web_body(doc: dict[str, Any], *, tier: str) -> str:
-    """Dark-Web Exposures body (heading + numbering added by the section renderer)."""
+_DARK_WEB_CALLOUT = (
+    "Exposed credentials should be rotated and the affected accounts forced to "
+    "re-authenticate. Monitoring is advisory: absence of a hit is not proof an identity "
+    "is uncompromised."
+)
+
+
+def _dw_kpi_tiles(s: dict[str, Any]) -> str:
+    """4 KPI tiles for the Dark-Web Exposures section. A value that was not determined
+    renders as an em dash, never a fabricated 0."""
+
+    def _tile(label: str, value: Any, *, alert: bool = False) -> str:
+        shown = value if value is not None else "—"
+        return (
+            f'<div class="kpi"><div class="n{" alert" if alert else ""}">{_e(shown)}</div>'
+            f'<div class="l">{_e(label)}</div></div>'
+        )
+
+    accounts = s.get("accounts")
+    tiles = [
+        _tile("Exposed Identities", accounts, alert=bool(accounts)),
+        _tile("Sources", s.get("sources")),
+        _tile("Plaintext", s.get("plaintext"), alert=bool(s.get("plaintext"))),
+        _tile("Hashed", s.get("hashed")),
+    ]
+    return f'<div class="kpis">{"".join(tiles)}</div>'
+
+
+def _pt_hashed_donut(plaintext: int, hashed: int) -> str:
+    """A compact two-segment donut for the plaintext/hashed split (Exposed Identities)."""
+    total = plaintext + hashed
+    if total <= 0:
+        return ""
+    r, cx, cy, circ = 34, 48, 48, 2 * 3.14159 * 34
+    pt_dash = (plaintext / total) * circ
+    segs = (
+        f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{_SEV_COLORS["critical"]}" '
+        f'stroke-width="13" stroke-dasharray="{pt_dash:.2f} {circ - pt_dash:.2f}" '
+        f'transform="rotate(-90 {cx} {cy})"/>'
+        f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{_SEV_COLORS["low"]}" '
+        f'stroke-width="13" stroke-dasharray="{circ - pt_dash:.2f} {pt_dash:.2f}" '
+        f'stroke-dashoffset="{-pt_dash:.2f}" transform="rotate(-90 {cx} {cy})"/>'
+    )
+    svg = f'<svg width="96" height="96" viewBox="0 0 96 96" xmlns="http://www.w3.org/2000/svg">{segs}</svg>'
+    legend = (
+        f'<div class="legend"><div class="row"><span class="sw" style="background:{_SEV_COLORS["critical"]}"></span>'
+        f"Plaintext — {plaintext}</div>"
+        f'<div class="row"><span class="sw" style="background:{_SEV_COLORS["low"]}"></span>'
+        f"Hashed — {hashed}</div></div>"
+    )
+    return f'<div class="charts"><div class="donut-wrap">{svg}</div>{legend}</div>'
+
+
+def _dw_identity_sentence(s: dict[str, Any]) -> str:
+    accounts = s.get("accounts") or 0
+    sources = s.get("sources") or 0
+    plaintext = s.get("plaintext") or 0
+    hashed = s.get("hashed") or 0
+    return (
+        f"{_e(accounts)} exposed identit{'y' if accounts == 1 else 'ies'} observed across "
+        f"{_e(sources)} source(s): {_e(plaintext)} with a plaintext secret, "
+        f"{_e(hashed)} hashed."
+    )
+
+
+def _exposed_identities_body(doc: dict[str, Any]) -> str:
+    """§1.3 Exposed Identities (Executive Summary): a templated sentence, the top-5
+    identity rows and the plaintext/hashed donut. The full table lives in the Full
+    Report's Dark-Web Exposures section."""
     dw = doc.get("darkWeb") or {}
-    # DES-ES-14 / TIER-ASG-03 — the "Secret (redacted)" column is Full Surface only;
-    # Continuous / Overview show identity + source + kind + severity, never a secret.
+    s = dw.get("summary") or {}
+    parts = [
+        f"<p>{_dw_identity_sentence(s)}</p>",
+        _pt_hashed_donut(int(s.get("plaintext") or 0), int(s.get("hashed") or 0)),
+    ]
+    top = (dw.get("exposures") or [])[:5]
+    if top:
+        rows = "".join(
+            f"<tr><td>{_e(e.get('identity') or '—')}</td><td>{_e(e.get('source') or '—')}</td>"
+            f"<td>{_pill({'severity': e.get('severity')})}</td></tr>"
+            for e in top
+        )
+        parts.append(
+            "<table><thead><tr><th>Identity</th><th>Source</th><th>Severity</th>"
+            f"</tr></thead><tbody>{rows}</tbody></table>"
+        )
+    return "".join(parts)
+
+
+def _dark_web_body(doc: dict[str, Any], *, tier: str) -> str:
+    """Full Report Dark-Web Exposures: 4 KPI tiles, the full exposure table (ID ·
+    Identity · Source · Date · [Secret] · Exposed · Severity) and a closing callout.
+    The Secret (redacted) column is Full Surface only (DES-ES-14 / TIER-ASG-03)."""
+    dw = doc.get("darkWeb") or {}
     show_secret = (tier or "").strip().lower() == "valhalla"
     s = dw.get("summary") or {}
+    secret_head = "<th>Secret (redacted)</th>" if show_secret else ""
     rows = "".join(
-        f"<tr><td>{_e(e.get('identity'))}</td><td>{_e(e.get('source'))}</td>"
-        f"<td>{_e(e.get('secretKind'))}</td>"
-        + (f"<td class='mono'>{_e(e.get('secret'))}</td>" if show_secret else "")
-        + f"<td>{_pill({'severity': e.get('severity'), 'riskScore': None})}</td></tr>"
+        "<tr>"
+        f"<td class='mono'>{_e(e.get('id') or '—')}</td>"
+        f"<td>{_e(e.get('identity') or '—')}</td>"
+        f"<td>{_e(e.get('source') or '—')}</td>"
+        f"<td>{_e(e.get('breachedAt') or '—')}</td>"
+        + (f"<td class='mono'>{_e(e.get('secret') or '—')}</td>" if show_secret else "")
+        + f"<td>{_e(', '.join(str(x) for x in (e.get('exposed') or [])) or '—')}</td>"
+        f"<td>{_pill({'severity': e.get('severity')})}</td>"
+        "</tr>"
         for e in (dw.get("exposures") or [])
     )
-    secret_head = "<th>Secret (redacted)</th>" if show_secret else ""
     table = (
-        f"<table><tr><th>Identity</th><th>Source</th><th>Kind</th>{secret_head}"
-        f"<th>Severity</th></tr>{rows}</table>"
+        "<table><thead><tr><th>ID</th><th>Identity</th><th>Source</th><th>Date</th>"
+        f"{secret_head}<th>Exposed</th><th>Severity</th></tr></thead><tbody>{rows}</tbody></table>"
         if rows
-        else ""
+        else "<p>No exposures were found for the monitored identities.</p>"
+    )
+    notes = [e.get("notes") for e in (dw.get("exposures") or []) if e.get("notes")]
+    note_block = (
+        f"<p class='muted'>{_e(' · '.join(str(n) for n in notes[:3]))}</p>" if notes else ""
     )
     return (
-        f"<p>Monitored <span class='mono'>{_e(dw.get('query'))}</span> — "
-        f"{_e(s.get('accounts') or 0)} account(s), {_e(s.get('plaintext') or 0)} plaintext, "
-        f"{_e(s.get('hashed') or 0)} hashed.</p>{table}"
+        f"<p>Monitored <span class='mono'>{_e(dw.get('query'))}</span>.</p>"
+        f"{_dw_kpi_tiles(s)}{table}{note_block}"
+        f"<div class='callout'>{_e(_DARK_WEB_CALLOUT)}</div>"
     )
 
 
@@ -784,6 +890,8 @@ def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str
         return _compliance_body(doc)
     if kind == KIND_DARK_WEB:
         return _dark_web_body(doc, tier=tier)
+    if kind == KIND_EXPOSED_IDENTITIES:
+        return _exposed_identities_body(doc)
     if kind == KIND_ASSETS_APPENDIX:
         return _assets_appendix_body(doc)
     if kind == KIND_TI_DOMAIN:
