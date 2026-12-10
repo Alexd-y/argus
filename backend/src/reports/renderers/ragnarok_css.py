@@ -371,6 +371,30 @@ ul.cols2 li{break-inside:avoid;}
   min-width:14pt;text-align:right;}
 .section{page-break-inside:auto;}
 
+/* F4.13 — HTML on screen: the document reads as a stack of 210 mm sheets with soft
+   shadows (the cover is the first sheet); on a wide viewport the TOC becomes a sticky
+   sidebar and the inline leaders/page numbers (a print concept) are hidden. The print
+   CSS below is untouched. */
+@media screen{
+  body{background:#e9e8f0;}
+  .cover{width:210mm;max-width:210mm;margin:24px auto 0;
+    box-shadow:0 1px 3px rgba(15,23,42,.08),0 12px 40px rgba(15,23,42,.10);}
+  .screen-wrap{margin:24px auto;}
+  .toc .ldr,.toc .pg{display:none;}
+  .toc li a{padding:3pt 0;}
+  .toc li a:hover{color:var(--accent);}
+  a:focus-visible,.toc li a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+}
+@media screen and (min-width:1100px){
+  /* The TOC lifts out of the sheet into a sticky sidebar in the left gutter. */
+  .toc-wrap{position:fixed;top:24px;left:max(12px,calc((100vw - 794px) / 2 - 212px));
+    width:200px;max-height:calc(100vh - 48px);overflow:auto;margin:0;break-after:auto;
+    background:#fff;border:1px solid var(--line);border-radius:10px;padding:13px 15px;
+    box-shadow:0 1px 3px rgba(15,23,42,.08),0 10px 30px rgba(15,23,42,.08);z-index:5;}
+  .toc-wrap .toc-title{font-size:11.5pt;margin-bottom:7px;}
+  .toc-wrap .toc li a{font-size:8.6pt;}
+}
+
 /* Print refinements ------------------------------------------------------ */
 @media print{
   body{background:#fff;}
