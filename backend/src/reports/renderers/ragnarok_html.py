@@ -10,6 +10,7 @@ pixel-parity tuning against the reference PDFs is a later refinement.
 from __future__ import annotations
 
 import html
+import io
 import logging
 import math
 import re
@@ -72,6 +73,12 @@ _SEV_COLORS = {
 
 def _e(value: Any) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
+
+
+def _slug(value: Any) -> str:
+    """A stable, ASCII anchor slug (F4.8) for ``id``/``href`` fragments."""
+    s = re.sub(r"[^a-z0-9]+", "-", str(value or "").lower()).strip("-")
+    return s or "x"
 
 
 def _ref_html(x: Any) -> str:
@@ -549,6 +556,7 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
     locked = bool((f.get("metadata", {}) or {}).get("labels", {}).get("locked"))
     sev = str(r.get("severity", "info")).lower()
     variant = "compact" if compact else "full"
+    anchor = f'id="wk-{_slug(r.get("weaknessId"))}" ' if r.get("weaknessId") else ""
     # F4.10 — the compact (Fix Actions) meta is {weaknessId} · {category}; the full
     # (Full Report) meta is {weaknessId} · {type label} · {category label}.
     if compact:
@@ -567,7 +575,7 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
             f'<div class="locked">Available in {_e(nxt)}: evidence, impact and step-by-step fix.'
             f'<br/><span class="cta">Upgrade to see the full writeup →</span></div>'
         )
-        return f'<div class="finding {variant} sev-{_e(sev)}">{head}{body}</div>'
+        return f'<div {anchor}class="finding {variant} sev-{_e(sev)}">{head}{body}</div>'
 
     parts = [head]
     # F4.9 — critical/high open with a lavender callout (one-sentence summary + the
@@ -699,7 +707,7 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool, crit_high_tota
             f"<div><b>Suggested owner</b><br/>{_e(owner or '—')}</div>"
             f"{validation_cell}</div>"
         )
-    return f'<div class="finding {variant} sev-{_e(sev)}">{"".join(parts)}</div>'
+    return f'<div {anchor}class="finding {variant} sev-{_e(sev)}">{"".join(parts)}</div>'
 
 
 def _short_finding_row(f: dict[str, Any]) -> str:
@@ -774,9 +782,13 @@ def _locked_severity_table(sev: str, group: list[dict[str, Any]], next_tier: str
             f'<td><span class="chip">{_e(next_tier)}</span></td>'
             "</tr>"
         )
+    # F4.8 — the band carries the severity anchor (first finding's id) so the Overview
+    # Fix Actions TOC can link to it with the same wk-* scheme as the paid cards.
+    first_wid = (group[0].get("ragnarok", {}) or {}).get("weaknessId") if group else None
+    band_id = f'id="wk-{_slug(first_wid)}" ' if first_wid else ""
     return (
         f'<div class="lockgroup sev-{_e(sev)}">'
-        f'<div class="lockband sev-{_e(sev)}">{_e(sev.upper())} · {len(group)}</div>'
+        f'<div {band_id}class="lockband sev-{_e(sev)}">{_e(sev.upper())} · {len(group)}</div>'
         f'<div class="lockwording">{_e(_overview_unlock_wording(sev))}</div>'
         '<table class="locktable"><thead><tr>'
         '<th class="lk" scope="col"><span class="vh">Locked</span></th>'
@@ -1469,36 +1481,198 @@ def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str
     return ""
 
 
+def _section_anchor(section: Section) -> str:
+    """F4.8 — a stable anchor id for a section/child so the TOC rows can link to it."""
+    return f"sec-{_slug(section.number or section.title)}"
+
+
 def _render_child_html(
     child: Section, doc: dict[str, Any], tier: str, brand: dict[str, Any]
 ) -> str:
-    return f"<h3>{_e(child.label)}</h3>{_emit_body(child, doc, tier, brand)}"
+    # F4.8 — the child heading carries its own anchor id for the TOC.
+    return (
+        f'<h3 id="{_section_anchor(child)}">{_e(child.label)}</h3>'
+        f"{_emit_body(child, doc, tier, brand)}"
+    )
 
 
 def _render_section_html(
     section: Section, doc: dict[str, Any], tier: str, brand: dict[str, Any]
 ) -> str:
     # Top-level numbered heading keeps the styled .num span; an unnumbered heading (the
-    # Executive Summary / Fix Actions documents) prints the bare title.
+    # Executive Summary / Fix Actions documents) prints the bare title. F4.8 — every
+    # section heading carries an anchor id so the TOC can link to it.
+    anchor = _section_anchor(section)
     if section.number and "." not in section.number:
-        head = f'<h2><span class="num">{_e(section.number)}.</span>{_e(section.title)}</h2>'
+        head = (
+            f'<h2 id="{anchor}"><span class="num">{_e(section.number)}.</span>'
+            f"{_e(section.title)}</h2>"
+        )
     else:
-        head = f"<h2>{_e(section.title)}</h2>"
+        head = f'<h2 id="{anchor}">{_e(section.title)}</h2>'
     body = _emit_body(section, doc, tier, brand)
     children = "".join(_render_child_html(c, doc, tier, brand) for c in section.children)
     return f'<div class="section">{head}{body}{children}</div>'
 
 
+def _toc_entries(
+    doc: dict[str, Any], document: str, sections: list[Section]
+) -> list[dict[str, Any]]:
+    """F4.8 — the table-of-contents rows for a document. Full Report lists its numbered
+    sections (and numbered children); Fix Actions lists the severity bands in order. Each
+    row carries an ``anchor`` (for the HTML link) and a ``token`` (a string unique to the
+    target's heading/row, used to look its printed page up from pass-1 PDF)."""
+    if document == "full_report":
+        entries: list[dict[str, Any]] = []
+        for s in sections:
+            if not s.number:
+                continue
+            entries.append(
+                {
+                    "level": 1,
+                    "number": s.number,
+                    "label": s.title,
+                    "anchor": _section_anchor(s),
+                    "token": s.title,
+                }
+            )
+            for c in s.children:
+                if c.number:
+                    entries.append(
+                        {
+                            "level": 2,
+                            "number": c.number,
+                            "label": c.title,
+                            "anchor": _section_anchor(c),
+                            "token": c.title,
+                        }
+                    )
+        return entries
+    if document == "fix_actions":
+        entries = []
+        seen: set[str] = set()
+        for f in _sorted_findings(doc):
+            sev = str((f.get("ragnarok") or {}).get("severity", "info")).lower()
+            if sev in seen:
+                continue
+            wid = (f.get("ragnarok") or {}).get("weaknessId")
+            if not wid:
+                continue
+            seen.add(sev)
+            entries.append(
+                {
+                    "level": 1,
+                    "number": None,
+                    "label": sev.title(),
+                    "anchor": f"wk-{_slug(wid)}",
+                    "token": str(wid),
+                }
+            )
+        return entries
+    return []
+
+
+def _toc_html(entries: list[dict[str, Any]], toc_pages: dict[str, int] | None) -> str:
+    """F4.8 — the TOC block: linked rows with dotted leaders and a page number (filled
+    from ``toc_pages`` on the second PDF pass; a placeholder dot otherwise)."""
+    if not entries:
+        return ""
+    rows = []
+    for e in entries:
+        page = (toc_pages or {}).get(str(e.get("token")))
+        pg = _e(page) if page is not None else "·"
+        num = f'<span class="n">{_e(e["number"])}</span> ' if e.get("number") else ""
+        rows.append(
+            f'<li class="lvl{e["level"]}"><a href="#{_e(e["anchor"])}">'
+            f'<span class="t">{num}{_e(e["label"])}</span>'
+            f'<span class="ldr"></span><span class="pg">{pg}</span></a></li>'
+        )
+    return (
+        '<nav class="toc-wrap" aria-label="Table of contents">'
+        '<div class="toc-title">Contents</div>'
+        f'<ol class="toc">{"".join(rows)}</ol></nav>'
+    )
+
+
+def _anchor_pages_from_pdf(pdf_bytes: bytes, tokens: list[str]) -> dict[str, int]:
+    """F4.8 — map each TOC token to the printed page it lands on in a rendered PDF. Reads
+    the Chromium-generated outline first (every heading → page; the cover is the single
+    unnumbered page so the 0-based page index equals the printed footer number), then
+    falls back to per-page text search for tokens with no outline entry (e.g. the Overview
+    locked bands, which are not headings). Fail-safe: returns what it can resolve."""
+    pages: dict[str, int] = {}
+    if not tokens:
+        return pages
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+    except Exception:  # noqa: BLE001 — never let TOC numbering break a render
+        return pages
+
+    def _norm(s: str) -> str:
+        return re.sub(r"\s+", "", s).lower()
+
+    outline_map: list[tuple[str, int]] = []
+    try:
+
+        def _walk(items: Any) -> None:
+            for it in items:
+                if isinstance(it, list):
+                    _walk(it)
+                    continue
+                try:
+                    pg = reader.get_destination_page_number(it)
+                except Exception:  # noqa: BLE001
+                    continue
+                outline_map.append((str(getattr(it, "title", "") or ""), int(pg)))
+
+        _walk(reader.outline)
+    except Exception:  # noqa: BLE001
+        outline_map = []
+
+    for tok in tokens:
+        ntok = _norm(tok)
+        hit = next((pg for (title, pg) in outline_map if ntok and ntok in _norm(title)), None)
+        if hit is not None:
+            pages[tok] = hit
+
+    missing = [t for t in tokens if t not in pages]
+    if missing:
+        try:
+            per_page = [
+                (i, _norm(reader.pages[i].extract_text() or "")) for i in range(len(reader.pages))
+            ]
+        except Exception:  # noqa: BLE001
+            per_page = []
+        for tok in missing:
+            ntok = _norm(tok)
+            for i, txt in per_page:
+                if ntok and ntok in txt:
+                    pages[tok] = i
+                    break
+    return pages
+
+
 def render_document_html(
-    data: ReportData, *, tier: str, document: str, context: dict[str, Any] | None = None
+    data: ReportData,
+    *,
+    tier: str,
+    document: str,
+    context: dict[str, Any] | None = None,
+    toc_pages: dict[str, int] | None = None,
 ) -> str:
-    """Render one self-contained HTML document for a tier-projected ReportData."""
+    """Render one self-contained HTML document for a tier-projected ReportData.
+
+    ``toc_pages`` (F4.8) maps TOC tokens to printed page numbers; it fills the TOC on the
+    second PDF pass. Omitted (HTML / first pass), the TOC rows show a placeholder dot."""
     tier = (tier or "midgard").strip().lower()
     document = (document or "full_report").strip().lower()
     brand = _brand_of(context)
     doc = build_ragnarok_json(data, tier=tier, context=context)
     sections = build_sections(doc, tier, document, context)
-    body = "".join(_render_section_html(s, doc, tier, brand) for s in sections)
+    toc = _toc_html(_toc_entries(doc, document, sections), toc_pages)
+    body = toc + "".join(_render_section_html(s, doc, tier, brand) for s in sections)
     # F4.17 — accessibility: give every column header an explicit scope so the
     # PDF/outline a11y tree (and screen readers) associate columns correctly. The
     # column-header emitters write bare <th>…</th>; row-header cells already declare
@@ -1551,23 +1725,13 @@ def _pdf_head_metadata(
     return "\n".join(tags), title
 
 
-def render_document_pdf(
-    data: ReportData, *, tier: str, document: str, context: dict[str, Any] | None = None
-) -> bytes:
-    """Render a document to PDF bytes from the self-contained HTML.
-
-    Prefers ChromiumBackend (full flex/grid/paged-media; baked into the backend
-    image), falling back to WeasyPrint. Raises RuntimeError with a clear message
-    if no PDF engine is available (e.g. a bare local venv) so callers can surface
-    a 503 rather than a stack trace.
-    """
+def _html_to_pdf_bytes(html_doc: str, *, document: str, tier: str, completed: str) -> bytes:
+    """Render one HTML string to PDF bytes, preferring ChromiumBackend and falling back to
+    WeasyPrint. Raises RuntimeError if no engine is available or every backend fails."""
     import tempfile
     from pathlib import Path as _Path
 
     from src.reports import pdf_backend as _pb
-
-    html_doc = render_document_html(data, tier=tier, document=document, context=context)
-    completed = ((context or {}).get("completedAt")) or (data.created_at or "")
 
     backends = []
     if _pb.ChromiumBackend.is_available():
@@ -1607,6 +1771,52 @@ def render_document_pdf(
                     )
                 return out.read_bytes()
         raise RuntimeError(f"PDF render failed across backends: {last_err}")
+
+
+def render_document_pdf(
+    data: ReportData, *, tier: str, document: str, context: dict[str, Any] | None = None
+) -> bytes:
+    """Render a document to PDF bytes from the self-contained HTML.
+
+    Prefers ChromiumBackend (full flex/grid/paged-media; baked into the backend
+    image), falling back to WeasyPrint. Raises RuntimeError with a clear message
+    if no PDF engine is available (e.g. a bare local venv) so callers can surface
+    a 503 rather than a stack trace.
+
+    F4.8 — a document with a table of contents renders twice: pass 1 lays the pages out
+    (TOC page numbers are placeholders), pass 2 injects the real page numbers read from
+    pass 1. Chromium has no ``target-counter()`` and JS is off in the PDF, so this is the
+    only way to put live page numbers in the TOC. Documents without a TOC render once.
+    """
+    tier = (tier or "midgard").strip().lower()
+    document = (document or "full_report").strip().lower()
+    completed = ((context or {}).get("completedAt")) or (data.created_at or "")
+
+    html_doc = render_document_html(data, tier=tier, document=document, context=context)
+    pass1 = _html_to_pdf_bytes(html_doc, document=document, tier=tier, completed=str(completed))
+
+    # F4.8 — second pass with live TOC page numbers, when the document has a TOC.
+    doc = build_ragnarok_json(data, tier=tier, context=context)
+    sections = build_sections(doc, tier, document, context)
+    tokens = [
+        str(e["token"]) for e in _toc_entries(doc, document, sections) if e.get("token")
+    ]
+    if tokens:
+        page_map = _anchor_pages_from_pdf(pass1, tokens)
+        if page_map:
+            html2 = render_document_html(
+                data, tier=tier, document=document, context=context, toc_pages=page_map
+            )
+            try:
+                return _html_to_pdf_bytes(
+                    html2, document=document, tier=tier, completed=str(completed)
+                )
+            except Exception:  # noqa: BLE001 — never fail a render over TOC numbering
+                _logger.warning(
+                    "report_toc_second_pass_failed",
+                    extra={"event": "report_toc_second_pass_failed", "document": document},
+                )
+    return pass1
 
 
 __all__ = ["render_document_html", "render_document_pdf", "ReportDocument"]

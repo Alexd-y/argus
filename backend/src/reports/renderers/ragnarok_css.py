@@ -353,9 +353,22 @@ ul.cols2 li{break-inside:avoid;}
 .roadmap h3 .chip{margin-left:2pt;}
 .roadmap>p{margin:0 0 5pt;}
 
-.toc{list-style:none;margin:8pt 0;padding:0;}
-.toc li{margin:4pt 0;border-bottom:1px dotted var(--line);padding-bottom:3pt;}
-.toc .pg{float:right;color:var(--muted);}
+/* F4.8 — the table of contents: linked rows with dotted leaders and a page number
+   (full report = numbered sections; fix actions = severity bands). The block takes its
+   own page so filling the page numbers on pass 2 never repaginates the body. */
+.toc-wrap{break-after:page;margin:0 0 6pt;}
+.toc-title{font-size:var(--fs-h2);font-weight:700;color:var(--heading);margin:0 0 9pt;}
+.toc{list-style:none;margin:0;padding:0;}
+.toc li{margin:0;}
+.toc li a{display:flex;align-items:baseline;text-decoration:none;color:var(--ink);
+  padding:4pt 0;font-size:9.5pt;}
+.toc li.lvl2 a{padding-left:16pt;color:var(--ink-2);font-size:9pt;}
+.toc .t{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.toc .t .n{color:var(--accent);font-weight:700;margin-right:5pt;}
+.toc .ldr{flex:1 1 auto;margin:0 5pt;border-bottom:1px dotted var(--muted);
+  align-self:flex-end;transform:translateY(-3px);min-width:10pt;}
+.toc .pg{flex:0 0 auto;color:var(--muted);font-variant-numeric:tabular-nums;
+  min-width:14pt;text-align:right;}
 .section{page-break-inside:auto;}
 
 /* Print refinements ------------------------------------------------------ */

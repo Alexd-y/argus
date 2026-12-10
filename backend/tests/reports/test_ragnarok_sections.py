@@ -18,7 +18,8 @@ from src.reports.renderers.ragnarok_md import render_markdown
 from src.reports.report_bundle import ReportTier
 from src.reports.tier_classifier import classify_for_tier
 
-_H2_HTML = re.compile(r'<h2>(?:<span class="num">([\d.]+)\.</span>)?(.*?)</h2>')
+# F4.8 — h2 headings now carry an id anchor (<h2 id="sec-...">), so tolerate attributes.
+_H2_HTML = re.compile(r'<h2(?:\s[^>]*)?>(?:<span class="num">([\d.]+)\.</span>)?(.*?)</h2>')
 _H2_MD = re.compile(r"^## (?:(\d+)\.\s)?(.+)$", re.M)
 
 
