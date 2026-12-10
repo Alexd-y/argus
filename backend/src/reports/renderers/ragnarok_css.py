@@ -174,7 +174,9 @@ hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
 .bars .bar-row{display:flex;align-items:center;gap:9pt;margin:5pt 0;font-size:8.5pt;}
 .bars .bar-row .cat{flex:0 0 34%;color:var(--ink-2);text-align:right;}
 .bars .bar-track{flex:1 1 auto;background:var(--panel-2);border-radius:999px;height:10pt;overflow:hidden;}
-.bars .bar{height:10pt;border-radius:999px;background:var(--accent);}
+/* F4.6 — the fill is an inline <span>; width/height are ignored until it is a block,
+   so without display:block nothing draws. */
+.bars .bar{display:block;height:10pt;border-radius:999px;background:var(--accent);}
 .bars .bar-row .cnt{flex:0 0 auto;font-weight:700;color:var(--ink);}
 
 /* Exposure gauge --------------------------------------------------------- */
@@ -188,8 +190,16 @@ table{width:100%;border-collapse:collapse;font-size:8.8pt;margin:9pt 0;}
 th{background:var(--panel-2);text-align:left;font-weight:700;color:var(--ink-2);
   padding:6.5pt 9pt;border-bottom:1.5px solid var(--line);font-size:7.5pt;text-transform:uppercase;letter-spacing:.05em;}
 td{padding:6.5pt 9pt;border-bottom:1px solid var(--line);vertical-align:top;}
-tr:last-child td{border-bottom:none;}
+tbody tr:last-child td{border-bottom:none;}
 td .z,td.z{color:var(--muted);}
+/* F4.7 — the header row repeats on every page a table spans; rows never split. */
+thead{display:table-header-group;}
+tr{break-inside:avoid;}
+/* F4.7 — Fix Plan by Owner: lavender header with rounded outer corners. */
+.owner-table thead th{background:var(--chip);color:var(--accent-2);}
+.owner-table thead th:first-child{border-top-left-radius:9px;}
+.owner-table thead th:last-child{border-top-right-radius:9px;}
+.owner-table td.hot{color:var(--sev-critical-tx);font-weight:700;}
 
 /* Top-weakness / list ---------------------------------------------------- */
 .toplist{list-style:none;margin:8pt 0;padding:0;}

@@ -144,11 +144,11 @@ def _affected_table(target: dict[str, Any] | None, r: dict[str, Any]) -> str:
     location = t.get("url") or t.get("resource") or "—"
     return (
         '<div class="block-label">Affected Asset</div>'
-        '<table class="assets"><tr><th>Asset</th><th>IP</th><th>Service</th>'
-        "<th>Location</th><th>Severity</th></tr>"
+        '<table class="assets"><thead><tr><th>Asset</th><th>IP</th><th>Service</th>'
+        "<th>Location</th><th>Severity</th></tr></thead><tbody>"
         f'<tr><td class="mono">{_e(asset)}</td><td class="mono">{_e(ip)}</td>'
         f'<td>{_e(service)}</td><td class="mono">{_e(location)}</td>'
-        f"<td>{_pill(r)}</td></tr></table>"
+        f"<td>{_pill(r)}</td></tr></tbody></table>"
     )
 
 
@@ -364,17 +364,31 @@ def _owner_table(doc: dict[str, Any], *, show_start: bool) -> str:
     head = "<tr><th>Owner</th><th>Crit</th><th>High</th><th>Med</th><th>Low</th><th>Info</th><th>Total</th>"
     head += "<th>Start with</th></tr>" if show_start else "</tr>"
     rows = []
-    for owner, b in sorted(buckets.items(), key=lambda kv: -sum(kv[1].values())):
+    # F4.7 — rows sorted by (-crit, -high, -med, -low, -info, owner): the owner with the
+    # most severe work rises to the top, ties broken alphabetically (not by raw total).
+    for owner, b in sorted(
+        buckets.items(),
+        key=lambda kv: (
+            -kv[1]["critical"],
+            -kv[1]["high"],
+            -kv[1]["medium"],
+            -kv[1]["low"],
+            -kv[1]["info"],
+            kv[0],
+        ),
+    ):
         total = sum(b.values())
+        # F4.7 — zeros muted; non-zero critical/high coloured (the "hot" cells).
         cells = "".join(
-            f'<td class="{"z" if b[k]==0 else ""}">{b[k]}</td>'
+            f'<td class="{"z" if b[k] == 0 else ("hot" if k in ("critical", "high") else "")}">'
+            f"{b[k]}</td>"
             for k in ("critical", "high", "medium", "low", "info")
         )
         # "Start with" names the owner's top finding (severity then risk), not a
         # severity word (REAL-RR-11).
         start = f"<td>{_e(tops[owner][1])}</td>" if show_start else ""
         rows.append(f"<tr><td>{_e(owner)}</td>{cells}<td><b>{total}</b></td>{start}</tr>")
-    return f'<table>{head}{"".join(rows)}</table>'
+    return f'<table class="owner-table"><thead>{head}</thead><tbody>{"".join(rows)}</tbody></table>'
 
 
 def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
@@ -570,8 +584,8 @@ def _weakness_summary_table(findings: list[dict[str, Any]]) -> str:
             f"<td>{_e(r.get('weaknessType'))}</td><td>{_pill(r)}</td></tr>"
         )
     return (
-        "<table><tr><th>Count</th><th>First Seen</th><th>Name</th>"
-        f"<th>Weakness ID</th><th>Type</th><th>Severity</th></tr>{rows}</table>"
+        '<table class="wsummary"><thead><tr><th>Count</th><th>First Seen</th><th>Name</th>'
+        f"<th>Weakness ID</th><th>Type</th><th>Severity</th></tr></thead><tbody>{rows}</tbody></table>"
     )
 
 
