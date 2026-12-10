@@ -27,11 +27,21 @@ logger = logging.getLogger(__name__)
 # backend/src/reports/renderers/ragnarok_css.py → parents[3] == backend/
 _FONTS_DIR = Path(__file__).resolve().parents[3] / "templates" / "reports" / "_fonts"
 
-# (family, weight, style, filename)
+# (family, weight, style, filename) — F4.1: nine faces, Inter 300/400/500/600/700/800
+# + italic and JetBrains Mono 400/700. Every file ships Latin + Latin-Ext + Cyrillic
+# (full-Unicode static woff2 from the upstream releases), so the report never falls
+# back to a system serif for a weight it uses. A missing file is caught in CI by
+# tests/reports/test_ragnarok_fonts.py (the runtime stays fail-soft — see _font_faces).
 _FONT_FILES: tuple[tuple[str, int, str, str], ...] = (
+    ("Inter", 300, "normal", "Inter-Light.woff2"),
     ("Inter", 400, "normal", "Inter-Regular.woff2"),
+    ("Inter", 500, "normal", "Inter-Medium.woff2"),
+    ("Inter", 600, "normal", "Inter-SemiBold.woff2"),
     ("Inter", 700, "normal", "Inter-Bold.woff2"),
+    ("Inter", 800, "normal", "Inter-ExtraBold.woff2"),
     ("Inter", 400, "italic", "Inter-Italic.woff2"),
+    ("JetBrains Mono", 400, "normal", "JetBrainsMono-Regular.woff2"),
+    ("JetBrains Mono", 700, "normal", "JetBrainsMono-Bold.woff2"),
 )
 
 
