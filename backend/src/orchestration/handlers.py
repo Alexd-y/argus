@@ -2157,21 +2157,106 @@ def _is_bare_url(text: str) -> bool:
     return s.startswith(("http://", "https://"))
 
 
+#: F7.2 / REAL-MID-17 — map a testssl check (id + line) to a clean, host-free
+#: weakness title. First match wins; 1.1 is listed before 1.0 so a ``TLS1_1`` row
+#: never falls through to the 1.0 label. Ordered most-specific first.
+_TLS_TITLE_SIGNALS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(ssl\s?v?2|sslv2)\b", re.IGNORECASE), "Obsolete SSLv2 protocol supported"),
+    (
+        re.compile(r"\b(ssl\s?v?3|sslv3|poodle)\b", re.IGNORECASE),
+        "Obsolete SSLv3 protocol supported",
+    ),
+    (
+        re.compile(r"\b(tls\s?1\.1|tlsv1\.1|tls1_1)\b", re.IGNORECASE),
+        "Deprecated TLS 1.1 protocol supported",
+    ),
+    (
+        re.compile(r"\b(tls\s?1\.0|tlsv1\.0|tls1(?![._\d]))\b", re.IGNORECASE),
+        "Deprecated TLS 1.0 protocol supported",
+    ),
+    # Cipher tokens appear inside compound testssl ids (``cipherlist_3DES_IDEA``), so
+    # they are matched as substrings, not whole words — but only within a TLS row's
+    # short ``id + line`` blob, where they are unambiguous.
+    (
+        re.compile(r"(3des|des[-_ ]?cbc|\bdes\b|sweet32)", re.IGNORECASE),
+        "Weak 3DES/DES cipher suites supported",
+    ),
+    (re.compile(r"rc4", re.IGNORECASE), "Insecure RC4 cipher suites supported"),
+    (
+        re.compile(
+            r"\b(heartbleed|robot|drown|logjam|freak|beast|lucky13|ticketbleed|crime)\b",
+            re.IGNORECASE,
+        ),
+        "Known TLS vulnerability detected",
+    ),
+    (
+        re.compile(
+            r"\b(expired|self[-_ ]?signed|hostname mismatch|name mismatch|untrusted|"
+            r"revoked|invalid certificate|chain (?:incomplete|issue))\b",
+            re.IGNORECASE,
+        ),
+        "TLS certificate validation issue",
+    ),
+    (re.compile(r"md5", re.IGNORECASE), "Weak MD5 signature algorithm in use"),
+    (re.compile(r"\bcbc\b", re.IGNORECASE), "CBC-mode cipher suites supported"),
+)
+
+
+def _is_tls_intel_type(vuln_type_lower: str, source_tool: str | None) -> bool:
+    st = str(source_tool or "").strip().lower()
+    return vuln_type_lower in {"tls_probe", "tls", "ssl", "ssl_probe", "weak_crypto"} or st in {
+        "testssl",
+        "testssl.sh",
+        "sslscan",
+        "sslyze",
+    }
+
+
+def _tls_weakness_title(data: dict[str, Any]) -> str | None:
+    """Clean weakness title derived from a testssl check, or ``None`` when the row
+    carries no recognisable weak signal (a healthy/observation row keeps the generic
+    'TLS/SSL configuration observation' label)."""
+    tid = str(data.get("testssl_id") or "").strip()
+    desc = str(data.get("description") or "").strip()
+    blob = f"{tid} {desc}"
+    for pat, label in _TLS_TITLE_SIGNALS:
+        if pat.search(blob):
+            return label
+    return None
+
+
+def _looks_like_token_description(text: str) -> bool:
+    """True for a producer-token style description (``TLS_PROBE; PoC: …``) that must
+    never be used as the customer-visible description (F7.2 / REAL-ASG-08)."""
+    return bool(re.match(r"^[A-Z][A-Z0-9_]{3,};", text.strip()))
+
+
 def _normalize_intel_finding(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normalize an active-scan intel_finding dict to the standard findings format."""
+    """Normalize an active-scan intel_finding dict to the standard findings format.
+
+    F7.2 — the customer-visible ``description`` is the tool's OWN description/name,
+    never the ``TYPE; PoC: …; Matched: …`` token composition. The type token stays in
+    ``vuln_type``; the PoC command, matched locator and testssl line move into
+    ``proof_of_concept``; ``affected_asset``/``affected_endpoint`` carry the host/URL.
+    Titles never carry a tool name or a `` — {url}`` suffix.
+    """
     data = raw.get("data") or {}
     vuln_type = data.get("type") or data.get("template_id") or "unknown"
     vuln_type_lower = str(vuln_type).lower().strip()
-    # VHL-TITLE-001: humanize the raw-token fallback so internal producer tokens
-    # (WHATWEB_PLUGIN, TLS_PROBE, …) never surface as "<TOKEN> finding".
+    st_raw = str(raw.get("source_tool") or "").strip() or None
+    is_tls_row = _is_tls_intel_type(vuln_type_lower, st_raw)
+
+    # F7.2 — title precedence: a TLS check derives a clean weakness title; otherwise the
+    # tool's own name; otherwise a humanized token. NEVER a tool name and NEVER a
+    # `` — {url}`` suffix (the host lives in affected_asset / affected_endpoint).
     raw_name = data.get("name")
-    title = (
-        str(raw_name)
-        if raw_name
-        else humanize_finding_title(f"{vuln_type} finding", str(vuln_type))
-    )
-    if data.get("url"):
-        title = f"{title} — {data['url']}"
+    tls_title = _tls_weakness_title(data) if is_tls_row else None
+    if tls_title:
+        title = tls_title
+    elif raw_name:
+        title = humanize_finding_title(str(raw_name), str(vuln_type))
+    else:
+        title = humanize_finding_title(f"{vuln_type} finding", str(vuln_type))
     severity = (data.get("severity") or "info").lower()
     if severity not in {"critical", "high", "medium", "low", "info"}:
         severity = "info"
@@ -2208,23 +2293,21 @@ def _normalize_intel_finding(raw: dict[str, Any]) -> dict[str, Any]:
         cwe = _CWE_MAP.get(vuln_type_lower, "")
 
     poc_cmd = _generate_poc(data)
+    raw_poc_str = str(data.get("poc") or "").strip()
 
-    description_parts = [data.get("type", "")]
-    if data.get("param"):
-        description_parts.append(f"Parameter: {data['param']}")
-    raw_poc = str(data.get("poc") or "").strip()
-    if raw_poc:
-        description_parts.append(f"Payload: {raw_poc}")
-    # Avoid the redundant "Payload: X; PoC: X" pair now that _generate_poc returns
-    # command-style PoCs verbatim instead of re-wrapping them.
-    if poc_cmd and poc_cmd.strip() != raw_poc:
-        description_parts.append(f"PoC: {poc_cmd}")
-    if data.get("matched_at"):
-        description_parts.append(f"Matched: {data['matched_at']}")
-    if data.get("poc_curl"):
-        description_parts.append(f"PoC (curl): {data['poc_curl']}")
-    description = "; ".join(p for p in description_parts if p)
-    st_raw = str(raw.get("source_tool") or "").strip() or None
+    # F7.2 — the customer-visible description is the tool's OWN text (testssl line,
+    # template description, vendor name), NEVER the "<TYPE>; PoC: …; Matched: …"
+    # token composition. A token-style upstream description is rejected to the name;
+    # when neither exists the field is omitted (a renderer shows a per-category
+    # sentence or '—', never a placeholder string).
+    real_desc = str(data.get("description") or "").strip()
+    if real_desc and not _looks_like_token_description(real_desc):
+        description = real_desc
+    elif raw_name:
+        description = str(raw_name).strip()
+    else:
+        description = ""
+
     pre_owasp = raw.get("owasp_category")
     owasp_resolved: str | None = None
     if isinstance(pre_owasp, str) and pre_owasp.strip():
@@ -2248,12 +2331,39 @@ def _normalize_intel_finding(raw: dict[str, Any]) -> dict[str, Any]:
         out["source_tool"] = st_raw
     if owasp_resolved:
         out["owasp_category"] = owasp_resolved
-    raw_poc = data.get("proof_of_concept")
-    poc_m: dict[str, Any] = dict(raw_poc) if isinstance(raw_poc, dict) else {}
+
+    # F7.2 — locate the finding: matched host → affected_asset, URL → affected_endpoint
+    # (both were '—' in the stored reports).
+    matched = str(data.get("matched_at") or "").strip()
+    if matched:
+        out["affected_asset"] = matched[:256]
+    if data.get("url"):
+        out["affected_endpoint"] = str(data["url"])[:500]
+
+    # F7.2 — the PoC command, matched locator, payload and testssl line are EVIDENCE,
+    # not prose: they live in proof_of_concept (below Full Surface the F2 redaction gate
+    # withholds the raw reproducer). tls_severity_gate._blob reads
+    # proof_of_concept['finding'], so the real testssl line still drives the weak-signal
+    # severity gate even though it no longer appears in the description.
+    pre_poc = data.get("proof_of_concept")
+    poc_m: dict[str, Any] = dict(pre_poc) if isinstance(pre_poc, dict) else {}
     if data.get("url"):
         poc_m.setdefault("url", str(data["url"])[:500])
     if data.get("param"):
         poc_m.setdefault("parameter", str(data["param"])[:256])
+    if matched:
+        poc_m.setdefault("matched_at", matched[:256])
+    if is_tls_row and real_desc:
+        tid = str(data.get("testssl_id") or "").strip()
+        prefix = f"{tid}: " if tid and not real_desc.startswith(tid) else ""
+        poc_m.setdefault("finding", (prefix + real_desc)[:2000])
+    if raw_poc_str:
+        poc_m.setdefault("payload", raw_poc_str[:1000])
+    if poc_cmd:
+        key = "curl_command" if poc_cmd.lstrip().lower().startswith("curl") else "command"
+        poc_m.setdefault(key, poc_cmd[:1000])
+    if data.get("poc_curl"):
+        poc_m.setdefault("curl_command", str(data["poc_curl"])[:1000])
     if poc_m:
         out["proof_of_concept"] = poc_m
     vt_key = str(data.get("type") or data.get("template_id") or "").strip().lower()[:128]
