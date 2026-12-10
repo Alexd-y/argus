@@ -17,7 +17,9 @@ from __future__ import annotations
 import hashlib
 import re
 from typing import Any
+from urllib.parse import urlparse
 
+from src.reports import remediation_kb
 from src.reports.framework_mapping import map_finding_frameworks
 
 # --------------------------------------------------------------------------- #
@@ -443,6 +445,335 @@ def suggested_owner(finding: Any) -> str:
     return _OWNER_BY_CAT[category_code(finding)]
 
 
+# --------------------------------------------------------------------------- #
+# Finding-view derivation (F2.1–F2.4). Pure functions that build the target,
+# evidence, remediation and text fields a production Finding does NOT store, from
+# the fields it DOES (title, proof_of_concept, affected_*, tool, notes) plus the
+# remediation KB. The renderers call ONLY these — never bare getattr on fields the
+# production model lacks (which is why real scans rendered empty cards).
+# --------------------------------------------------------------------------- #
+_HOST_RE = re.compile(r"^(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})$", re.I)
+# Captures a host/URL/IP from a trailing " — <target>" title qualifier.
+_TITLE_HOST_RE = re.compile(
+    r"\s[—–-]\s+(https?://[^\s/]+|(?:[a-z0-9-]+\.)+[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})",
+    re.I,
+)
+# A caveat (not an instruction) must not be shown as a remediation solution.
+_CAVEAT_RE = re.compile(
+    r"^(evidence is limited|could not|unable to|no evidence|not enough|insufficient|"
+    r"this finding (was|is)|requires manual|cannot be confirmed)",
+    re.I,
+)
+
+_IMPACT_TYPES_BY_CWE: dict[str, list[str]] = {
+    "798": ["Unauthorized Access", "Credential Attacks"],
+    "306": ["Unauthorized Access"],
+    "284": ["Unauthorized Access", "Information Disclosure"],
+    "200": ["Information Disclosure"],
+    "89": ["Data Exfiltration", "Unauthorized Access"],
+    "79": ["Session Hijacking", "Client-Side Attacks"],
+}
+_IMPACT_TYPES_BY_CAT: dict[str, list[str]] = {
+    "network-exposure": ["Unauthorized Access"],
+    "web-security": ["Information Disclosure"],
+    "transport-security": ["Data-in-Transit Exposure"],
+    "email-security": ["Email Spoofing"],
+    "dns-domain-security": ["DNS Manipulation"],
+    "vulnerability-management": ["Known-Vulnerability Exploitation"],
+    "cloud-security": ["Information Disclosure"],
+    "identity-exposure": ["Credential Attacks"],
+}
+
+_CONFIDENCE_DISPLAY: dict[str, str] = {
+    "confirmed": "high",
+    "likely": "high",
+    "possible": "medium",
+    "advisory": "low",
+    "high": "high",
+    "medium": "medium",
+    "low": "low",
+}
+
+
+def _poc(finding: Any) -> dict[str, Any]:
+    poc = _field(finding, "proof_of_concept", None)
+    return poc if isinstance(poc, dict) else {}
+
+
+def _as_list_field(finding: Any, name: str) -> list[Any]:
+    v = _field(finding, name, None)
+    if isinstance(v, (list, tuple)):
+        return list(v)
+    return [v] if v else []
+
+
+def _truncate(text: str, limit: int) -> str:
+    s = str(text)
+    return s if len(s) <= limit else s[: limit - 1].rstrip() + "…"
+
+
+def _looks_like_host(value: Any) -> bool:
+    """True for a bare hostname or IPv4 (never a label like 'TCP/3389' / 'Web application')."""
+    return bool(_HOST_RE.match(str(value or "").strip()))
+
+
+def _host_from_title(title: Any) -> str | None:
+    """Extract a host from a trailing ``— host`` / ``- https://…`` title qualifier."""
+    m = _TITLE_HOST_RE.search(str(title or ""))
+    if not m:
+        return None
+    h = m.group(1)
+    if h.lower().startswith(("http://", "https://")):
+        return urlparse(h).hostname or None
+    return h
+
+
+def finding_target(finding: Any, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Affected-asset block (F2.2 / VAL-TGT-25).
+
+    host/hostname = the URL netloc host, else ``affected_asset`` when it is a
+    hostname, else a ``— host`` title qualifier, else the scan domain. url is set
+    only for an http(s) URL; path = the URL path (NEVER the request parameter);
+    scheme/port from the URL; protocol 'tcp'; ipAddress from ``ctx['resolvedHosts']``;
+    resource = a separate label (e.g. 'TCP/3389'), never a copy of host.
+    """
+    ctx = ctx or {}
+    poc = _poc(finding)
+    url_raw = (
+        _field(finding, "affected_endpoint", None)
+        or poc.get("affected_url")
+        or poc.get("url")
+        or poc.get("target_url")
+        or poc.get("request_url")
+    )
+    url = str(url_raw).strip() if url_raw else ""
+    parsed = urlparse(url) if url else None
+    is_http = bool(parsed and parsed.scheme in ("http", "https") and parsed.netloc)
+
+    host = parsed.hostname if is_http else None
+    aa = str(_field(finding, "affected_asset", "") or "").strip()
+    if not host and _looks_like_host(aa):
+        host = aa
+    if not host:
+        host = _host_from_title(_field(finding, "title", ""))
+    if not host:
+        dom = ctx.get("domain") or ctx.get("target")
+        host = str(dom).strip() if dom else None
+
+    scheme = parsed.scheme if is_http else None
+    port = parsed.port if is_http else None
+    if is_http and port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    path = None
+    if is_http and parsed.path:
+        path = parsed.path
+
+    resource = aa if (aa and not _looks_like_host(aa)) else None
+    ip = None
+    resolved = ctx.get("resolvedHosts") or ctx.get("resolved_hosts") or {}
+    if host and isinstance(resolved, dict):
+        ip = resolved.get(host)
+
+    return {
+        "assetId": None,
+        "host": host,
+        "hostname": host,
+        "ipAddress": ip,
+        "port": port,
+        "protocol": "tcp" if host else None,
+        "scheme": scheme,
+        "url": url if is_http else None,
+        "path": path,
+        "resource": resource,
+    }
+
+
+def _compose_evidence_summary(finding: Any, poc: dict[str, Any]) -> str | None:
+    """A sentence built from PoC/evidence fields. NEVER description or observed_impact."""
+    rec = poc.get("observed_record") or poc.get("record")
+    if rec:
+        return _truncate(f"Observed record: {str(rec).strip()}", 300)
+    req, resp = poc.get("request"), poc.get("response")
+    tool = poc.get("tool") or _field(finding, "tool_name", None)
+    if req and resp:
+        sentence = f"{str(req).strip()} returned {str(resp).strip()}"
+        return _truncate(f"{sentence} ({tool})" if tool else sentence, 300)
+    for key in ("response_snippet", "observation", "summary"):
+        val = poc.get(key)
+        if val:
+            return _truncate(str(val).strip(), 300)
+    excerpt = _field(finding, "tool_output_excerpt", None) or _field(
+        finding, "exploit_summary", None
+    )
+    if excerpt:
+        return _truncate(str(excerpt).strip(), 300)
+    return None
+
+
+def finding_evidence(finding: Any, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Evidence block (F2.3 / REAL-RR-02 / VAL-MAP-11).
+
+    summary is composed from PoC/evidence fields only (never the impact statement or
+    the description); matchedAt = PoC url/host; extractedResults = [observed_record];
+    assessmentMethod = the detecting tool(s). Raw HTTP is added by the renderer
+    (Valhalla-only, redacted).
+    """
+    poc = _poc(finding)
+    matched_at = (
+        poc.get("url")
+        or poc.get("affected_url")
+        or poc.get("request_url")
+        or _field(finding, "affected_endpoint", None)
+    )
+    if not matched_at:
+        tgt = finding_target(finding, ctx)
+        matched_at = tgt.get("url") or tgt.get("host")
+
+    extracted: list[str] = []
+    rec = poc.get("observed_record") or poc.get("record")
+    if rec:
+        extracted = [str(rec)]
+
+    methods: list[str] = []
+    tool = _field(finding, "tool_name", None)
+    prov = _field(finding, "provenance", None)
+    if isinstance(prov, dict):
+        tool = tool or prov.get("source_tool")
+    for candidate in (tool, poc.get("tool")):
+        if candidate and str(candidate) not in methods:
+            methods.append(str(candidate))
+    for ref in _as_list_field(finding, "evidence_refs"):
+        s = str(ref)
+        if s.lower().startswith("tool:"):
+            v = s.split(":", 1)[1].strip()
+            if v and v not in methods:
+                methods.append(v)
+
+    return {
+        "summary": _compose_evidence_summary(finding, poc),
+        "matcher": _field(finding, "title", None),
+        "matchedAt": matched_at,
+        "parameter": poc.get("parameter") or _field(finding, "affected_parameter", None),
+        "extractedResults": extracted,
+        "assessmentMethod": methods,
+    }
+
+
+def _split_verify(text: str) -> tuple[str, str | None]:
+    """Split a trailing ``Verify with: …`` clause out of an instruction."""
+    m = re.search(r"\bverify with:\s*", text, re.I)
+    if m:
+        solution = text[: m.start()].strip().rstrip(".")
+        return (solution + "." if solution else solution), (text[m.end() :].strip() or None)
+    return text, None
+
+
+def finding_remediation(
+    finding: Any,
+    ctx: (
+        dict[str, Any] | None
+    ) = None,  # noqa: ARG001 — signature parity; reserved for LLM/matrix context
+) -> dict[str, Any]:
+    """Remediation block (F2.1 / TIER-ALL-01 / REAL-RR-01 / REAL-ASG-07).
+
+    Returns ``{solution, steps, validation, references, matched}``. Source order for
+    the solution: the finding's own ``recommendation`` → an instruction-like
+    ``applicability_notes`` (a caveat is rejected) → a PoC remediation/mitigation →
+    the deterministic KB recipe. steps and the base validation come from the KB (the
+    DMARC-gets-CSP regression is fixed in :mod:`remediation_kb`); the caller gates
+    steps to Valhalla and the solution paragraph to Asgard+. ``matched`` is False on
+    a KB miss (caller logs ``report_remediation_kb_miss``).
+    """
+    cwe = _field(finding, "cwe", None)
+    title = _field(finding, "title", None)
+    entry, matched = remediation_kb.lookup(title, cwe=cwe, category=category_slug(finding))
+    kb_solution = entry.solution if entry else None
+    kb_steps = list(entry.steps) if entry else []
+    kb_validation = entry.validation if entry else None
+    references: list[dict[str, str]] = (
+        [{"title": t, "url": u} for t, u in entry.references] if entry else []
+    )
+
+    solution: str | None = None
+    validation: str | None = None
+    rec = _field(finding, "recommendation", None)
+    notes = _field(finding, "applicability_notes", None)
+    poc_rem = _poc(finding).get("remediation") or _poc(finding).get("mitigation")
+    if rec and str(rec).strip():
+        solution = str(rec).strip()
+    elif notes and str(notes).strip() and not _CAVEAT_RE.match(str(notes).strip()):
+        solution, validation = _split_verify(str(notes).strip())
+    elif poc_rem:
+        if isinstance(poc_rem, list):
+            solution = " ".join(str(x) for x in poc_rem if x).strip() or None
+        else:
+            solution = str(poc_rem).strip() or None
+    if not solution:
+        solution = kb_solution
+
+    if not validation:
+        ac = _field(finding, "acceptance_criteria", None)
+        validation = str(ac).strip() if ac and str(ac).strip() else kb_validation
+
+    n = cwe_number(finding)
+    if n:
+        references.append(
+            {"title": f"CWE-{n}", "url": f"https://cwe.mitre.org/data/definitions/{n}.html"}
+        )
+    owasp = _field(finding, "owasp_category", None)
+    if owasp:
+        references.append({"title": f"OWASP {owasp}", "url": "https://owasp.org/Top10/"})
+
+    return {
+        "solution": solution,
+        "steps": kb_steps,
+        "validation": validation,
+        "references": references,
+        "matched": matched,
+    }
+
+
+def impact_types(finding: Any) -> list[str]:
+    """Short impact labels from the CWE, else the category (F2.4 / MAP-SEM-11)."""
+    n = cwe_number(finding)
+    if n and n in _IMPACT_TYPES_BY_CWE:
+        return list(_IMPACT_TYPES_BY_CWE[n])
+    return list(_IMPACT_TYPES_BY_CAT.get(category_slug(finding), []))
+
+
+def display_confidence(finding: Any) -> str:
+    """Confidence as high | medium | low, capped at medium when evidence is candidate."""
+    raw = str(_field(finding, "confidence", "") or "").strip().lower()
+    level = _CONFIDENCE_DISPLAY.get(raw, "medium")
+    classification = str(_field(finding, "evidence_classification", "") or "").strip().lower()
+    if classification == "candidate" and level == "high":
+        level = "medium"
+    return level
+
+
+def short_summary(finding: Any) -> str | None:
+    """A one-line statement from the first sentence of the description (F2.4)."""
+    desc = str(_field(finding, "description", "") or "").strip()
+    if not desc:
+        return None
+    first = re.split(r"(?<=[.!?])\s", desc, maxsplit=1)[0].strip()
+    return _truncate(first, 200)
+
+
+def priority_rationale(finding: Any) -> str:
+    """Deterministic priority sentence from severity + risk (never the impact text)."""
+    sev = str(_field(finding, "severity", "") or "").strip().lower()
+    label = {
+        "critical": "critical",
+        "high": "high",
+        "medium": "medium",
+        "low": "low",
+        "info": "informational",
+        "informational": "informational",
+    }.get(sev, sev or "informational")
+    return f"Prioritised as {label} severity (risk score {risk_score(finding):.1f})."
+
+
 def _finding_as_framework_input(finding: Any) -> dict[str, Any]:
     """map_finding_frameworks expects a dict with cwe / vuln_type."""
     return {
@@ -502,6 +833,13 @@ __all__ = [
     "risk_score",
     "weakness_type",
     "suggested_owner",
+    "finding_target",
+    "finding_evidence",
+    "finding_remediation",
+    "impact_types",
+    "display_confidence",
+    "short_summary",
+    "priority_rationale",
     "framework_mappings",
     "top_level_frameworks",
     "cwe_number",
