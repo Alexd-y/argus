@@ -54,6 +54,9 @@ class IntelxSearchCollector(BaseCollector):
             return []
         resp = await self._client.query(term=term)
         out: list[DarkWebRawRecord] = []
+        # Masked identity only for an email selector; a domain term is not PII and
+        # is not an "identity" (it is the monitored target, carried elsewhere).
+        masked_identity = _mask(term) if "@" in term else ""
         for item in _records(resp.get("data")):
             bucket = str(item.get("bucket") or item.get("bucketh") or "unknown")
             name = str(item.get("name") or "")
@@ -72,7 +75,13 @@ class IntelxSearchCollector(BaseCollector):
                         + "."
                     ),
                     collector="intelx_search@1",
-                    extra={"bucket": bucket, "name": name, "date": date, "systemid": sysid},
+                    extra={
+                        "bucket": bucket,
+                        "name": name,
+                        "date": date,
+                        "systemid": sysid,
+                        "masked_identity": masked_identity,
+                    },
                 )
             )
         return out

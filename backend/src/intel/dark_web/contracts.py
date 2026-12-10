@@ -202,6 +202,21 @@ class DarkWebObservation(BaseModel):
     redacted_summary: StrictStr = Field(
         default="", max_length=4096, description="Masked, report-safe summary."
     )
+    masked_identity: StrictStr = Field(
+        default="",
+        max_length=256,
+        description="Report-safe masked identity (e.g. 'a***y@x.test'); never raw PII.",
+    )
+    secret_kind: StrictStr = Field(
+        default="",
+        max_length=32,
+        description="Secret form when a credential was exposed: 'plaintext' | 'hashed' | ''.",
+    )
+    algorithm: StrictStr = Field(
+        default="",
+        max_length=32,
+        description="Hash algorithm for a hashed secret (e.g. 'bcrypt', 'md5'); '' otherwise.",
+    )
     collector: StrictStr = Field(
         default="", max_length=60, description="Collector name + catalog version."
     )

@@ -1035,7 +1035,7 @@ class ReportDataCollector:
             )
 
         dark_web_monitoring = await _collect_dark_web_summary(
-            session, tid, sid, getattr(scan_data, "target", "") or ""
+            session, tid, sid, getattr(scan_data, "target", "") or "", scan_options=scan_opts
         )
 
         out = ScanReportData(
@@ -1087,13 +1087,22 @@ class ReportDataCollector:
 
 
 async def _collect_dark_web_summary(
-    session: AsyncSession, tenant_id: str, scan_id: str, target: str
+    session: AsyncSession,
+    tenant_id: str,
+    scan_id: str,
+    target: str,
+    *,
+    scan_options: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Assemble the Dark Web Monitoring summary from persisted observations.
 
-    Returns ``None`` when no DWM rows exist (the report section then shows
-    ``not_collected`` — DWM is off by default). Never raises: a failure degrades
-    to ``None`` so report generation is unaffected.
+    When DWM rows exist, returns the full ``present`` summary. When NONE exist,
+    the three gates (global flag + per-scan opt-in + tenant entitlement) are
+    evaluated so the summary carries an EXPLICIT, honest status —
+    ``disabled`` / ``not_entitled`` / ``not_collected`` — instead of being lost
+    (REAL-VAL-11: returning ``None`` erased the reason the sweep produced nothing,
+    e.g. a Full Surface scan that opted in but was globally disabled). Never
+    raises: a failure degrades to ``None`` so report generation is unaffected.
     """
 
     try:
@@ -1123,7 +1132,25 @@ async def _collect_dark_web_summary(
             .all()
         )
         if not rows:
-            return None
+            # No observations: surface WHY via the gate decision rather than a bare
+            # absence. Entitlement is resolved server-side (fail-closed); the gate
+            # maps (global flag, per-scan opt-in, entitlement) -> an honest status.
+            from src.intel.dark_web.entitlement import tenant_has_dwm_entitlement
+            from src.intel.dark_web.gates import evaluate_dark_web_gate
+
+            entitled = await tenant_has_dwm_entitlement(session, tenant_id)
+            decision = evaluate_dark_web_gate(scan_options, tenant_entitled=entitled)
+            empty_report = _Report(
+                scan_id=scan_id,
+                target=target,
+                selectors_count=0,
+                observations=[],
+                status=decision.status,
+            )
+            return empty_report.to_summary_dict()
+
+        def _prov(r: _Row) -> dict[str, Any]:
+            return r.provenance if isinstance(r.provenance, dict) else {}
 
         observations = [
             _Obs(
@@ -1142,6 +1169,11 @@ async def _collect_dark_web_summary(
                 raw_sha256=r.raw_sha256 or "",
                 chain_hash=r.chain_hash or "",
                 redacted_summary=r.redacted_summary or "",
+                # No dedicated columns: the report-safe credential meta was mirrored
+                # into the provenance JSON at write time (F3-E3), read back here.
+                masked_identity=str(_prov(r).get("masked_identity") or ""),
+                secret_kind=str(_prov(r).get("secret_kind") or ""),
+                algorithm=str(_prov(r).get("algorithm") or ""),
                 collector=r.collector or "",
                 provenance=r.provenance or {},
             )
