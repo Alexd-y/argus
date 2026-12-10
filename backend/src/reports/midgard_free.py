@@ -244,18 +244,90 @@ def _is_safe_teaser_candidate(f: Finding) -> bool:
     return bool(_safe_evidence_for(f))
 
 
+# F3.8 / TIER-MID-03 — a teaser's evidence must read as a human observation (a DNS
+# record, a response header, certificate parameters), never a raw scanner token. A
+# duplicated tool token (a nuclei template id, a tool slug, a bare hash) leaking into
+# the one free sample is the defect these patterns close.
+_TOOL_TOKENS: frozenset[str] = frozenset(
+    {
+        "nuclei",
+        "dalfox",
+        "httpx",
+        "whatweb",
+        "testssl",
+        "sslyze",
+        "nmap",
+        "ffuf",
+        "sqlmap",
+        "nikto",
+        "wpscan",
+        "katana",
+        "subfinder",
+        "amass",
+        "spiderfoot",
+        "gowitness",
+        "dnsx",
+        "naabu",
+        "trivy",
+        "semgrep",
+        "gitleaks",
+    }
+)
+#: A bracketed template id / tag as emitted by nuclei et al.: ``[dns-saas]`` ``[info]``.
+_TEMPLATE_TAG_RE = re.compile(r"\[[a-z0-9][a-z0-9:_\-./]*\]")
+#: A multi-segment lowercase slug with >=2 separators, e.g. ``dns-saas-service-detection``.
+_SLUG_TOKEN_RE = re.compile(r"^[a-z0-9]+(?:[-:_/.][a-z0-9]+){2,}$")
+#: A long opaque alnum/base64 run that reads as a hash / token, not a word.
+_HASH_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=]{24,}$")
+
+
+def _is_token_style_evidence(text: str) -> bool:
+    """True when *text* is a raw tool token rather than a human-readable observation.
+
+    Prose (anything with internal whitespace and no scanner signature) is never
+    token-style, so a real sentence like "DMARC record not published" always
+    passes. A nuclei-style bracket tag, a line opening with a scanner name, a
+    multi-segment slug or a bare hash is rejected so it can never become the free
+    teaser's evidence (F3.8).
+    """
+    s = text.strip()
+    if not s:
+        return True
+    low = s.lower()
+    # A bracketed nuclei-style template id / tag anywhere → tool dump.
+    if _TEMPLATE_TAG_RE.search(low):
+        return True
+    # A line that opens with a known scanner name (`nuclei: ...`, `httpx ...`).
+    head = re.split(r"[\s:]+", low, maxsplit=1)[0]
+    if head in _TOOL_TOKENS:
+        return True
+    # Single-token values (no whitespace) that are machine artefacts.
+    if not any(ch.isspace() for ch in s):
+        if low in _TOOL_TOKENS:
+            return True
+        if _SLUG_TOKEN_RE.match(low):
+            return True
+        if _HASH_TOKEN_RE.match(s):
+            return True
+    return False
+
+
 def _safe_evidence_for(f: Finding) -> str:
     """Return a non-intrusive observation suitable as teaser evidence.
 
     Only safe, descriptive fields are considered — never ``proof_of_concept``,
     ``raw_request``/``raw_response``, ``tool_command`` or
     ``verification_command``. The result is a plain observation (a DNS record,
-    a response header, certificate parameters), not an attack.
+    a response header, certificate parameters), not an attack. A token-style
+    value (raw scanner output / template id / hash) is skipped so the free teaser
+    never duplicates a tool token into customer bytes (F3.8).
     """
     for attr in ("observed_impact", "tool_output_excerpt", "description"):
         val = getattr(f, attr, None)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
+        if isinstance(val, str):
+            s = val.strip()
+            if s and not _is_token_style_evidence(s):
+                return s
     return ""
 
 
@@ -283,7 +355,10 @@ def select_teaser_finding(findings: list[Finding]) -> Finding | None:
     sample must not expose a proven exploit):
 
     1. A safe configuration candidate (``_is_safe_teaser_candidate``): a non-exploit
-       finding with a deterministic safe fix and a safe observation — most urgent wins.
+       finding with a deterministic safe fix (the KB-style config recipe) and a safe,
+       non-token observation — most urgent wins. F3.8 — a value that reads as a raw
+       tool token is never accepted as that observation (see ``_safe_evidence_for``),
+       so a config finding whose only evidence is a scanner token is not a candidate.
     2. Else a non-exploit finding that has a *specific* remediation KB entry, preferring
        the LOWEST severity that still has one (a modest, fully-writeable sample rather
        than the scariest headline).

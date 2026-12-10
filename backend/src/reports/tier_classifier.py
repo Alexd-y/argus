@@ -263,13 +263,39 @@ def classify_for_tier(
 
 
 # §A4 — tools whose findings never reach the free Midgard tier (passive OSINT /
-# dark-web intel, capped at SUSPECTED). Matched case-insensitively on tool_name.
+# dark-web intel, capped at SUSPECTED). Matched case-insensitively on the resolved
+# source tool.
 _MIDGARD_EXCLUDED_TOOLS: Final[frozenset[str]] = frozenset({"spiderfoot"})
+
+
+def _resolve_source_tool(f: Finding) -> str:
+    """Resolve *f*'s producing tool (lower-cased; ``""`` when unknown).
+
+    F3.8 — on production data ``tool_name`` is frequently empty; the detecting
+    tool is recorded on ``provenance.source_tool`` or inside
+    ``proof_of_concept.tool`` instead. The §A4 source exclusion MUST consult all
+    three, in that priority order, or it silently fails OPEN for exactly the
+    passive sources (e.g. SpiderFoot) it exists to bar from the free tier.
+    """
+    name = (getattr(f, "tool_name", "") or "").strip()
+    if name:
+        return name.lower()
+    prov = getattr(f, "provenance", None)
+    if isinstance(prov, dict):
+        src = prov.get("source_tool")
+        if isinstance(src, str) and src.strip():
+            return src.strip().lower()
+    poc = getattr(f, "proof_of_concept", None)
+    if isinstance(poc, dict):
+        tool = poc.get("tool") or poc.get("tool_name")
+        if isinstance(tool, str) and tool.strip():
+            return tool.strip().lower()
+    return ""
 
 
 def _is_midgard_excluded_source(f: Finding) -> bool:
     """True if *f* comes from a source barred from the free Midgard tier."""
-    return (getattr(f, "tool_name", "") or "").strip().lower() in _MIDGARD_EXCLUDED_TOOLS
+    return _resolve_source_tool(f) in _MIDGARD_EXCLUDED_TOOLS
 
 
 def _project_midgard(

@@ -1097,7 +1097,10 @@ def build_ragnarok_json(
             "total": len(finding_objs),
             "open": open_count,
             "bySeverity": by_sev,
-            "subdomainsDiscovered": _int_or_none(ctx.get("subdomainsDiscovered")),
+            # F3.8 — subdomain discovery is a Full-Surface deliverable; gate it to the
+            # tier-projected ``subdomains`` block so it never leaks into an Overview /
+            # Continuous summary (the "Subdomains Discovered (0)" defect).
+            "subdomainsDiscovered": subdomains.get("discovered") if subdomains else None,
             "darkWebExposures": len(dark_web["exposures"]) if dark_web else 0,
             "assessmentBasis": ctx.get("assessmentBasis")
             or "Unauthenticated external security observations.",
