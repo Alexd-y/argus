@@ -152,16 +152,21 @@ def render_ragnarok_bundle_objects(
     objects: list[BundleObject] = []
     for doc in REPORT_DOCUMENTS:
         slug = doc.replace("_", "-")
-        html = render_document_html(
-            projected, tier=tier, document=doc, context=context
-        ).encode("utf-8")
+        html = render_document_html(projected, tier=tier, document=doc, context=context).encode(
+            "utf-8"
+        )
         objects.append(BundleObject(doc, "html", f"{stem}_{slug}.html", html))
         try:
             pdf = render_document_pdf(projected, tier=tier, document=doc, context=context)
         except RuntimeError:
+            # EXP-PDF-06 / FA-15 — a PDF that could not be produced is MISSING, not a
+            # fallback (the real engine→engine fallback is logged inside
+            # render_document_pdf). Record it as a distinct event; the F6 release gate
+            # turns the missing PDF into a failed report (fail-closed), so the bundle
+            # never silently ships fewer than nine files.
             logger.warning(
-                "report_pdf_backend_fallback",
-                extra={"event": "report_pdf_backend_fallback", "tier": tier, "document": doc},
+                "report_pdf_missing",
+                extra={"event": "report_pdf_missing", "tier": tier, "document": doc},
             )
         else:
             objects.append(

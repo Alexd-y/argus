@@ -1747,7 +1747,9 @@ def _html_to_pdf_bytes(html_doc: str, *, document: str, tier: str, completed: st
     if getattr(_pb, "WeasyPrintBackend", None) and _pb.WeasyPrintBackend.is_available():
         backends.append(_pb.WeasyPrintBackend())
     if not backends:
-        raise RuntimeError("No PDF backend available (need chromium/playwright or WeasyPrint)")
+        raise _pb.PdfBackendUnavailable(
+            "No PDF backend available (need chromium/playwright or WeasyPrint)"
+        )
 
     with tempfile.TemporaryDirectory() as td:
         out = _Path(td) / f"{document}.pdf"
@@ -1778,7 +1780,7 @@ def _html_to_pdf_bytes(html_doc: str, *, document: str, tier: str, completed: st
                         },
                     )
                 return out.read_bytes()
-        raise RuntimeError(f"PDF render failed across backends: {last_err}")
+        raise _pb.PdfBackendUnavailable(f"PDF render failed across backends: {last_err}")
 
 
 def render_document_pdf(

@@ -125,22 +125,62 @@ def test_valid_tier_json_is_ragnarok_schema(client: TestClient) -> None:
     assert len(doc["findings"]) == 2
 
 
-def test_bundle_zip_contains_machine_and_html_files(client: TestClient) -> None:
+def test_bundle_zip_contains_all_nine_files_with_backend(client: TestClient) -> None:
+    """F6.1/F6.2 — with a PDF engine the ZIP is the full nine files incl. 3 PDFs."""
     import io as _io
     import zipfile
 
     report, scan = _report("valhalla"), _scan("deep")
     p1, p2, p3, p4 = _patches(report, scan)
-    with p1, p2, p3, p4:
+    # Mock the PDF engine at the render-once layer so the on-demand bundle produces
+    # all three PDFs (the test environment has no real Chromium/WeasyPrint).
+    pdf_patch = patch(
+        "src.reports.ragnarok_bundle.render_document_pdf",
+        return_value=b"%PDF-1.7\n%fake\n",
+    )
+    with p1, p2, p3, p4, pdf_patch:
         resp = client.get(f"/api/v1/reports/{_REPORT}/bundle.zip")
     assert resp.status_code == 200, resp.text
     assert resp.headers["content-type"] == "application/zip"
     names = zipfile.ZipFile(_io.BytesIO(resp.content)).namelist()
-    # 3 HTML documents + json + md + csv are always present (PDFs when an engine exists).
+    assert len(names) == 9, names
+    assert sum(n.endswith(".pdf") for n in names) == 3
     assert sum(n.endswith(".html") for n in names) == 3
     assert any(n.endswith("_report.json") for n in names)
     assert any(n.endswith("_report.md") for n in names)
     assert any(n.endswith("_findings.csv") for n in names)
+
+
+def test_bundle_zip_503_without_pdf_backend(client: TestClient) -> None:
+    """Rule 3 — a nine-file ZIP never contains six: no engine → 503, not a short ZIP."""
+    report, scan = _report("valhalla"), _scan("deep")
+    p1, p2, p3, p4 = _patches(report, scan)
+    no_pdf = patch(
+        "src.reports.ragnarok_bundle.render_document_pdf",
+        side_effect=RuntimeError("no engine"),
+    )
+    with p1, p2, p3, p4, no_pdf:
+        resp = client.get(f"/api/v1/reports/{_REPORT}/bundle.zip")
+    assert resp.status_code == 503, resp.text
+    assert "pdf_backend_unavailable" in resp.text
+
+
+def test_download_pdf_503_without_backend_never_html(client: TestClient) -> None:
+    """F6.2 / REAL-PIPE-05 — a format=pdf request returns 503 pdf_backend_unavailable,
+    never an HTML body with status 200."""
+    report, scan = _report("valhalla"), _scan("deep")
+    p1, p2, p3, p4 = _patches(report, scan)
+    no_pdf = patch(
+        "src.api.routers.reports._ragnarok_pdf",
+        side_effect=RuntimeError("no engine"),
+    )
+    with p1, p2, p3, p4, no_pdf:
+        resp = client.get(
+            f"/api/v1/reports/{_REPORT}/download?format=pdf&document=full_report&regenerate=true"
+        )
+    assert resp.status_code == 503, resp.text
+    assert "pdf_backend_unavailable" in resp.text
+    assert "text/html" not in resp.headers.get("content-type", "")
 
 
 def test_bundle_zip_cross_tier_is_403(client: TestClient) -> None:

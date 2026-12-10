@@ -138,9 +138,7 @@ VALID_FORMATS = {
 # (§1). Internal operator artifacts (valhalla_sections.csv, valhalla_llm_*,
 # verification_kit) are admin-only; ``xml`` is on demand for Full Surface only
 # (enforced after the tier gate). The legacy ``schema=argus-legacy`` bypass is gone.
-_CUSTOMER_DOWNLOAD_FORMATS: frozenset[str] = frozenset(
-    {"pdf", "html", "json", "md", "csv", "xml"}
-)
+_CUSTOMER_DOWNLOAD_FORMATS: frozenset[str] = frozenset({"pdf", "html", "json", "md", "csv", "xml"})
 CONTENT_TYPES = {
     "pdf": "application/pdf",
     "html": "text/html; charset=utf-8",
@@ -313,7 +311,9 @@ def _findings_to_schema(findings: list[FindingModel]) -> list[Finding]:
 )
 async def list_reports(
     target: str | None = Query(None, description="Filter by target URL"),
-    scan_id: str | None = Query(None, description="Filter by scan id (F1.5 — resolve a scan's report)"),
+    scan_id: str | None = Query(
+        None, description="Filter by scan id (F1.5 — resolve a scan's report)"
+    ),
     tenant_id: str = Depends(get_current_tenant_id),
 ) -> list[ReportListResponse]:
     """List reports. Filtered by tenant (IDOR-safe). Optional filter by target or scan.
@@ -335,8 +335,7 @@ async def list_reports(
             q = q.where(Report.target == target)
         result = await session.execute(q)
         reports = [
-            r for r in result.scalars().all()
-            if (r.report_metadata or {}).get("role") != "anchor"
+            r for r in result.scalars().all() if (r.report_metadata or {}).get("role") != "anchor"
         ]
 
         # Frontend historically passed host-only (?target=example.com) while Report.target is full URL.
@@ -576,7 +575,9 @@ async def download_report(
                 )
                 if fmt == "html":
                     body, media = (
-                        _ragnarok_html(projected, tier=tier_str, document=doc, context=ctx).encode("utf-8"),
+                        _ragnarok_html(projected, tier=tier_str, document=doc, context=ctx).encode(
+                            "utf-8"
+                        ),
                         "text/html; charset=utf-8",
                     )
                     disp = _bundle_filename(ctx, doc, "html")
@@ -588,15 +589,22 @@ async def download_report(
                         )
                         disp = _bundle_filename(ctx, doc, "pdf")
                     except RuntimeError:
+                        # F6.2 / REAL-PIPE-05 — a PDF request must NEVER return HTML with
+                        # 200. When no engine can produce the PDF, fail closed with 503
+                        # so the client retries / the operator fixes the backend instead
+                        # of silently receiving a mislabelled .html document.
                         logger.warning(
-                            "report_pdf_backend_fallback",
-                            extra={"tier": tier_str, "document": doc, "report_id": report_id},
+                            "report_pdf_backend_unavailable",
+                            extra={
+                                "event": "report_pdf_backend_unavailable",
+                                "tier": tier_str,
+                                "document": doc,
+                                "report_id": report_id,
+                            },
                         )
-                        body, media = (
-                            _ragnarok_html(projected, tier=tier_str, document=doc, context=ctx).encode("utf-8"),
-                            "text/html; charset=utf-8",
-                        )
-                        disp = _bundle_filename(ctx, doc, "html")
+                        raise HTTPException(
+                            status_code=503, detail="pdf_backend_unavailable"
+                        ) from None
                 elif fmt == "json":
                     body, media = (
                         _ragnarok_json(projected, tier=tier_str, context=ctx).encode("utf-8"),
@@ -833,14 +841,18 @@ async def download_report_bundle(
         # F1.3 (rule 2) — assemble the ZIP from the stored, once-rendered objects.
         try:
             stored_rows = (
-                await session.execute(
-                    select(ReportObject).where(
-                        cast(ReportObject.report_id, String) == report_id,
-                        cast(ReportObject.tenant_id, String) == tenant_id,
-                        ReportObject.format.in_(_BUNDLE_FORMATS),
+                (
+                    await session.execute(
+                        select(ReportObject).where(
+                            cast(ReportObject.report_id, String) == report_id,
+                            cast(ReportObject.tenant_id, String) == tenant_id,
+                            ReportObject.format.in_(_BUNDLE_FORMATS),
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             valid = [r for r in stored_rows if r.object_key]
             if len(valid) >= 9:
                 ctx = await build_ragnarok_context(
@@ -849,19 +861,24 @@ async def download_report_bundle(
                 for ro in valid:
                     data = download_by_key(ro.object_key)
                     if data is not None:
-                        files[_bundle_object_name(ctx, ro.format, ro.document or "full_report")] = data
+                        files[_bundle_object_name(ctx, ro.format, ro.document or "full_report")] = (
+                            data
+                        )
         except Exception:  # noqa: BLE001 — stored read is best-effort; fall back to render
-            logger.warning(
-                "ragnarok_bundle_stored_read_failed", extra={"report_id": report_id}
-            )
+            logger.warning("ragnarok_bundle_stored_read_failed", extra={"report_id": report_id})
             files = {}
         # Rule 3: a nine-file ZIP never contains six — if the stored set is
         # incomplete (old scans, a failed object), render the whole bundle fresh.
         if len(files) < 9:
             try:
                 rd, jctx = await build_report_export_payload(
-                    session, tenant_id=tenant_id, report_id=report_id,
-                    scan_id=effective_scan_id, tier=tier_str, include_minio=True, sync_ai=False,
+                    session,
+                    tenant_id=tenant_id,
+                    report_id=report_id,
+                    scan_id=effective_scan_id,
+                    tier=tier_str,
+                    include_minio=True,
+                    sync_ai=False,
                 )
                 projected = _classify_for_tier(rd, _ReportTier(tier_str))
                 # F1.1 — one shared context drives cover meta, brand and filenames.
@@ -874,7 +891,7 @@ async def download_report_bundle(
                     scan_id=effective_scan_id,
                 )
                 domain = ctx.get("domain") or str(report.target or "report")
-                date = (report.created_at.date().isoformat() if report.created_at else "")
+                date = report.created_at.date().isoformat() if report.created_at else ""
                 files = _render_ragnarok_bundle(
                     projected, tier=tier_str, domain=domain, date=date, context=ctx
                 )
@@ -882,7 +899,24 @@ async def download_report_bundle(
                 raise
             except Exception:
                 logger.exception("ragnarok_bundle_failed", extra={"report_id": report_id})
-                raise HTTPException(status_code=503, detail="Report bundle is temporarily unavailable.") from None
+                raise HTTPException(
+                    status_code=503, detail="Report bundle is temporarily unavailable."
+                ) from None
+        # F6.1/F6.2 (rule 3) — a nine-file ZIP never contains six. If the bundle still
+        # lacks a file after the fresh render (typically the 3 PDFs when no engine is
+        # available), fail closed with 503 rather than shipping an incomplete archive.
+        pdf_count = sum(1 for n in files if n.lower().endswith(".pdf"))
+        if len(files) < 9 or pdf_count < 3:
+            logger.warning(
+                "report_bundle_incomplete",
+                extra={
+                    "event": "report_bundle_incomplete",
+                    "report_id": report_id,
+                    "files_n": len(files),
+                    "pdf_n": pdf_count,
+                },
+            )
+            raise HTTPException(status_code=503, detail="pdf_backend_unavailable")
         zip_name = _bundle_filename(ctx or {}, "bundle", "zip")
 
     buf = io.BytesIO()
