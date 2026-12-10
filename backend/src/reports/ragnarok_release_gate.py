@@ -104,6 +104,11 @@ _TOOL_RE = re.compile(
 )
 _AWS_KEY_RE = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
 _WEAKNESS_ID_RE = re.compile(r"\bRGN-[A-Z]+-\d{4}\b")
+# F7.1 / REAL-ASG-08 — a raw producer-token description (``TLS_PROBE; …``) or the
+# ``; PoC: curl`` / ``; Payload: curl`` token composition must never reach customer
+# bytes; the renderers carry the tool's own prose and structured evidence instead.
+_TOKEN_DESC_RE = re.compile(r"(?m)^\s*[A-Z][A-Z0-9_]{3,};\s")
+_COMPOSED_POC_RE = re.compile(r";\s*(?:PoC|Payload)(?:\s*\(curl\))?:\s*curl", re.IGNORECASE)
 
 
 def _guard(label: str, fn: Callable[[], list[str]], out: list[str]) -> None:
@@ -298,6 +303,10 @@ def _scan_forbidden(label: str, text: str, *, tenant_id: str | None) -> list[str
             out.append(f"LEAK: {label}: forbidden token '{sub}'")
     if _AWS_KEY_RE.search(text):
         out.append(f"LEAK: {label}: AWS access key")
+    if _COMPOSED_POC_RE.search(text):
+        out.append(f"LEAK: {label}: raw '; PoC: curl' token composition in prose")
+    if _TOKEN_DESC_RE.search(text):
+        out.append(f"LEAK: {label}: raw producer-token description")
     if tenant_id and len(str(tenant_id)) >= 32 and str(tenant_id) in text:
         out.append(f"LEAK: {label}: tenant id")
     return out

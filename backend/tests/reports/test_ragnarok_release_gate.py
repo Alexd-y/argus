@@ -135,6 +135,21 @@ def test_storage_token_leak_is_blocker() -> None:
     assert any("forbidden token" in b for b in blockers)
 
 
+def test_token_description_leak_is_blocker() -> None:
+    """F7.1 / REAL-ASG-08 — a raw producer-token description or a '; PoC: curl' token
+    composition in customer bytes fails the release."""
+    objs = _bundle("valhalla")
+    i = next(i for i, o in enumerate(objs) if (o.document, o.format) == ("full_report", "md"))
+    objs[i] = BundleObject(
+        "full_report",
+        "md",
+        "r.md",
+        objs[i].data + b"\nTLS_PROBE; PoC: curl -v 'https://x/'\n",
+    )
+    blockers = ragnarok_bundle_blockers(objs, tier="valhalla")
+    assert any("PoC: curl" in b or "producer-token" in b for b in blockers)
+
+
 def test_tenant_uuid_leak_is_blocker() -> None:
     tenant = "11111111-2222-3333-4444-555555555555"
     objs = _bundle("valhalla")
