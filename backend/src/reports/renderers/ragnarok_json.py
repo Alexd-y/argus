@@ -542,6 +542,64 @@ def _attack_surface(
     }
 
 
+def _compliance(finding_objs: list[dict[str, Any]], *, tier: str) -> list[dict[str, Any]]:
+    """Per-framework compliance control roll-up (§3.4) — Continuous + Full Surface only.
+
+    For each top-level framework, aggregate the per-finding control mappings
+    (``classification.frameworkMappings``) into Control · Name · Findings · Crit · High ·
+    Med rows and the count of distinct findings that mapped to the framework. Replaces
+    the OWASP roll-up table in customer documents. Returns ``[]`` below Continuous, so
+    the section simply does not appear (tier gate)."""
+    if tier not in _TIERS_WITH_COMPLIANCE:
+        return []
+    fw_meta = {fw["id"]: fw for fw in rm.top_level_frameworks()}
+    controls: dict[str, dict[str, dict[str, Any]]] = {fid: {} for fid in fw_meta}
+    mapped: dict[str, set[str]] = {fid: set() for fid in fw_meta}
+    for fb in finding_objs:
+        fm = (fb.get("classification") or {}).get("frameworkMappings") or {}
+        if not isinstance(fm, dict):
+            continue
+        sev = fb.get("ragnarok", {}).get("severity")
+        fid_finding = fb.get("id")
+        for fw_id, ctrls in fm.items():
+            if fw_id not in controls or not isinstance(ctrls, list):
+                continue
+            touched = False
+            for c in ctrls:
+                if not isinstance(c, dict) or not c.get("id"):
+                    continue
+                entry = controls[fw_id].setdefault(
+                    str(c["id"]),
+                    {
+                        "id": str(c["id"]),
+                        "name": c.get("name"),
+                        "findings": 0,
+                        "critical": 0,
+                        "high": 0,
+                        "medium": 0,
+                    },
+                )
+                entry["findings"] += 1
+                if sev in ("critical", "high", "medium"):
+                    entry[sev] += 1
+                touched = True
+            if touched and fid_finding:
+                mapped[fw_id].add(str(fid_finding))
+    out: list[dict[str, Any]] = []
+    for fw_id, meta in fw_meta.items():
+        rows = sorted(controls[fw_id].values(), key=lambda c: (-c["findings"], c["id"]))
+        out.append(
+            {
+                "id": fw_id,
+                "name": meta.get("name"),
+                "mappingBasis": meta.get("mappingBasis"),
+                "mappedFindings": len(mapped[fw_id]),
+                "controls": rows,
+            }
+        )
+    return out
+
+
 def build_ragnarok_json(
     data: ReportData,
     *,
@@ -634,6 +692,9 @@ def build_ragnarok_json(
             "note": ctx.get("note"),
         },
         "frameworks": rm.top_level_frameworks() if tier in _TIERS_WITH_COMPLIANCE else [],
+        # F3.4 — per-framework control roll-up (Continuous/Full Surface); drives the
+        # Compliance Relevance control tables, replacing the OWASP roll-up.
+        "compliance": _compliance(finding_objs, tier=tier),
         "findings": finding_objs,
         # F3.3 — Attack Surface aggregation (apex + per-host severity roll-up) derived
         # from the tier-projected finding targets; Full Surface folds in subdomains.

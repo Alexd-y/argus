@@ -215,15 +215,66 @@ def _md_weakness_details_body(doc: dict[str, Any], tier: str) -> list[str]:
         if owner:
             out.append(f"**Suggested owner:** {_esc(owner)}")
             out.append("")
+        # Per-finding compliance mapping (F3.4) — ``{id} · {name}`` grouped by framework,
+        # mirroring the HTML card chips so MD carries the same control relevance.
+        fw = (f.get("classification") or {}).get("frameworkMappings") or {}
+        iso = fw.get("iso27001") or []
+        soc = fw.get("soc2") or []
+        if iso or soc:
+
+            def _ctrl_txt(controls: list[dict[str, Any]]) -> str:
+                return "; ".join(
+                    f"{_esc(c.get('id'))} · {_esc(c.get('name'))}"
+                    for c in controls
+                    if isinstance(c, dict) and c.get("id")
+                )
+
+            pieces = []
+            if iso:
+                pieces.append(f"ISO/IEC 27001: {_ctrl_txt(iso)}")
+            if soc:
+                pieces.append(f"SOC 2: {_ctrl_txt(soc)}")
+            out.append("**Compliance:** " + " · ".join(pieces))
+            out.append("")
     return out
 
 
+_COMPLIANCE_INTRO = (
+    "These mappings relate observed weaknesses to recognised control frameworks to "
+    "support gap analysis. They are an external-assessment aid, not a certification or "
+    "audit opinion."
+)
+_COMPLIANCE_DISCLAIMER = (
+    "Mappings are indicative. A formal audit against the full control set — including "
+    "organisational and physical controls not observable externally — is required for "
+    "any attestation."
+)
+
+
 def _md_compliance_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: ARG001
-    out: list[str] = []
-    for fw in doc.get("frameworks") or []:
+    """Compliance Relevance (§3.4): intro, per-framework h3 + control table, disclaimer."""
+    out: list[str] = [_esc_inline(_COMPLIANCE_INTRO), ""]
+    for fw in doc.get("compliance") or []:
+        out.append(f"### {_esc(fw.get('name'))}")
+        out.append("")
         out.append(
-            f"- **{_esc(fw.get('name'))}** ({_esc(fw.get('id'))}) — {_esc(fw.get('mappingBasis'))}"
+            f"{_esc_inline(fw.get('mappingBasis'))} · {fw.get('mappedFindings') or 0} "
+            "mapped finding(s)"
         )
+        out.append("")
+        controls = fw.get("controls") or []
+        if controls:
+            out.append("| Control | Name | Findings | Crit | High | Med |")
+            out.append("| --- | --- | --- | --- | --- | --- |")
+            for c in controls:
+                out.append(
+                    f"| {_esc(c.get('id'))} | {_esc(c.get('name'))} | {c.get('findings') or 0} "
+                    f"| {c.get('critical') or 0} | {c.get('high') or 0} | {c.get('medium') or 0} |"
+                )
+        else:
+            out.append("No findings mapped to this framework.")
+        out.append("")
+    out.append(f"> {_esc_inline(_COMPLIANCE_DISCLAIMER)}")
     out.append("")
     return out
 

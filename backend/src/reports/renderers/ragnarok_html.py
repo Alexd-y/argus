@@ -411,15 +411,24 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
     if proof_parts:
         parts.append('<div class="block-label">Proof</div>')
         parts.extend(proof_parts)
+    # Per-card compliance chips (F3.4): ``{id} · {name}`` grouped by framework.
     fw = (f.get("classification", {}) or {}).get("frameworkMappings") or {}
-    chips = [
-        f'<span class="chip">{_e(c.get("id"))}</span>'
-        for c in (fw.get("iso27001") or []) + (fw.get("soc2") or [])
-    ]
-    if chips:
-        parts.append(
-            f'<div class="block-label">Compliance Relevance</div><div class="chips">{"".join(chips)}</div>'
+
+    def _fw_chips(controls: list[dict[str, Any]]) -> str:
+        return "".join(
+            f'<span class="chip">{_e(c.get("id"))} · {_e(c.get("name"))}</span>'
+            for c in controls
+            if isinstance(c, dict) and c.get("id")
         )
+
+    iso_chips = _fw_chips(fw.get("iso27001") or [])
+    soc_chips = _fw_chips(fw.get("soc2") or [])
+    if iso_chips or soc_chips:
+        parts.append('<div class="block-label">Compliance Relevance</div>')
+        if iso_chips:
+            parts.append(f'<div class="chips">{iso_chips}</div>')
+        if soc_chips:
+            parts.append(f'<div class="chips">{soc_chips}</div>')
     # Suggested owner / How to validate the fix (TIER-ALL-06) — owner from the
     # top-level field so it shows even when the remediation block is gated out.
     owner = r.get("suggestedOwner") or rem.get("suggestedOwner")
@@ -493,13 +502,45 @@ def _dark_web_body(doc: dict[str, Any], *, tier: str) -> str:
     )
 
 
+_COMPLIANCE_INTRO = (
+    "These mappings relate observed weaknesses to recognised control frameworks to "
+    "support gap analysis. They are an external-assessment aid, not a certification or "
+    "audit opinion."
+)
+_COMPLIANCE_DISCLAIMER = (
+    "Mappings are indicative. A formal audit against the full control set — including "
+    "organisational and physical controls not observable externally — is required for "
+    "any attestation."
+)
+
+
 def _compliance_body(doc: dict[str, Any]) -> str:
-    fws = doc.get("frameworks") or []
-    items = "".join(
-        f"<li><b>{_e(fw.get('name'))}</b> ({_e(fw.get('id'))}) — {_e(fw.get('mappingBasis'))}</li>"
-        for fw in fws
-    )
-    return f"<ul>{items}</ul>"
+    """Compliance Relevance (§3.4): intro, a per-framework h3 + Control/Name/Findings/
+    Crit/High/Med table, and the disclaimer callout. Replaces the OWASP roll-up."""
+    frameworks = doc.get("compliance") or []
+    parts: list[str] = [f"<p>{_e(_COMPLIANCE_INTRO)}</p>"]
+    for fw in frameworks:
+        parts.append(f"<h3>{_e(fw.get('name'))}</h3>")
+        parts.append(
+            f"<p>{_e(fw.get('mappingBasis'))} · "
+            f"{_e(fw.get('mappedFindings') or 0)} mapped finding(s)</p>"
+        )
+        controls = fw.get("controls") or []
+        if controls:
+            rows = "".join(
+                f"<tr><td class='mono'>{_e(c.get('id'))}</td><td>{_e(c.get('name'))}</td>"
+                f"<td>{_e(c.get('findings') or 0)}</td><td>{_e(c.get('critical') or 0)}</td>"
+                f"<td>{_e(c.get('high') or 0)}</td><td>{_e(c.get('medium') or 0)}</td></tr>"
+                for c in controls
+            )
+            parts.append(
+                "<table><thead><tr><th>Control</th><th>Name</th><th>Findings</th>"
+                f"<th>Crit</th><th>High</th><th>Med</th></tr></thead><tbody>{rows}</tbody></table>"
+            )
+        else:
+            parts.append("<p>No findings mapped to this framework.</p>")
+    parts.append(f"<div class='callout'>{_e(_COMPLIANCE_DISCLAIMER)}</div>")
+    return "".join(parts)
 
 
 def _exec_summary_body(doc: dict[str, Any], *, brand: dict[str, Any]) -> str:

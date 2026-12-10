@@ -169,9 +169,9 @@ def build_sections(
         target_intel = _target_intel_section(doc)
         if target_intel:
             sections.append(target_intel)
-        if doc.get("frameworks"):
+        if doc.get("compliance"):
             sections.append(
-                Section(KIND_COMPLIANCE, "Compliance Relevance", payload=doc.get("frameworks"))
+                Section(KIND_COMPLIANCE, "Compliance Relevance", payload=doc.get("compliance"))
             )
         if _dark_web_present(doc):
             sections.append(
