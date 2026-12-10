@@ -209,6 +209,17 @@ td .z,td.z{color:var(--muted);}
   color:var(--ink-2);font-size:9pt;}
 .locked .cta{display:inline-block;margin-top:7pt;color:var(--accent-2);font-weight:700;}
 
+/* Continuous short findings (F3.7): compact rows + one upsell panel per group. */
+.short-group{margin:10pt 0;}
+.short-row{display:flex;align-items:baseline;gap:8pt;flex-wrap:wrap;padding:7pt 0;
+  border-bottom:1px solid var(--line);}
+.short-row .sid{font-size:8pt;color:var(--accent-2);}
+.short-row .stitle{font-weight:600;color:var(--ink);font-size:9.5pt;}
+.short-row .sdesc{flex-basis:100%;color:var(--ink-2);font-size:8.5pt;margin-top:3pt;}
+.upsell{background:var(--panel);border:1px solid #d8cdf4;border-left:3px solid var(--accent);
+  border-radius:9px;padding:10pt 13pt;margin:8pt 0 4pt;color:var(--ink-2);font-size:9pt;}
+.upsell .cta{display:inline-block;margin-top:2pt;color:var(--accent-2);font-weight:700;text-decoration:none;}
+
 /* TOC / sections --------------------------------------------------------- */
 .toc{list-style:none;margin:8pt 0;padding:0;}
 .toc li{margin:4pt 0;border-bottom:1px dotted var(--line);padding-bottom:3pt;}

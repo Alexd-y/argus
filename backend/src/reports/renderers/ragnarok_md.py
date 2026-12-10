@@ -136,109 +136,161 @@ def _md_weakness_summary_body(doc: dict[str, Any], tier: str) -> list[str]:  # n
     return out
 
 
+def _md_finding_visibility(f: dict[str, Any]) -> str:
+    return str(((f.get("metadata", {}) or {}).get("labels", {}) or {}).get("visibility") or "full")
+
+
+def _md_short_finding_row(f: dict[str, Any]) -> list[str]:
+    """F3.7 — a Continuous medium/low/info finding as a compact Markdown row."""
+    r = f.get("ragnarok", {}) or {}
+    desc = r.get("description") or r.get("summary")
+    line = f"- {_sev_text(r)} **{_esc(r.get('weaknessId'))}** {_esc_inline(r.get('title'))}"
+    out = [line]
+    if desc:
+        out.append(f"  {_esc_block(desc)}")
+    return out
+
+
+def _md_short_group_panel(sev: str, n: int, tier: str, pricing_url: Any) -> list[str]:
+    nxt = _NEXT_TIER.get(tier, "Full Surface")
+    safe = _safe_url(str(pricing_url)) if pricing_url else None
+    label = f"Upgrade to {_esc_inline(nxt)}"
+    cta = f"[{label}]({safe})" if safe else label
+    return [
+        "",
+        f"> _Available in {_esc_inline(nxt)}: what to fix and step-by-step remediation "
+        f"for these {n} {_esc_inline(sev)} findings._ {cta}",
+        "",
+    ]
+
+
 def _md_weakness_details_body(doc: dict[str, Any], tier: str) -> list[str]:
     out: list[str] = []
-    for f in _sorted_findings(doc):
-        r = f.get("ragnarok", {}) or {}
-        locked = bool((f.get("metadata", {}) or {}).get("labels", {}).get("locked"))
-        out.append(f"#### {_esc(r.get('weaknessId'))}: {_esc(r.get('title'))} — {_sev_text(r)}")
+    findings = _sorted_findings(doc)
+    pricing_url = doc.get("pricingUrl")
+    i, n = 0, len(findings)
+    while i < n:
+        f = findings[i]
+        if _md_finding_visibility(f) == "short":
+            sev = str(f.get("ragnarok", {}).get("severity", "info")).lower()
+            group: list[dict[str, Any]] = []
+            while (
+                i < n
+                and _md_finding_visibility(findings[i]) == "short"
+                and str(findings[i].get("ragnarok", {}).get("severity", "info")).lower() == sev
+            ):
+                group.append(findings[i])
+                i += 1
+            for g in group:
+                out.extend(_md_short_finding_row(g))
+            out.extend(_md_short_group_panel(sev, len(group), tier, pricing_url))
+        else:
+            out.extend(_md_finding_detail(f, tier))
+            i += 1
+    return out
+
+
+def _md_finding_detail(f: dict[str, Any], tier: str) -> list[str]:
+    out: list[str] = []
+    r = f.get("ragnarok", {}) or {}
+    locked = bool((f.get("metadata", {}) or {}).get("labels", {}).get("locked"))
+    out.append(f"#### {_esc(r.get('weaknessId'))}: {_esc(r.get('title'))} — {_sev_text(r)}")
+    out.append("")
+    if locked:
+        nxt = _NEXT_TIER.get(tier, "a higher tier")
+        out.append(f"> _Available in {nxt}: evidence, impact and step-by-step fix._")
         out.append("")
-        if locked:
-            nxt = _NEXT_TIER.get(tier, "a higher tier")
-            out.append(f"> _Available in {nxt}: evidence, impact and step-by-step fix._")
+        return out
+    if r.get("description"):
+        out.append(_esc_block(r["description"]))
+        out.append("")
+    # Affected Asset (DES-FR-13 / VAL-TGT-25).
+    t = f.get("target") or {}
+    if any(t.get(k) for k in ("host", "ipAddress", "url", "resource", "port")):
+        asset = t.get("host") or t.get("resource") or "—"
+        service = (
+            f"{(t.get('protocol') or 'tcp').upper()} / {t.get('port')}" if t.get("port") else "—"
+        )
+        location = t.get("url") or t.get("resource") or "—"
+        out.append(
+            f"**Affected asset.** `{_esc(asset)}` · IP `{_esc(t.get('ipAddress') or '—')}` · "
+            f"{_esc(service)} · `{_esc(location)}`"
+        )
+        out.append("")
+    # Proof (REAL-RR-02 / TIER-ALL-06) — evidence sentence + matched-at / method,
+    # and the raw HTTP block (Valhalla). Rendered whenever ANY evidence field is
+    # present, never gated solely on the summary.
+    ev = f.get("evidence") or {}
+    ev_summary = ev.get("summary")
+    matched = ev.get("matchedAt")
+    extracted = ev.get("extractedResults") or []
+    method = ev.get("assessmentMethod") or []
+    http = ev.get("http") or []
+    if ev_summary or matched or extracted or method or http:
+        if ev_summary:
+            out.append("**Evidence.** " + _esc_block(ev_summary))
             out.append("")
-            continue
-        if r.get("description"):
-            out.append(_esc_block(r["description"]))
+        kv: list[str] = []
+        if matched:
+            kv.append(f"matched at: {matched}")
+        if extracted:
+            kv.append("extracted: " + "; ".join(str(x) for x in extracted))
+        if method:
+            kv.append("method: " + ", ".join(str(m) for m in method))
+        if kv:
+            out.append("> " + "  \n> ".join(_esc_inline(x) for x in kv))
             out.append("")
-        # Affected Asset (DES-FR-13 / VAL-TGT-25).
-        t = f.get("target") or {}
-        if any(t.get(k) for k in ("host", "ipAddress", "url", "resource", "port")):
-            asset = t.get("host") or t.get("resource") or "—"
-            service = (
-                f"{(t.get('protocol') or 'tcp').upper()} / {t.get('port')}"
-                if t.get("port")
-                else "—"
-            )
-            location = t.get("url") or t.get("resource") or "—"
-            out.append(
-                f"**Affected asset.** `{_esc(asset)}` · IP `{_esc(t.get('ipAddress') or '—')}` · "
-                f"{_esc(service)} · `{_esc(location)}`"
-            )
+        if http:
+            body = "\n".join(str(block)[:2000] for block in http)
+            fence = _code_fence(body)
+            out.append(fence)
+            out.append(body)
+            out.append(fence)
             out.append("")
-        # Proof (REAL-RR-02 / TIER-ALL-06) — evidence sentence + matched-at / method,
-        # and the raw HTTP block (Valhalla). Rendered whenever ANY evidence field is
-        # present, never gated solely on the summary.
-        ev = f.get("evidence") or {}
-        ev_summary = ev.get("summary")
-        matched = ev.get("matchedAt")
-        extracted = ev.get("extractedResults") or []
-        method = ev.get("assessmentMethod") or []
-        http = ev.get("http") or []
-        if ev_summary or matched or extracted or method or http:
-            if ev_summary:
-                out.append("**Evidence.** " + _esc_block(ev_summary))
-                out.append("")
-            kv: list[str] = []
-            if matched:
-                kv.append(f"matched at: {matched}")
-            if extracted:
-                kv.append("extracted: " + "; ".join(str(x) for x in extracted))
-            if method:
-                kv.append("method: " + ", ".join(str(m) for m in method))
-            if kv:
-                out.append("> " + "  \n> ".join(_esc_inline(x) for x in kv))
-                out.append("")
-            if http:
-                body = "\n".join(str(block)[:2000] for block in http)
-                fence = _code_fence(body)
-                out.append(fence)
-                out.append(body)
-                out.append(fence)
-                out.append("")
-        rem = f.get("remediation")
-        if rem:
-            if rem.get("solution"):
-                out.append("**Mitigation.** " + _esc_block(rem["solution"]))
-                out.append("")
-            steps = rem.get("steps") or []
-            if steps:  # steps render independently of the solution (VAL-MAP-03)
-                for i, step in enumerate(steps, 1):
-                    out.append(f"{i}. {_esc_block(step)}")
-                out.append("")
-            if rem.get("validation"):
-                out.append("**How to validate.** " + _esc_block(rem["validation"]))
-                out.append("")
-            refs = rem.get("references") or []
-            if refs:
-                out.append("**References:** " + ", ".join(_ref_md(ref) for ref in refs))
-                out.append("")
-        # Owner is not paid detail — emit for every finding (MAP-OWNER-10).
-        owner = r.get("suggestedOwner") or (rem or {}).get("suggestedOwner")
-        if owner:
-            out.append(f"**Suggested owner:** {_esc(owner)}")
+    rem = f.get("remediation")
+    if rem:
+        if rem.get("solution"):
+            out.append("**Mitigation.** " + _esc_block(rem["solution"]))
             out.append("")
-        # Per-finding compliance mapping (F3.4) — ``{id} · {name}`` grouped by framework,
-        # mirroring the HTML card chips so MD carries the same control relevance.
-        fw = (f.get("classification") or {}).get("frameworkMappings") or {}
-        iso = fw.get("iso27001") or []
-        soc = fw.get("soc2") or []
-        if iso or soc:
+        # F3.7 — step-by-step + validation are Full Surface deliverables only.
+        steps = rem.get("steps") or []
+        if steps and tier == "valhalla":  # steps render independently (VAL-MAP-03)
+            for step_i, step in enumerate(steps, 1):
+                out.append(f"{step_i}. {_esc_block(step)}")
+            out.append("")
+        if rem.get("validation") and tier == "valhalla":
+            out.append("**How to validate.** " + _esc_block(rem["validation"]))
+            out.append("")
+        refs = rem.get("references") or []
+        if refs:
+            out.append("**References:** " + ", ".join(_ref_md(ref) for ref in refs))
+            out.append("")
+    # Owner is not paid detail — emit for every finding (MAP-OWNER-10).
+    owner = r.get("suggestedOwner") or (rem or {}).get("suggestedOwner")
+    if owner:
+        out.append(f"**Suggested owner:** {_esc(owner)}")
+        out.append("")
+    # Per-finding compliance mapping (F3.4) — ``{id} · {name}`` grouped by framework,
+    # mirroring the HTML card chips so MD carries the same control relevance.
+    fw = (f.get("classification") or {}).get("frameworkMappings") or {}
+    iso = fw.get("iso27001") or []
+    soc = fw.get("soc2") or []
+    if iso or soc:
 
-            def _ctrl_txt(controls: list[dict[str, Any]]) -> str:
-                return "; ".join(
-                    f"{_esc(c.get('id'))} · {_esc(c.get('name'))}"
-                    for c in controls
-                    if isinstance(c, dict) and c.get("id")
-                )
+        def _ctrl_txt(controls: list[dict[str, Any]]) -> str:
+            return "; ".join(
+                f"{_esc(c.get('id'))} · {_esc(c.get('name'))}"
+                for c in controls
+                if isinstance(c, dict) and c.get("id")
+            )
 
-            pieces = []
-            if iso:
-                pieces.append(f"ISO/IEC 27001: {_ctrl_txt(iso)}")
-            if soc:
-                pieces.append(f"SOC 2: {_ctrl_txt(soc)}")
-            out.append("**Compliance:** " + " · ".join(pieces))
-            out.append("")
+        pieces = []
+        if iso:
+            pieces.append(f"ISO/IEC 27001: {_ctrl_txt(iso)}")
+        if soc:
+            pieces.append(f"SOC 2: {_ctrl_txt(soc)}")
+        out.append("**Compliance:** " + " · ".join(pieces))
+        out.append("")
     return out
 
 

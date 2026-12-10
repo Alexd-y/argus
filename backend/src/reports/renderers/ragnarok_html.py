@@ -108,6 +108,11 @@ def _sorted_findings(doc: dict[str, Any]) -> list[dict[str, Any]]:
     )
 
 
+def _finding_visibility(f: dict[str, Any]) -> str:
+    """Three-state projection label: ``full`` | ``short`` | ``locked`` (F2.9)."""
+    return str(((f.get("metadata", {}) or {}).get("labels", {}) or {}).get("visibility") or "full")
+
+
 def _fmt_date(iso: Any) -> str:
     """Format an ISO timestamp as the reference does: 'Nov 28, 2026, 5:29 PM UTC'."""
     if not iso:
@@ -383,8 +388,10 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
     rem = f.get("remediation") or {}
     if rem.get("solution"):
         parts.append(f'<div class="block-label">Mitigation</div><p>{_e(rem.get("solution"))}</p>')
+    # F3.7 — step-by-step remediation is a Full Surface deliverable only. Continuous
+    # (and below) show the solution ("Mitigation") but never numbered steps.
     steps = rem.get("steps") or []
-    if steps:  # steps render independently of the solution (VAL-MAP-03)
+    if steps and tier == "valhalla":  # steps render independently of the solution (VAL-MAP-03)
         lis = "".join(f"<li>{_e(s)}</li>" for s in steps)
         parts.append(f"<ol>{lis}</ol>")
     refs = rem.get("references") or []
@@ -442,14 +449,85 @@ def _finding_card(f: dict[str, Any], *, tier: str, compact: bool) -> str:
     # Suggested owner / How to validate the fix (TIER-ALL-06) — owner from the
     # top-level field so it shows even when the remediation block is gated out.
     owner = r.get("suggestedOwner") or rem.get("suggestedOwner")
-    validation = rem.get("validation")
+    # F3.7 — "How to validate the fix" is a Full Surface deliverable only; the owner
+    # is not paid detail and shows at every tier.
+    validation = rem.get("validation") if tier == "valhalla" else None
     if not compact and (owner or validation):
+        validation_cell = (
+            f"<div><b>How to validate the fix</b><br/>{_e(validation)}</div>" if validation else ""
+        )
         parts.append(
             '<div class="ownerbox">'
             f"<div><b>Suggested owner</b><br/>{_e(owner or '—')}</div>"
-            f"<div><b>How to validate the fix</b><br/>{_e(validation or '—')}</div></div>"
+            f"{validation_cell}</div>"
         )
     return f'<div class="finding sev-{_e(sev)}">{"".join(parts)}</div>'
+
+
+def _short_finding_row(f: dict[str, Any]) -> str:
+    """F3.7 — a Continuous medium/low/info finding as a compact row: pill, ID, title
+    and a short description (no fix / proof / steps)."""
+    r = f.get("ragnarok", {}) or {}
+    sev = str(r.get("severity", "info")).lower()
+    desc = r.get("description") or r.get("summary")
+    body = (
+        f'<div class="short-row sev-{_e(sev)}">{_pill(r)}'
+        f'<b class="mono sid">{_e(r.get("weaknessId"))}</b>'
+        f'<span class="stitle">{_e(r.get("title"))}</span>'
+    )
+    if desc:
+        body += f'<div class="sdesc">{_e(desc)}</div>'
+    return body + "</div>"
+
+
+def _upgrade_cta(pricing_url: Any, text: str) -> str:
+    """A CTA as a real link when a pricing URL is present, else a styled span (F3.7/F3.9)."""
+    safe = _e(text)
+    url = redact_internal_paths(str(pricing_url)) if pricing_url else ""
+    if url and (url.startswith("https://") or url.startswith("http://")):
+        return f'<a class="cta" href="{_e(url)}">{safe} →</a>'
+    return f'<span class="cta">{safe} →</span>'
+
+
+def _short_group_panel(sev: str, n: int, tier: str, pricing_url: Any) -> str:
+    """The one lavender upsell panel that closes each Continuous short-findings group."""
+    nxt = _NEXT_TIER.get(tier, "Full Surface")
+    return (
+        f'<div class="upsell">Available in {_e(nxt)}: what to fix and step-by-step '
+        f"remediation for these {_e(n)} {_e(sev)} findings. "
+        f'{_upgrade_cta(pricing_url, f"Upgrade to {nxt}")}</div>'
+    )
+
+
+def _render_findings_region(
+    findings: list[dict[str, Any]], tier: str, *, compact: bool, pricing_url: Any
+) -> str:
+    """Render the findings body: FULL/LOCKED findings as cards, and contiguous
+    Continuous SHORT findings (medium/low/info) as compact rows closed by one upsell
+    panel per severity group (F3.7). Findings arrive severity-sorted, so each
+    severity's short findings form one contiguous block."""
+    out: list[str] = []
+    i, n = 0, len(findings)
+    while i < n:
+        f = findings[i]
+        if _finding_visibility(f) == "short":
+            sev = str(f.get("ragnarok", {}).get("severity", "info")).lower()
+            group: list[dict[str, Any]] = []
+            while (
+                i < n
+                and _finding_visibility(findings[i]) == "short"
+                and str(findings[i].get("ragnarok", {}).get("severity", "info")).lower() == sev
+            ):
+                group.append(findings[i])
+                i += 1
+            out.append('<div class="short-group">')
+            out.extend(_short_finding_row(g) for g in group)
+            out.append(_short_group_panel(sev, len(group), tier, pricing_url))
+            out.append("</div>")
+        else:
+            out.append(_finding_card(f, tier=tier, compact=compact))
+            i += 1
+    return "".join(out)
 
 
 def _weakness_summary_table(findings: list[dict[str, Any]]) -> str:
@@ -948,13 +1026,17 @@ def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str
     if kind == KIND_FIX_PLAN_OWNER:
         return _owner_table(doc, show_start=(tier != "midgard"))
     if kind == KIND_FIX_ACTIONS:
-        return "".join(_finding_card(f, tier=tier, compact=True) for f in _sorted_findings(doc))
+        return _render_findings_region(
+            _sorted_findings(doc), tier, compact=True, pricing_url=doc.get("pricingUrl")
+        )
     if kind == KIND_ATTACK_SURFACE:
         return _attack_surface_body(doc)
     if kind == KIND_WEAKNESS_SUMMARY:
         return _weakness_summary_table(_sorted_findings(doc))
     if kind == KIND_WEAKNESS_DETAILS:
-        return "".join(_finding_card(f, tier=tier, compact=False) for f in _sorted_findings(doc))
+        return _render_findings_region(
+            _sorted_findings(doc), tier, compact=False, pricing_url=doc.get("pricingUrl")
+        )
     if kind == KIND_COMPLIANCE:
         return _compliance_body(doc)
     if kind == KIND_ROADMAP:

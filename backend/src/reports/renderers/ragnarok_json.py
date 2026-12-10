@@ -1124,6 +1124,9 @@ def build_ragnarok_json(
         # are None below Full Surface, which tier-gates their sections by presence.
         "roadmap": _roadmap(finding_objs, tier=tier),
         "hardening": _hardening(finding_objs, argus_public, domain=domain, tier=tier),
+        # F3.7 / F3.9 — customer-facing pricing/upgrade URL for the upsell CTAs
+        # (short-findings group panels, upgrade blocks). None when not configured.
+        "pricingUrl": ctx.get("pricingUrl"),
     }
 
 
