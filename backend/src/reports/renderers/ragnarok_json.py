@@ -15,6 +15,7 @@ Validated against ``schema/ragnarok-2.1.0.schema.json`` in tests.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -78,19 +79,36 @@ def _int_or_none(value: Any) -> int | None:
         return None
 
 
+# VAL-DW-26 — a value the SOURCE already redacted (``de••••••!``, ``Ba••••••2019``)
+# must survive verbatim so the Valhalla output matches the reference PDF byte-for-byte.
+# Strict shape: up to 2 lead chars, a run of 4+ bullets, up to 4 trail chars. A raw
+# secret that merely contains a stray bullet (needs 4 consecutive) will not match.
+_ALREADY_MASKED_RE = re.compile(r"^.{0,2}•{4,}.{0,4}$")
+
+
 def redact_secret(secret: str | None, kind: str | None = None) -> str | None:
     """Mask a leaked secret the same way the PDF does (never full plaintext).
 
-    Hashes keep a readable prefix then an ellipsis (``5baa61e4c9b9…``); anything
-    else shows the first two chars, bullets, and the last two (``Sp••••••••23``).
+    Idempotent (VAL-DW-26): a value already redacted/truncated by the source is
+    returned unchanged — a masked plaintext (``Ba••••••2019``) or, for a hash kind,
+    an ellipsis-truncated prefix of at most 16 visible chars (``$P$Bp.ZDNMM98…``).
+    Otherwise a hash keeps a 16-char prefix then an ellipsis (``5baa61e4c9b9abcd…``)
+    and anything else shows the first two chars, bullets, and the last two
+    (``Sp••••••••23``).
     """
     if not secret:
         return secret
     s = str(secret)
-    if (kind or "").strip().lower() in ("hash", "hashed"):
+    is_hash = (kind or "").strip().lower() in ("hash", "hashed")
+    # Already-redacted by the source → keep the reference form exactly.
+    if _ALREADY_MASKED_RE.match(s):
+        return s
+    if is_hash and s.endswith("…") and len(s[:-1]) <= 16:
+        return s
+    if is_hash:
         # A hash is a one-way digest, not the plaintext secret; the reference shows
-        # a short prefix. Only reveal a prefix for a clearly-hash-length value.
-        return f"{s[:12]}…" if len(s) >= 16 else "••••••••"
+        # a 16-char prefix. Only reveal a prefix for a clearly-hash-length value.
+        return f"{s[:16]}…" if len(s) >= 16 else "••••••••"
     # Plaintext: fully mask anything short; for longer values show at most 2 lead +
     # 2 trail with a FIXED bullet run so the exact length is never disclosed
     # (matches the reference form ``Sp••••••••23``).
@@ -233,7 +251,7 @@ def _finding_block(
 
     first_seen = _g(f, "first_seen_at") or _g(f, "timestamp_utc")
     last_seen = _g(f, "timestamp_utc") or first_seen
-    return {
+    block = {
         "id": _g(f, "finding_id") or rm.weakness_id(tenant_id, f),
         "ragnarok": ragnarok,
         "source": {
@@ -278,6 +296,31 @@ def _finding_block(
             "labels": {"locked": is_locked, "visibility": visibility_label},
         },
     }
+
+    # TIER-MID-03 — the single Overview (Midgard) teaser is written by
+    # midgard_free.build_teaser_writeup so the one free sample is a complete,
+    # non-exploit writeup (what / evidence / why / fix) built from the deterministic
+    # safe-fix recipe, not raw Finding fields. The fix text falls back to the KB
+    # solution (TIER-ALL-01) when the finding has no safe config recipe.
+    if tier == "midgard" and is_full:
+        from src.reports.midgard_free import build_teaser_writeup
+
+        teaser = build_teaser_writeup(f)
+        if teaser is not None:
+            kb_solution = rem.get("solution") if rem else None
+            fix = teaser.get("fix") or kb_solution
+            block["ragnarok"]["description"] = (
+                teaser.get("what") or block["ragnarok"]["description"]
+            )
+            block["ragnarok"]["impact"] = teaser.get("why") or block["ragnarok"]["impact"]
+            block["ragnarok"]["recommendation"] = fix
+            if block["evidence"] is not None:
+                block["evidence"]["summary"] = (
+                    teaser.get("evidence") or block["evidence"]["summary"]
+                )
+            if block["remediation"] is not None:
+                block["remediation"]["solution"] = fix
+    return block
 
 
 # --------------------------------------------------------------------------- #

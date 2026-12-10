@@ -37,6 +37,7 @@ is structural rather than asserted after the fact.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -141,11 +142,21 @@ def finding_inventory(findings: list[Finding]) -> list[dict[str, Any]]:
 # finding's CWE + title. ``Finding`` carries no remediation field, so a teaser
 # "Recommended fix" is only shown when the finding matches one of these
 # non-exploit, config-hardening recipes. Order matters: first match wins.
-_SAFE_FIX_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
-    # (cwe substrings, title keyword substrings, fix text)
+#
+# TIER-MID-03 — each rule is (cwe_numbers, title_keywords, cwe_required, fix).
+# For the unambiguous rules (DMARC/DNSSEC/SPF/HSTS/CSP) a title keyword alone is a
+# safe signal, so ``cwe_required`` is False — the ~90% of production findings that
+# carry no CWE still resolve. Only the generic tls/ssl/cipher/protocol rule keeps
+# ``cwe_required`` True (the keywords are too broad to claim a specific fix without
+# a crypto CWE). CWE comparison is EXACT NUMBER equality, so CWE-16 never matches
+# CWE-160 and a generic CWE never over-claims.
+_CWE_NUM_RE = re.compile(r"(\d{1,6})")
+
+_SAFE_FIX_RULES: tuple[tuple[frozenset[str], tuple[str, ...], bool, str], ...] = (
     (
-        ("cwe-16", "cwe-358"),
+        frozenset({"16", "358"}),
         ("dmarc",),
+        False,
         "Publish an aggregate-reporting address and tighten the policy once "
         "reports are clean, e.g. `v=DMARC1; p=none; rua=mailto:dmarc@<domain>; "
         "fo=1`. Review aggregate reports for 2–4 weeks, confirm every "
@@ -153,53 +164,69 @@ _SAFE_FIX_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
         "`p=quarantine` and ultimately `p=reject`.",
     ),
     (
-        ("cwe-350", "cwe-349"),
+        frozenset({"350", "349"}),
         ("dnssec",),
+        False,
         "Enable DNSSEC at the authoritative DNS provider and publish the "
         "resulting DS record at the registrar so resolvers can validate the "
         "zone. Verify the chain of trust afterwards (e.g. with a DNSSEC "
         "analyzer) before relying on it.",
     ),
     (
-        ("cwe-693", "cwe-16", "cwe-1021"),
+        frozenset({"693", "16", "1021"}),
         ("spf",),
+        False,
         "Publish a single SPF record that authorises exactly the hosts that "
         "send mail for the domain and terminate it with `~all` (soft-fail) or "
         "`-all` (hard-fail) once the sender list is confirmed.",
     ),
     (
-        ("cwe-693", "cwe-16"),
+        frozenset({"693", "16"}),
         ("hsts", "strict-transport"),
+        False,
         "Add `Strict-Transport-Security: max-age=31536000; includeSubDomains` "
         "to every HTTPS response; add `preload` only once every subdomain is "
         "HTTPS-ready and you intend to commit to the preload list.",
     ),
     (
-        ("cwe-693", "cwe-1021", "cwe-16"),
+        frozenset({"693", "1021", "16"}),
         ("content-security-policy", "csp"),
+        False,
         "Deploy a Content-Security-Policy that pins the allowed script/style "
         "origins; start in `Content-Security-Policy-Report-Only` mode, review "
         "the reports, then enforce.",
     ),
     (
-        ("cwe-310", "cwe-326", "cwe-327"),
+        frozenset({"310", "326", "327"}),
         ("tls", "ssl", "cipher", "protocol"),
+        True,
         "Disable legacy TLS 1.0/1.1 and weak ciphers, serve only TLS 1.2+ with "
         "an ECDHE/AEAD cipher suite, and keep the certificate chain current.",
     ),
 )
 
 
+def _cwe_num(f: Finding) -> str | None:
+    """Bare CWE number (``'16'``) from ``CWE-16`` / ``16`` / ``cwe_16``; else None."""
+    raw = getattr(f, "cwe", None)
+    if not raw:
+        return None
+    m = _CWE_NUM_RE.search(str(raw))
+    return m.group(1) if m else None
+
+
 def _safe_fix_for(f: Finding) -> str | None:
-    cwe = (getattr(f, "cwe", None) or "").lower()
+    cwe_num = _cwe_num(f)
     title = (getattr(f, "title", None) or "").lower()
-    for cwes, keywords, fix in _SAFE_FIX_RULES:
-        cwe_hit = any(c in cwe for c in cwes) if cwes else False
-        kw_hit = any(k in title for k in keywords) if keywords else False
-        # A keyword hit is the strong signal; CWE alone is too broad to claim a
-        # specific config fix, so we require the title keyword to match.
-        if kw_hit and (cwe_hit or not cwes):
-            return fix
+    for cwe_numbers, keywords, cwe_required, fix in _SAFE_FIX_RULES:
+        if not any(k in title for k in keywords):
+            continue
+        cwe_hit = cwe_num is not None and cwe_num in cwe_numbers
+        # The generic tls/ssl rule needs a crypto CWE to confirm; the unambiguous
+        # rules accept the title keyword alone (CWE optional).
+        if cwe_required and not cwe_hit:
+            continue
+        return fix
     return None
 
 
@@ -232,21 +259,58 @@ def _safe_evidence_for(f: Finding) -> str:
     return ""
 
 
+def _has_specific_kb_entry(f: Finding) -> bool:
+    """True when the remediation KB has a *specific* recipe for this finding.
+
+    Lazy import keeps midgard_free free of a hard dependency on the mapping layer
+    (and avoids any import cycle). Uses the stored category when present, else the
+    classifier, so the teaser fallback never returns a finding we cannot write a
+    real fix for.
+    """
+    from src.reports import ragnarok_mapping as _rm
+    from src.reports import remediation_kb as _kb
+
+    title = getattr(f, "title", "") or ""
+    category = getattr(f, "category", None) or _rm.category_slug(f)
+    _entry, specific = _kb.lookup(title, cwe=getattr(f, "cwe", None), category=category)
+    return bool(specific)
+
+
 def select_teaser_finding(findings: list[Finding]) -> Finding | None:
     """Deterministically choose the single finding to write up in full.
 
-    1. Prefer a safe configuration candidate (``_is_safe_teaser_candidate``).
-    2. Among candidates, pick the most urgent via ``_priority_key``.
-    3. If no safe candidate exists, fall back to the single most urgent finding
-       overall (its writeup then omits the "Recommended fix").
+    TIER-MID-03 — the teaser is NEVER an ``exploit_demonstrated`` finding (the free
+    sample must not expose a proven exploit):
+
+    1. A safe configuration candidate (``_is_safe_teaser_candidate``): a non-exploit
+       finding with a deterministic safe fix and a safe observation — most urgent wins.
+    2. Else a non-exploit finding that has a *specific* remediation KB entry, preferring
+       the LOWEST severity that still has one (a modest, fully-writeable sample rather
+       than the scariest headline).
+    3. Else the most urgent non-exploit finding (its writeup omits the fix).
+    4. Only if every finding is exploit_demonstrated: the most urgent overall.
 
     Pure and stable: a fixed finding set always yields the same id.
     """
     if not findings:
         return None
     candidates = [f for f in findings if _is_safe_teaser_candidate(f)]
-    pool = candidates or list(findings)
-    return sorted(pool, key=_priority_key)[0]
+    if candidates:
+        return sorted(candidates, key=_priority_key)[0]
+
+    non_exploit = [f for f in findings if not getattr(f, "exploit_demonstrated", False)]
+    kb_covered = [f for f in non_exploit if _has_specific_kb_entry(f)]
+    if kb_covered:
+        # Lowest severity that still has a KB recipe: reverse the severity rank, then
+        # fall back to the deterministic priority key for a stable tie-break.
+        def _lowest_sev_key(f: Finding) -> tuple[int, tuple[int, float, str, str]]:
+            sev_rank = _SEVERITY_RANK.get(_sev_key(getattr(f, "severity", None)), 99)
+            return (-sev_rank, _priority_key(f))
+
+        return sorted(kb_covered, key=_lowest_sev_key)[0]
+    if non_exploit:
+        return sorted(non_exploit, key=_priority_key)[0]
+    return sorted(findings, key=_priority_key)[0]
 
 
 def build_teaser_writeup(f: Finding | None) -> dict[str, Any] | None:
@@ -417,7 +481,10 @@ def build_midgard_intel(
         "dns": {"source": "recon:ownership_evidence(dig/dnspython)", "collected_at": collected_at},
         "email_auth": {"source": "recon:dns_security_findings", "collected_at": collected_at},
         "tls": {"source": "recon:ssl_tls_analysis(testssl)", "collected_at": collected_at},
-        "technologies": {"source": "recon:tech_profile(whatweb/httpx)", "collected_at": collected_at},
+        "technologies": {
+            "source": "recon:tech_profile(whatweb/httpx)",
+            "collected_at": collected_at,
+        },
         "subdomains": {"source": "recon:subdomain_enum", "collected_at": collected_at},
         "asn": {"source": "recon:asnmap", "collected_at": collected_at},
     }

@@ -89,7 +89,11 @@ def _report_data() -> ReportData:
 
 @pytest.mark.parametrize("tier", ["midgard", "asgard", "valhalla"])
 def test_every_tier_validates(tier: str, validator: jsonschema.Draft202012Validator) -> None:
-    rt = {"midgard": ReportTier.MIDGARD, "asgard": ReportTier.ASGARD, "valhalla": ReportTier.VALHALLA}[tier]
+    rt = {
+        "midgard": ReportTier.MIDGARD,
+        "asgard": ReportTier.ASGARD,
+        "valhalla": ReportTier.VALHALLA,
+    }[tier]
     projected = classify_for_tier(_report_data(), rt)
     ctx = {"subdomains": {"target": "x.test", "discovered": 2, "method": ["ct"], "hosts": []}}
     doc = build_ragnarok_json(projected, tier=tier, context=ctx)
@@ -145,7 +149,9 @@ def test_valhalla_subdomains_present() -> None:
     doc = build_ragnarok_json(
         projected,
         tier="valhalla",
-        context={"subdomains": {"target": "x.test", "discovered": 2, "method": ["ct"], "hosts": []}},
+        context={
+            "subdomains": {"target": "x.test", "discovered": 2, "method": ["ct"], "hosts": []}
+        },
     )
     assert doc["subdomains"] is not None
     assert doc["subdomains"]["discovered"] == 2
@@ -187,10 +193,17 @@ def test_no_raw_proof_leak_below_valhalla() -> None:
         ("asgard", ReportTier.ASGARD),
     ):
         blob = _json.dumps(build_ragnarok_json(classify_for_tier(data, rt), tier=tier))
-        for sentinel in ("SENTINEL-RAW-REQUEST", "SENTINEL-RAW-RESPONSE", "SENTINEL-VERIFY", "SENTINEL-STEP"):
+        for sentinel in (
+            "SENTINEL-RAW-REQUEST",
+            "SENTINEL-RAW-RESPONSE",
+            "SENTINEL-VERIFY",
+            "SENTINEL-STEP",
+        ):
             assert sentinel not in blob, f"{sentinel} leaked into {tier}"
     # Valhalla is allowed to carry the raw proof.
-    vblob = _json.dumps(build_ragnarok_json(classify_for_tier(data, ReportTier.VALHALLA), tier="valhalla"))
+    vblob = _json.dumps(
+        build_ragnarok_json(classify_for_tier(data, ReportTier.VALHALLA), tier="valhalla")
+    )
     assert "SENTINEL-RAW-REQUEST" in vblob
 
 
@@ -199,3 +212,33 @@ def test_redact_secret_forms() -> None:
     assert redact_secret("Sup3rSecret23", "plaintext") == "Su••••••••23"
     assert redact_secret("short", "plaintext") == "••••••••"  # short → fully masked
     assert redact_secret(None) is None
+
+
+def test_redact_secret_idempotent_on_source_redacted() -> None:
+    """VAL-DW-26 — a value the source already redacted/truncated is returned
+    verbatim so the Valhalla output matches the reference PDF byte-for-byte."""
+    # The seven reference-sample forms (sample_report.json darkWeb.exposures).
+    already = [
+        ("5baa61e4c9b93f3f…", "hash"),
+        ("Sp••••••••23", "plaintext"),
+        ("$P$Bp.ZDNMM98…", "hash"),
+        ("$2y$10$N9qo8uIO…", "hash"),
+        ("Ba••••••2019", "plaintext"),
+        ("b1b3773a05c0ed01…", "hash"),
+        ("de••••••!", "plaintext"),
+    ]
+    for value, kind in already:
+        assert redact_secret(value, kind) == value, value
+
+
+def test_redact_secret_still_masks_raw_values() -> None:
+    """VAL-DW-26 — the idempotency test is strict: a raw plaintext (even one that
+    ends with an ellipsis or carries a stray bullet) and a raw 40-char hash are
+    still masked; the 16-char raw-hash prefix matches the reference PDF."""
+    assert redact_secret("S3cr3tPlainText99", "plaintext") == "S3••••••••99"
+    assert redact_secret("mypassword…", "plaintext") == "my••••••••d…"
+    assert redact_secret("ab•cdefghij", "plaintext") == "ab••••••••ij"
+    raw_hash = "5baa61e4c9b93f3f3a8d4c2e1f0b9a8d4c2e1f0b"  # 40 hex, no ellipsis
+    masked = redact_secret(raw_hash, "hash")
+    assert masked == "5baa61e4c9b93f3f…"  # 16-char prefix (not 12)
+    assert raw_hash not in masked
