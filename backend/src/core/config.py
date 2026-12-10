@@ -1542,6 +1542,15 @@ class Settings(BaseSettings):
     # is deleted; Valhalla is never gated here (its canonical/companion CSVs depend
     # on this path). Env: REPORT_LEGACY_CUSTOMER_FORMATS_ENABLED
     report_legacy_customer_formats_enabled: bool = True
+    # F6.1 — fail-closed release gate on the nine-file Ragnarøk customer bundle, for
+    # EVERY tier (schema validity, nine-file completeness, cross-format parity,
+    # tier-leak / forbidden-string scan, three PDFs ≥ 2 pages). When enabled (default),
+    # any blocker marks the report ``failed`` and suppresses the customer email — a
+    # report the pipeline cannot certify never reaches the customer (rule 3). Blockers
+    # are always computed and logged; this flag only controls enforcement, so an
+    # operator can watch the gate before switching it to fail-closed in a new
+    # environment. Env: RAGNAROK_RELEASE_GATE_ENABLED
+    ragnarok_release_gate_enabled: bool = True
     # VA-007 — after vuln findings, exploitation phase may enqueue Celery sqlmap (policy + approval)
     va_exploit_aggressive_enabled: bool = False
     # ── Self-hosted stack feature flags (PROMPT-selfhosted-stack-DETAILED Part IV) ──

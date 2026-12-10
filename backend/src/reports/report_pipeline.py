@@ -1439,7 +1439,9 @@ async def _rgp_store_ragnarok_bundle(
     fail-closed release gate. Writes ``report_metadata['documents']`` (per-file
     document/format/filename/bytes/pages/object_key) for the web manifest (F8.2).
 
-    Returns ``{'documents': [...], 'pairs': [(fmt, doc), ...]}``.
+    Returns ``{'documents': [...], 'pairs': [(fmt, doc), ...], 'objects': [...]}``
+    where ``objects`` are the in-memory :class:`BundleObject`\\s exactly as stored, so
+    the F6 release gate certifies the same bytes the customer downloads.
     """
     try:
         from src.reports.ragnarok_bundle import render_ragnarok_bundle_objects
@@ -1513,7 +1515,7 @@ async def _rgp_store_ragnarok_bundle(
                 .where(cast(Report.id, String) == report_id)
                 .values(report_metadata=merged)
             )
-        return {"documents": docs_meta, "pairs": pairs}
+        return {"documents": docs_meta, "pairs": pairs, "objects": objects}
     except Exception:  # noqa: BLE001 — additive store must not break the pipeline (F6 gates it)
         logger.warning(
             "ragnarok_bundle_store_failed",
@@ -1524,7 +1526,7 @@ async def _rgp_store_ragnarok_bundle(
             },
             exc_info=True,
         )
-        return {"documents": [], "pairs": []}
+        return {"documents": [], "pairs": [], "objects": []}
 
 
 def _align_valhalla_wstg_display(
@@ -1793,6 +1795,22 @@ async def _stored_bundle_email_attachments(
             extra={"event": "report_email_attachments_stored_failed", "report_id": report_id},
         )
         return None
+
+
+def _guarded_ragnarok_gate(
+    objects: list[Any], *, tier: str, tenant_id: str | None
+) -> list[str]:
+    """Run the F6.1 bundle gate fail-closed: any error (even the import) is a blocker."""
+    try:
+        from src.reports.ragnarok_release_gate import ragnarok_bundle_blockers
+
+        return ragnarok_bundle_blockers(objects, tier=tier, tenant_id=tenant_id)
+    except Exception as exc:  # noqa: BLE001 — a gate that cannot run is a gate that fails
+        logger.warning(
+            "ragnarok_release_gate_errored",
+            extra={"event": "ragnarok_release_gate_errored", "error_type": type(exc).__name__},
+        )
+        return [f"GATE-ERROR: ragnarok_gate: {type(exc).__name__}"]
 
 
 async def _send_bundle_email_safe(
@@ -2251,7 +2269,37 @@ async def run_generate_report_pipeline(
         # is still available for review rather than thrown away.
         release_status = "ready"
         release_error: str | None = None
-        if tier_str == "valhalla":
+
+        # F6.1 — fail-closed Ragnarøk release gate, EVERY tier (REAL-PIPE-11 /
+        # EXP-PIPE-02). Inspect the exact nine bundle bytes just stored: nine-file
+        # completeness, JSON schema validity, cross-format parity, tier-leak /
+        # forbidden-string scan, three PDFs ≥ 2 pages. Any blocker marks the report
+        # ``failed`` (operator alert) and suppresses the email — unlike the Valhalla
+        # honest-draft gate below, a bundle the pipeline cannot certify is never
+        # released to the customer (rule 3). Always computed + logged; only *enforced*
+        # when ``ragnarok_release_gate_enabled`` (default on) so a new environment can
+        # observe the gate before it fails closed.
+        rgn_objects = ragnarok_bundle_meta.get("objects") or []
+        rgn_blockers = _guarded_ragnarok_gate(rgn_objects, tier=tier_str, tenant_id=tenant_id)
+        if rgn_blockers:
+            logger.error(
+                "ragnarok_release_gate_failed",
+                extra={
+                    "event": "ragnarok_release_gate_failed",
+                    "report_id": report_id,
+                    "tenant_id": tenant_id,
+                    "scan_id": scan_id,
+                    "tier": tier_str,
+                    "enforced": bool(settings.ragnarok_release_gate_enabled),
+                    "blockers": rgn_blockers,
+                    "blockers_n": len(rgn_blockers),
+                },
+            )
+            if settings.ragnarok_release_gate_enabled:
+                release_status = "failed"
+                release_error = ("ragnarok_gate: " + "; ".join(rgn_blockers))[:4000]
+
+        if tier_str == "valhalla" and release_status != "failed":
             # RC-15 — a real AI-section failure (not a no-LLM skip) blocks the release
             # when mandatory LLM remediation is expected.
             _ai_fail = any(
@@ -2326,7 +2374,8 @@ async def run_generate_report_pipeline(
         )
 
         completed: dict[str, Any] = {
-            "status": "completed" if release_status == "ready" else "draft",
+            # ready→completed; a Valhalla honest-draft→draft; an F6 gate failure→failed.
+            "status": "completed" if release_status == "ready" else release_status,
             "report_id": report_id,
             "generation_status": release_status,
             "formats": list(generated.keys()),
