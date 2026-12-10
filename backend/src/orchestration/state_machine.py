@@ -1915,6 +1915,7 @@ async def _dispatch_phase_recon(
         from src.orchestration.handlers import (
             build_stage1_anomalies,
             build_stage1_recon_results,
+            build_stage1_subdomain_tests,
             build_stage1_tech_profile,
         )
         from src.recon.stage1_storage import upload_stage1_json_objects
@@ -1926,6 +1927,9 @@ async def _dispatch_phase_recon(
                 "recon_results.json": build_stage1_recon_results(_domain, recon_out),
                 "tech_profile.json": build_stage1_tech_profile(recon_out),
                 "anomalies_structured.json": build_stage1_anomalies(recon_out),
+                # REAL-VAL-07 / F7-E2b — per-subdomain web-probe results (host → headers);
+                # the report reads this back as the "web-tested" signal.
+                "security_headers_subdomains.json": build_stage1_subdomain_tests(recon_out),
             },
         )
     except Exception:  # noqa: BLE001 - artifact persistence must never break the scan

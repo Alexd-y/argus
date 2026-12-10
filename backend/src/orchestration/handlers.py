@@ -1567,6 +1567,21 @@ def build_stage1_anomalies(recon_out: Any) -> dict[str, Any]:
     return {"anomalies": [], "hypotheses": [], "coverage_gaps": [], "subdomains": subs}
 
 
+def build_stage1_subdomain_tests(recon_out: Any) -> dict[str, Any]:
+    """Per-subdomain web-probe results (host → security-header dict) for Stage-1.
+
+    REAL-VAL-07 / F7-E2b: ``recon_out.tool_results`` is model-excluded, so this is
+    persisted while it is still in memory. The presence of a host here is the report's
+    "web-tested" signal; an empty map means no subdomain was web-tested (honest
+    discovered-only). Never raises."""
+    tr = getattr(recon_out, "tool_results", None)
+    if isinstance(tr, dict):
+        probe = tr.get("security_headers_subdomains")
+        if isinstance(probe, dict):
+            return probe
+    return {}
+
+
 async def run_recon(
     target: str,
     options: dict,

@@ -1566,17 +1566,17 @@ class Settings(BaseSettings):
     # execution mode + scope + tool-approval policy still gate intrusiveness and
     # egress (WRB-001). A scanner whose binary/service is absent skips gracefully.
     # Env var = UPPER_SNAKE of the field name.
-    scanner_nuclei_enabled: bool = True            # Env: SCANNER_NUCLEI_ENABLED
-    dast_zap_enabled: bool = True                  # Env: DAST_ZAP_ENABLED
-    dast_burp_enabled: bool = True                 # Env: DAST_BURP_ENABLED (free Dastardly default)
-    osint_spiderfoot_enabled: bool = True          # Env: OSINT_SPIDERFOOT_ENABLED
+    scanner_nuclei_enabled: bool = True  # Env: SCANNER_NUCLEI_ENABLED
+    dast_zap_enabled: bool = True  # Env: DAST_ZAP_ENABLED
+    dast_burp_enabled: bool = True  # Env: DAST_BURP_ENABLED (free Dastardly default)
+    osint_spiderfoot_enabled: bool = True  # Env: OSINT_SPIDERFOOT_ENABLED
     # SpiderFoot external/active modules hit third-party APIs — still scope-gated.
     spiderfoot_external_modules_enabled: bool = True  # Env: SPIDERFOOT_EXTERNAL_MODULES_ENABLED
-    nuclei_selfhosted_oast_enabled: bool = True    # Env: NUCLEI_SELFHOSTED_OAST_ENABLED
-    monitoring_wazuh_enabled: bool = True          # Env: MONITORING_WAZUH_ENABLED (service, API-only)
-    auth_keycloak_oidc_enabled: bool = True        # Env: AUTH_KEYCLOAK_OIDC_ENABLED (OIDC overlay)
-    secrets_bitwarden_enabled: bool = True         # Env: SECRETS_BITWARDEN_ENABLED (vault, API-only)
-    lab_pihole_dns_enabled: bool = True            # Env: LAB_PIHOLE_DNS_ENABLED (lab DNS evidence)
+    nuclei_selfhosted_oast_enabled: bool = True  # Env: NUCLEI_SELFHOSTED_OAST_ENABLED
+    monitoring_wazuh_enabled: bool = True  # Env: MONITORING_WAZUH_ENABLED (service, API-only)
+    auth_keycloak_oidc_enabled: bool = True  # Env: AUTH_KEYCLOAK_OIDC_ENABLED (OIDC overlay)
+    secrets_bitwarden_enabled: bool = True  # Env: SECRETS_BITWARDEN_ENABLED (vault, API-only)
+    lab_pihole_dns_enabled: bool = True  # Env: LAB_PIHOLE_DNS_ENABLED (lab DNS evidence)
     # VA-002 — append LLM-suggested active-scan argv after deterministic plan (requires LLM keys)
     va_ai_plan_enabled: bool = False
     # Char caps for VA-pipeline LLM prompts (src/recon/vulnerability_analysis/
@@ -1659,6 +1659,10 @@ class Settings(BaseSettings):
     recon_deep_max_hosts: int = 5
     recon_deep_max_ports_per_host: int = 40
     recon_deep_timeout_sec: int | None = None
+    # REAL-VAL-07 / F7-E2b — bounded per-subdomain web-layer probe (security headers)
+    # on the deep/full profile, so discovered subdomains are actually web-tested, not
+    # only port-scanned. Cheap, sandbox-free; capped to keep deep-scan cost bounded.
+    recon_subdomain_header_max_hosts: int = 3
     recon_js_analysis: bool = True
     # RECON-007 — JS / query-param harvest (caps + optional linkfinder / unfurl CLI)
     recon_js_max_merged_urls: int = 20000

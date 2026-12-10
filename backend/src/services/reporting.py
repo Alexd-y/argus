@@ -659,6 +659,14 @@ def recon_summary_for_jinja(data: ScanReportData) -> dict[str, Any]:
                     sseen.add(sv.lower())
                     pipeline_subdomains.append(sv)
 
+    # REAL-VAL-07 / F7-E2b — per-subdomain web-probe results (host → security-header
+    # dict). Presence of a host here is the report's "web-tested" signal; absence leaves
+    # a discovered subdomain honestly marked discovered-only.
+    security_headers_subdomains: dict[str, Any] = {}
+    sub_probe = _stage1_json("security_headers_subdomains.json")
+    if isinstance(sub_probe, dict):
+        security_headers_subdomains = sub_probe
+
     summary_counts: dict[str, Any] = dict(
         executive_severity_totals_from_finding_rows(data.findings)
     )
@@ -675,6 +683,7 @@ def recon_summary_for_jinja(data: ScanReportData) -> dict[str, Any]:
         "summary_counts": summary_counts,
         "technologies": technologies,
         "pipeline_subdomains": pipeline_subdomains,
+        "security_headers_subdomains": security_headers_subdomains,
         "timeline_preview": timeline_preview,
         "phase_inputs_count": len(data.phase_inputs),
         "phase_outputs_count": len(data.phase_outputs),
@@ -1715,9 +1724,7 @@ class ReportGenerator:
                     # (the sections were generated upstream with the legacy value) so the
                     # narrative can never disagree with the canonical coverage — same
                     # pattern the R-12 gate flags with.
-                    _wre = re.compile(
-                        r"(WSTG[^%\d]{0,40}?)(\d+(?:\.\d+)?)(\s*%)", re.IGNORECASE
-                    )
+                    _wre = re.compile(r"(WSTG[^%\d]{0,40}?)(\d+(?:\.\d+)?)(\s*%)", re.IGNORECASE)
                     _fmt = f"{_auth:.2f}"
                     for _k, _v in list(texts.items()):
                         if _v and "wstg" in _v.lower() and "%" in _v:

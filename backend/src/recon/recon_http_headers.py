@@ -414,6 +414,48 @@ def security_headers_result_to_dict(result: SecurityHeadersResult) -> dict[str, 
     return result.model_dump(mode="json")
 
 
+async def collect_subdomain_security_headers(
+    apex: str,
+    tool_results: dict[str, Any],
+    *,
+    max_hosts: int,
+) -> dict[str, dict[str, Any]]:
+    """Bounded, fail-soft per-subdomain security-header probe (REAL-VAL-07 / F7-E2b).
+
+    Probes up to *max_hosts* recon-resolved live subdomains of *apex* with the same
+    cheap, sandbox-free GET that :func:`collect_security_headers` runs for the apex
+    (the apex itself is excluded — it is already covered by the main collector).
+    Returns ``{host: security_headers_dict}`` for the hosts that were probed; a host's
+    presence in this map is the "web-tested" signal the report reads. Never raises — a
+    probe failure for one host is skipped, and no subdomains simply yields ``{}``.
+    """
+    if max_hosts < 1:
+        return {}
+    from src.recon.recon_deep_port_scan import collect_hosts_for_deep_scan
+
+    apex_l = (apex or "").strip().lower().split(":")[0]
+    # +1 so the cap counts subdomains only (apex is always first and is skipped).
+    hosts = collect_hosts_for_deep_scan(apex_l, tool_results, max_hosts=max_hosts + 1)
+    out: dict[str, dict[str, Any]] = {}
+    for host in hosts:
+        if host == apex_l:
+            continue
+        if len(out) >= max_hosts:
+            break
+        try:
+            res = await collect_security_headers(host)
+            out[host] = security_headers_result_to_dict(res)
+        except Exception:  # noqa: BLE001 - one host's probe never breaks the sweep
+            logger.info(
+                "subdomain_security_headers_probe_failed",
+                extra={
+                    "event": "subdomain_security_headers_probe_failed",
+                    "host": host[:256],
+                },
+            )
+    return out
+
+
 async def _scan_extra_endpoints(
     client: httpx.AsyncClient,
     base_result: SecurityHeadersResult,
