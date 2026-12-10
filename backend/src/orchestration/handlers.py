@@ -3453,6 +3453,15 @@ async def run_vuln_analysis(
     # stored record matches the customer-facing report.
     apply_floor_to_findings(llm_output.findings)
 
+    # F7.3 / REAL-MID-08 — re-run the TLS gate AFTER the severity floor (and any earlier
+    # severity mutation) so a floor can never raise a non-evidenced TLS observation back
+    # above info. The same tool result must give the same (title, severity, cvss) on
+    # quick, light and deep; the gate is idempotent, so a weak-TLS row (real signal) is
+    # left untouched while a healthy handshake stays capped.
+    for _f in llm_output.findings:
+        if isinstance(_f, dict):
+            gate_tls_finding(_f)
+
     await emit_scan_subprogress(
         scan_id=scan_id,
         tenant_id=tenant_id,

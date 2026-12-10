@@ -212,6 +212,13 @@ def _status_of(f: Finding) -> str:
     """confirmed | suspected | informational — from evidence/validation state."""
     if _sev(getattr(f, "severity", None)) == "info":
         return "informational"
+    # F7.3 / REAL-ASG-11 — an unverified heuristic (confidence 'possible' or weak/absent
+    # evidence) is never "confirmed", even if a producer stamped evidence_classification
+    # 'observed'. The status must agree with the text ("possible … evidence is weak").
+    if (getattr(f, "confidence", None) or "").lower().strip() == "possible":
+        return "suspected"
+    if (getattr(f, "evidence_quality", None) or "").lower().strip() in ("weak", "none"):
+        return "suspected"
     ec = (getattr(f, "evidence_classification", None) or "").lower().strip()
     if ec in ("validated", "observed"):
         return "confirmed"
