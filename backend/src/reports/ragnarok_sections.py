@@ -39,6 +39,8 @@ KIND_HARDENING = "hardening"
 # F3.9 — upgrade block (Overview → Continuous, Continuous → Full Surface; never on
 # Full Surface). Gated by ``doc['upsell']`` presence, which the JSON builder sets.
 KIND_UPSELL = "upsell"
+# F3.10 — Methodology & Disclaimer appendix (every tier; Full Report + MD mirror).
+KIND_METHODOLOGY = "methodology"
 # Target Intelligence (§3 / F3.2) — a parent with per-sub-block children.
 KIND_TARGET_INTELLIGENCE = "target_intelligence"
 KIND_TI_DOMAIN = "ti_domain"
@@ -226,9 +228,16 @@ def build_sections(
                 )
             )
         if doc.get("upsell"):
-            # §F3.9 — the upgrade block is the last Full Report section (before the
-            # Methodology & Disclaimer appendix that F3.10 adds after it).
+            # §F3.9 — the upgrade block sits before the Methodology appendix.
             sections.append(_upsell_section(doc))
+        if doc.get("methodology"):
+            # §F3.10 — Methodology & Disclaimer is the final Full Report appendix
+            # (every tier); the MD mirror renders it too.
+            sections.append(
+                Section(
+                    KIND_METHODOLOGY, "Methodology & Disclaimer", payload=doc.get("methodology")
+                )
+            )
         numbered = True
 
     _assign_numbers(sections, numbered=numbered)
@@ -253,6 +262,7 @@ __all__ = [
     "KIND_ROADMAP",
     "KIND_HARDENING",
     "KIND_UPSELL",
+    "KIND_METHODOLOGY",
     "KIND_TARGET_INTELLIGENCE",
     "KIND_TI_DOMAIN",
     "KIND_TI_DNS",

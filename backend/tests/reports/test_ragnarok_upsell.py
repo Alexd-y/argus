@@ -134,10 +134,16 @@ def test_upsell_follows_fix_actions_cards() -> None:
     assert kinds.index(KIND_UPSELL) > kinds.index(KIND_FIX_ACTIONS)
 
 
-def test_upsell_is_last_full_report_section() -> None:
+def test_upsell_precedes_methodology_in_full_report() -> None:
+    from src.reports.ragnarok_sections import KIND_METHODOLOGY
+
     doc = _doc("midgard", ReportTier.MIDGARD)
     sections = build_sections(doc, "midgard", "full_report")
-    assert sections[-1].kind == KIND_UPSELL
+    kinds = [s.kind for s in sections]
+    # §F3.9/F3.10 — the upgrade block sits directly before the Methodology appendix,
+    # which is the final Full Report section.
+    assert kinds[-1] == KIND_METHODOLOGY
+    assert kinds.index(KIND_UPSELL) < kinds.index(KIND_METHODOLOGY)
     # Numbered consecutively 1..n with no gap.
     numbers = [int(s.number) for s in sections]
     assert numbers == list(range(1, len(sections) + 1))

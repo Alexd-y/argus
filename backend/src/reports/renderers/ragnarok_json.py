@@ -1044,6 +1044,78 @@ def _upsell(tier: str) -> dict[str, Any] | None:
     return {**block, "bullets": list(block["bullets"])} if block else None
 
 
+# F3.10 — Methodology & Disclaimer appendix (every tier). Static prose + a tier-scoped
+# list of technique labels mapped from the tooling each tier runs to neutral, human
+# descriptions (never an internal tool name), a caveat, client/date disclaimer bullets
+# and the end mark ``{company} · Schema {version} · {scanId}``.
+_METHODOLOGY_PARAGRAPH = (
+    "This assessment was performed as an automated external black-box security scan of "
+    "the in-scope target from the public internet, without credentials or insider "
+    "knowledge. The techniques below were applied across the granted scope, and every "
+    "automated finding was reviewed before it was included in this report."
+)
+_METHODOLOGY_CAVEAT = (
+    "A point-in-time external assessment cannot prove the absence of vulnerabilities: it "
+    "reflects what was observable from outside the target during the scan window. Each "
+    "finding should be validated in your environment before and after remediation."
+)
+_METHODOLOGY_TECHNIQUES_BASE = (
+    "Passive reconnaissance and open-source intelligence",
+    "DNS configuration and email-authentication review (SPF, DKIM, DMARC, DNSSEC)",
+    "Web platform and technology fingerprinting",
+    "Automated vulnerability scanning of the in-scope surface",
+    "Manual verification of automated findings",
+)
+_METHODOLOGY_TECHNIQUES_TLS_HEADERS = (
+    "TLS/SSL configuration and certificate analysis",
+    "HTTP security-header inspection",
+)
+_METHODOLOGY_TECHNIQUES_SUBDOMAINS = (
+    "Subdomain discovery and enumeration",
+    "Per-host service and port exposure review",
+)
+
+
+def _methodology(data: ReportData, ctx: dict[str, Any], tier: str, domain: str) -> dict[str, Any]:
+    """F3.10 — the Methodology & Disclaimer appendix payload (present in every tier)."""
+    techniques = list(_METHODOLOGY_TECHNIQUES_BASE)
+    if tier in _TIERS_WITH_TLS_HEADERS:
+        techniques.extend(_METHODOLOGY_TECHNIQUES_TLS_HEADERS)
+    if tier in _TIERS_WITH_SUBDOMAINS:
+        techniques.extend(_METHODOLOGY_TECHNIQUES_SUBDOMAINS)
+
+    client = ctx.get("clientName") or domain
+    started = ctx.get("startedAt") or data.created_at
+    completed = ctx.get("completedAt") or data.created_at
+    window = (
+        f"The assessment covers the scan window from {started} to {completed}."
+        if started and completed
+        else "The assessment reflects a single point-in-time scan window."
+    )
+    disclaimer = [
+        f"This report was prepared for {client} and is confidential.",
+        window,
+        "Results reflect the target's externally observable state at scan time and may "
+        "change as the environment changes.",
+        "This report grants no authorization to test systems you do not own or operate.",
+    ]
+    company = (ctx.get("brand") or {}).get("company") or _BRAND_SOURCE_NAME
+    scan_id = str(ctx.get("scanId") or ctx.get("scan_id") or data.scan_id or "").strip()
+    end_mark = f"{company} · Schema {SCHEMA_VERSION}"
+    if scan_id:
+        end_mark += f" · {scan_id}"
+    return {
+        "paragraph": _METHODOLOGY_PARAGRAPH,
+        "techniques": techniques,
+        "caveat": _METHODOLOGY_CAVEAT,
+        "disclaimer": disclaimer,
+        "schemaVersion": SCHEMA_VERSION,
+        "scanId": scan_id or None,
+        "company": company,
+        "endMark": end_mark,
+    }
+
+
 def build_ragnarok_json(
     data: ReportData,
     *,
@@ -1170,6 +1242,9 @@ def build_ragnarok_json(
         # None on Full Surface). Static bullets mirror the customer tier matrix; the
         # section is gated by presence and its CTA links to ``pricingUrl``.
         "upsell": _upsell(tier),
+        # F3.10 — Methodology & Disclaimer appendix (every tier): tier-scoped technique
+        # labels, a caveat, client/date disclaimer bullets and the end mark.
+        "methodology": _methodology(data, ctx, tier, domain),
     }
 
 

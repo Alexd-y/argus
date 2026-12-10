@@ -220,6 +220,12 @@ td .z,td.z{color:var(--muted);}
   border-radius:9px;padding:10pt 13pt;margin:8pt 0 4pt;color:var(--ink-2);font-size:9pt;}
 .upsell .cta{display:inline-block;margin-top:2pt;color:var(--accent-2);font-weight:700;text-decoration:none;}
 
+/* Methodology & Disclaimer appendix (F3.10): two-column technique list + end mark. */
+ul.cols2{columns:2;column-gap:20pt;margin:6pt 0;}
+ul.cols2 li{break-inside:avoid;}
+.caveat{color:var(--ink-2);font-size:8.5pt;}
+.endmark{margin-top:12pt;color:var(--muted);font-size:8pt;}
+
 /* TOC / sections --------------------------------------------------------- */
 .toc{list-style:none;margin:8pt 0;padding:0;}
 .toc li{margin:4pt 0;border-bottom:1px dotted var(--line);padding-bottom:3pt;}

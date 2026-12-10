@@ -24,6 +24,7 @@ from src.reports.ragnarok_sections import (
     KIND_FIX_ACTIONS,
     KIND_FIX_PLAN_OWNER,
     KIND_HARDENING,
+    KIND_METHODOLOGY,
     KIND_ROADMAP,
     KIND_TI_DNS,
     KIND_TI_DOMAIN,
@@ -811,6 +812,21 @@ def _upsell_body(upsell: dict[str, Any], pricing_url: Any) -> str:
     )
 
 
+def _methodology_body(m: dict[str, Any]) -> str:
+    """Methodology & Disclaimer (§F3.10): paragraph, two-column techniques list, caveat,
+    client/date disclaimer bullets and the ``{company} · Schema · {scanId}`` end mark."""
+    m = m or {}
+    techs = "".join(f"<li>{_e(t)}</li>" for t in m.get("techniques") or [])
+    disclaimer = "".join(f"<li>{_e(d)}</li>" for d in m.get("disclaimer") or [])
+    return (
+        f"<p>{_e(m.get('paragraph'))}</p>"
+        f"<h3>Techniques</h3><ul class='cols2'>{techs}</ul>"
+        f"<p class='caveat'>{_e(m.get('caveat'))}</p>"
+        f"<h3>Disclaimer</h3><ul>{disclaimer}</ul>"
+        f"<p class='endmark mono'>{_e(m.get('endMark'))}</p>"
+    )
+
+
 def _exec_summary_body(doc: dict[str, Any], *, brand: dict[str, Any]) -> str:
     report = doc.get("report", {}) or {}
     scope = report.get("scope", {}) or {}
@@ -1060,6 +1076,8 @@ def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str
         return _hardening_body(section.payload)
     if kind == KIND_UPSELL:
         return _upsell_body(section.payload, doc.get("pricingUrl"))
+    if kind == KIND_METHODOLOGY:
+        return _methodology_body(section.payload)
     if kind == KIND_DARK_WEB:
         return _dark_web_body(doc, tier=tier)
     if kind == KIND_EXPOSED_IDENTITIES:

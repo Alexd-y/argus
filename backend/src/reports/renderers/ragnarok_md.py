@@ -21,6 +21,7 @@ from src.reports.ragnarok_sections import (
     KIND_EXECUTIVE_SUMMARY,
     KIND_EXPOSED_IDENTITIES,
     KIND_HARDENING,
+    KIND_METHODOLOGY,
     KIND_ROADMAP,
     KIND_TI_DNS,
     KIND_TI_DOMAIN,
@@ -407,6 +408,28 @@ def _md_upsell_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: ARG00
     return out
 
 
+def _md_methodology_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: ARG001
+    """Methodology & Disclaimer (§F3.10): paragraph, techniques list, caveat, client/date
+    disclaimer bullets and the end mark."""
+    m = doc.get("methodology") or {}
+    out: list[str] = [_esc_block(m.get("paragraph") or ""), ""]
+    out.append("### Techniques")
+    out.append("")
+    for t in m.get("techniques") or []:
+        out.append(f"- {_esc_inline(t)}")
+    out.append("")
+    out.append(_esc_block(m.get("caveat") or ""))
+    out.append("")
+    out.append("### Disclaimer")
+    out.append("")
+    for d in m.get("disclaimer") or []:
+        out.append(f"- {_esc_inline(d)}")
+    out.append("")
+    out.append(f"_{_esc_inline(m.get('endMark') or '')}_")
+    out.append("")
+    return out
+
+
 _DARK_WEB_CALLOUT = (
     "Exposed credentials should be rotated and the affected accounts forced to "
     "re-authenticate. Monitoring is advisory: absence of a hit is not proof an identity "
@@ -678,6 +701,8 @@ def _md_emit_body(section: Section, doc: dict[str, Any], tier: str) -> list[str]
         return _md_hardening_body(doc, tier)
     if kind == KIND_UPSELL:
         return _md_upsell_body(doc, tier)
+    if kind == KIND_METHODOLOGY:
+        return _md_methodology_body(doc, tier)
     if kind == KIND_DARK_WEB:
         return _md_dark_web_body(doc, tier)
     if kind == KIND_EXPOSED_IDENTITIES:
