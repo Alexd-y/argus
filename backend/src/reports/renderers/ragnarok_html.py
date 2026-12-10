@@ -32,6 +32,7 @@ from src.reports.ragnarok_sections import (
     KIND_TI_TLS,
     KIND_TI_WEB_STACK,
     KIND_TOP_WEAKNESSES,
+    KIND_UPSELL,
     KIND_WEAKNESS_DETAILS,
     KIND_WEAKNESS_SUMMARY,
     Section,
@@ -796,6 +797,20 @@ def _hardening_body(hardening: dict[str, Any]) -> str:
     )
 
 
+def _upsell_body(upsell: dict[str, Any], pricing_url: Any) -> str:
+    """Upgrade block (§F3.9): a lavender panel with 3–4 bullets and a CTA to the
+    pricing page. The bullets are a static backend constant (no scan data), so nothing
+    customer-identifying is escaped here beyond defence in depth."""
+    upsell = upsell or {}
+    nxt = upsell.get("nextTier") or "the next tier"
+    bullets = "".join(f"<li>{_e(b)}</li>" for b in (upsell.get("bullets") or []))
+    cta = _upgrade_cta(pricing_url, upsell.get("ctaText") or f"Upgrade to {nxt}")
+    return (
+        f'<div class="upsell"><p>Unlock more of this assessment with {_e(nxt)}:</p>'
+        f"<ul>{bullets}</ul>{cta}</div>"
+    )
+
+
 def _exec_summary_body(doc: dict[str, Any], *, brand: dict[str, Any]) -> str:
     report = doc.get("report", {}) or {}
     scope = report.get("scope", {}) or {}
@@ -1043,6 +1058,8 @@ def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str
         return _roadmap_body(section.payload)
     if kind == KIND_HARDENING:
         return _hardening_body(section.payload)
+    if kind == KIND_UPSELL:
+        return _upsell_body(section.payload, doc.get("pricingUrl"))
     if kind == KIND_DARK_WEB:
         return _dark_web_body(doc, tier=tier)
     if kind == KIND_EXPOSED_IDENTITIES:

@@ -28,6 +28,7 @@ from src.reports.ragnarok_sections import (
     KIND_TI_HEADERS,
     KIND_TI_TLS,
     KIND_TI_WEB_STACK,
+    KIND_UPSELL,
     KIND_WEAKNESS_DETAILS,
     KIND_WEAKNESS_SUMMARY,
     Section,
@@ -390,6 +391,22 @@ def _md_hardening_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: AR
     return out
 
 
+def _md_upsell_body(doc: dict[str, Any], tier: str) -> list[str]:  # noqa: ARG001
+    """Upgrade block (§F3.9): intro line, 3–4 bullets (static backend constant) and a
+    CTA link to the pricing page."""
+    upsell = doc.get("upsell") or {}
+    nxt = upsell.get("nextTier") or "the next tier"
+    safe = _safe_url(str(doc.get("pricingUrl"))) if doc.get("pricingUrl") else None
+    label = upsell.get("ctaText") or f"Upgrade to {nxt}"
+    out: list[str] = [f"Unlock more of this assessment with {_esc_inline(nxt)}:", ""]
+    for b in upsell.get("bullets") or []:
+        out.append(f"- {_esc_inline(b)}")
+    out.append("")
+    out.append(f"[{_esc_inline(label)}]({safe})" if safe else _esc_inline(label))
+    out.append("")
+    return out
+
+
 _DARK_WEB_CALLOUT = (
     "Exposed credentials should be rotated and the affected accounts forced to "
     "re-authenticate. Monitoring is advisory: absence of a hit is not proof an identity "
@@ -659,6 +676,8 @@ def _md_emit_body(section: Section, doc: dict[str, Any], tier: str) -> list[str]
         return _md_roadmap_body(doc, tier)
     if kind == KIND_HARDENING:
         return _md_hardening_body(doc, tier)
+    if kind == KIND_UPSELL:
+        return _md_upsell_body(doc, tier)
     if kind == KIND_DARK_WEB:
         return _md_dark_web_body(doc, tier)
     if kind == KIND_EXPOSED_IDENTITIES:

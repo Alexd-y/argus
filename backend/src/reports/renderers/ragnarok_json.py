@@ -1008,6 +1008,42 @@ def _hardening(
     return {"rows": rows, "platform": platform}
 
 
+# F3.9 — Upgrade block. Static, deterministic bullets mirroring the customer tier
+# matrix in ``Frontend/src/lib/scan-tiers.ts`` (the differentiators the NEXT tier
+# adds). Overview → Continuous names the rescan cadence (4 scans per month). No block
+# on Full Surface (the top tier) or an unknown tier — the section is gated by presence.
+_UPSELL: dict[str, dict[str, Any]] = {
+    "midgard": {
+        "nextTier": "Continuous",
+        "title": "Upgrade to Continuous",
+        "ctaText": "Upgrade to Continuous",
+        "bullets": [
+            "What to fix for every critical and important finding, with evidence",
+            "SSL/TLS and HTTP security-header analysis",
+            "Dark-web monitoring for leaked credentials on this target",
+            "Continuous coverage — this target rescanned 4 times a month",
+        ],
+    },
+    "asgard": {
+        "nextTier": "Full Surface",
+        "title": "Upgrade to Full Surface",
+        "ctaText": "Upgrade to Full Surface",
+        "bullets": [
+            "Subdomain discovery and testing across your external surface",
+            "Every finding unlocked, down to low severity",
+            "Step-by-step remediation for each issue",
+            "A prioritized fix roadmap and a server-hardening review",
+        ],
+    },
+}
+
+
+def _upsell(tier: str) -> dict[str, Any] | None:
+    """F3.9 — the upgrade block for *tier* (``None`` on Full Surface / unknown)."""
+    block = _UPSELL.get(tier)
+    return {**block, "bullets": list(block["bullets"])} if block else None
+
+
 def build_ragnarok_json(
     data: ReportData,
     *,
@@ -1130,6 +1166,10 @@ def build_ragnarok_json(
         # F3.7 / F3.9 — customer-facing pricing/upgrade URL for the upsell CTAs
         # (short-findings group panels, upgrade blocks). None when not configured.
         "pricingUrl": ctx.get("pricingUrl"),
+        # F3.9 — the upgrade block (Overview → Continuous, Continuous → Full Surface;
+        # None on Full Surface). Static bullets mirror the customer tier matrix; the
+        # section is gated by presence and its CTA links to ``pricingUrl``.
+        "upsell": _upsell(tier),
     }
 
 

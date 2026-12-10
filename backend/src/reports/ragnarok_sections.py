@@ -36,6 +36,9 @@ KIND_ASSETS_APPENDIX = "assets_appendix"
 # F3.6 — Full-Surface-only deliverables.
 KIND_ROADMAP = "roadmap"
 KIND_HARDENING = "hardening"
+# F3.9 — upgrade block (Overview → Continuous, Continuous → Full Surface; never on
+# Full Surface). Gated by ``doc['upsell']`` presence, which the JSON builder sets.
+KIND_UPSELL = "upsell"
 # Target Intelligence (§3 / F3.2) — a parent with per-sub-block children.
 KIND_TARGET_INTELLIGENCE = "target_intelligence"
 KIND_TI_DOMAIN = "ti_domain"
@@ -109,6 +112,14 @@ def _target_intel_section(doc: dict[str, Any]) -> Section | None:
     )
 
 
+def _upsell_section(doc: dict[str, Any]) -> Section:
+    """F3.9 — the upgrade block as a :class:`Section`; its heading is the block title
+    (``Upgrade to Continuous`` / ``Upgrade to Full Surface``)."""
+    upsell = doc.get("upsell") or {}
+    title = upsell.get("title") or "Upgrade"
+    return Section(KIND_UPSELL, title, payload=upsell)
+
+
 def _assign_numbers(sections: list[Section], *, numbered: bool) -> None:
     """Number top-level sections ``1..n`` and their children ``N.M`` (in place)."""
     if not numbered:
@@ -154,6 +165,9 @@ def build_sections(
             sections.append(
                 Section(KIND_ROADMAP, "Remediation Roadmap", payload=doc.get("roadmap"))
             )
+        if doc.get("upsell"):
+            # §F3.9 — the upgrade block closes the Executive Summary (not on Full Surface).
+            sections.append(_upsell_section(doc))
         numbered = False
     elif document == "fix_actions":
         sections = [
@@ -164,6 +178,9 @@ def build_sections(
                 Section(KIND_ROADMAP, "Remediation Roadmap", payload=doc.get("roadmap"))
             )
         sections.append(Section(KIND_FIX_ACTIONS, "Fix Actions", payload=findings))
+        if doc.get("upsell"):
+            # §F3.9 — the upgrade block follows the locked/short list in Fix Actions.
+            sections.append(_upsell_section(doc))
         numbered = False
     else:  # full_report (and the Markdown mirror)
         sections = [
@@ -208,6 +225,10 @@ def build_sections(
                     payload=doc.get("subdomains"),
                 )
             )
+        if doc.get("upsell"):
+            # §F3.9 — the upgrade block is the last Full Report section (before the
+            # Methodology & Disclaimer appendix that F3.10 adds after it).
+            sections.append(_upsell_section(doc))
         numbered = True
 
     _assign_numbers(sections, numbered=numbered)
@@ -231,6 +252,7 @@ __all__ = [
     "KIND_ASSETS_APPENDIX",
     "KIND_ROADMAP",
     "KIND_HARDENING",
+    "KIND_UPSELL",
     "KIND_TARGET_INTELLIGENCE",
     "KIND_TI_DOMAIN",
     "KIND_TI_DNS",
