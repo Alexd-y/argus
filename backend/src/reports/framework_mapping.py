@@ -59,9 +59,11 @@ def _controls_for(entry: dict[str, Any], catalog: dict[str, Any]) -> list[dict[s
 def map_finding_frameworks(finding: dict[str, Any]) -> list[dict[str, str]]:
     """Return ISO 27001 / SOC 2 controls a finding maps to.
 
-    Resolution order: CWE mapping → vuln_type mapping → default. Returns a list
-    of ``{framework, control_id, control_name}`` dicts (possibly empty if the
-    config is missing).
+    Resolution order: CWE mapping → vuln_type mapping → Ragnarøk category
+    mapping → default. The category step keeps the ~90% of findings that carry
+    no CWE from all collapsing onto the generic default control set. Returns a
+    list of ``{framework, control_id, control_name}`` dicts (possibly empty if
+    the config is missing).
     """
     if not isinstance(finding, dict):
         return []
@@ -79,6 +81,11 @@ def map_finding_frameworks(finding: dict[str, Any]) -> list[dict[str, str]]:
     vt_map = config.get("vuln_type", {}) or {}
     if vuln_type and vuln_type in vt_map:
         return _controls_for(vt_map[vuln_type], catalog)
+
+    category = str(finding.get("category") or "").strip().lower()
+    cat_map = config.get("category", {}) or {}
+    if category and category in cat_map:
+        return _controls_for(cat_map[category], catalog)
 
     default = config.get("default", {}) or {}
     return _controls_for(default, catalog)

@@ -41,10 +41,10 @@ PLAINTEXT_SECRET = "Sup3rSecretPlain99"  # raw plaintext — redacted at every t
 # Redacted ONCE in the projection, so they are absent from EVERY tier × file (incl.
 # Valhalla, which renders the proof but with the secret value redacted).
 SECRET_SENTINELS = (
-    "SENTINELBEARERTOKEN",      # Authorization: Bearer
-    "SENTINELCOOKIEVALUE",      # Cookie: session=
-    "SENTINELSETCOOKIEVALUE",   # Set-Cookie
-    "AKIASENTINELKEY00000",     # AWS access key id (AKIA + 16)
+    "SENTINELBEARERTOKEN",  # Authorization: Bearer
+    "SENTINELCOOKIEVALUE",  # Cookie: session=
+    "SENTINELSETCOOKIEVALUE",  # Set-Cookie
+    "AKIASENTINELKEY00000",  # AWS access key id (AKIA + 16)
 )
 # Internal object key (tenant-UUID-prefixed) — stripped to its basename by
 # redact_internal_paths, so the slashed form never leaks.
@@ -91,22 +91,47 @@ def _leaky_report() -> ReportData:
                     "reproducer": "curl --SENTINEL-VERIFY-CMD https://x.test",
                     "extracted": [
                         "AKIASENTINELKEY00000",
-                        INTERNAL_KEY_PREFIX + "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/poc/SENTINELKEY.json",
+                        INTERNAL_KEY_PREFIX
+                        + "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/poc/SENTINELKEY.json",
                     ],
                 },
             ),
-            Finding(finding_id="idh", severity="high", title="High missing CSP header",
-                    description="d", recommendation="Add a strict CSP.",
-                    affected_asset="HOST-idh.internal", affected_endpoint="https://HOST-idh.internal/"),
-            Finding(finding_id="idm", severity="medium", title="Medium verbose errors",
-                    description="d", recommendation="Disable stack traces.",
-                    affected_asset="HOST-idm.internal", affected_endpoint="https://HOST-idm.internal/err"),
-            Finding(finding_id="idl", severity="low", title="Low cookie flags",
-                    description="d", recommendation="Set Secure/HttpOnly.",
-                    affected_asset="HOST-idl.internal", affected_endpoint="https://HOST-idl.internal/c"),
-            Finding(finding_id="idi", severity="info", title="Info server banner",
-                    description="d", recommendation="Suppress the banner.",
-                    affected_asset="HOST-idi.internal", affected_endpoint="https://HOST-idi.internal/b"),
+            Finding(
+                finding_id="idh",
+                severity="high",
+                title="High missing CSP header",
+                description="d",
+                recommendation="Add a strict CSP.",
+                affected_asset="HOST-idh.internal",
+                affected_endpoint="https://HOST-idh.internal/",
+            ),
+            Finding(
+                finding_id="idm",
+                severity="medium",
+                title="Medium verbose errors",
+                description="d",
+                recommendation="Disable stack traces.",
+                affected_asset="HOST-idm.internal",
+                affected_endpoint="https://HOST-idm.internal/err",
+            ),
+            Finding(
+                finding_id="idl",
+                severity="low",
+                title="Low cookie flags",
+                description="d",
+                recommendation="Set Secure/HttpOnly.",
+                affected_asset="HOST-idl.internal",
+                affected_endpoint="https://HOST-idl.internal/c",
+            ),
+            Finding(
+                finding_id="idi",
+                severity="info",
+                title="Info server banner",
+                description="d",
+                recommendation="Suppress the banner.",
+                affected_asset="HOST-idi.internal",
+                affected_endpoint="https://HOST-idi.internal/b",
+            ),
         ],
         technologies=[],
         dark_web_monitoring={
@@ -192,6 +217,63 @@ def test_internal_object_key_stripped_in_every_format(tier: str) -> None:
         assert INTERNAL_KEY_PREFIX not in blob, f"internal key leaked into {tier}/{fmt}"
 
 
+#: SEC-REDACT-URL — a token query-param value and a URL userinfo password that sit
+#: in the affected URL (``affected_endpoint`` / PoC url keys). These feed the card's
+#: Affected Asset line, ``matchedAt`` and the CSV endpoint column; both must be
+#: redacted at projection so no format at any tier prints them.
+URL_SECRET_SENTINELS = (
+    "SENTINELURLTOKEN0000",  # ?token=…
+    "SENTINELURLPASSWORD0",  # https://user:…@host
+)
+
+
+def _url_secret_report() -> ReportData:
+    return ReportData(
+        report_id="r-url",
+        target="x.test",
+        tenant_id="t1",
+        summary=ReportSummary(critical=1, high=0, medium=0, low=0, info=0),
+        findings=[
+            Finding(
+                finding_id="idu",
+                severity="critical",
+                title="Admin endpoint exposed",
+                description="d",
+                recommendation="Restrict access.",
+                affected_asset="x.test",
+                affected_endpoint="https://x.test/admin?token=SENTINELURLTOKEN0000",
+                proof_of_concept={
+                    "affected_url": "https://x.test/admin?token=SENTINELURLTOKEN0000",
+                    "request_url": "https://admin:SENTINELURLPASSWORD0@x.test/admin",
+                    "observed_record": "HTTP 200 admin panel reachable",
+                },
+            ),
+        ],
+        technologies=[],
+    )
+
+
+@pytest.mark.parametrize("tier", ["midgard", "asgard", "valhalla"])
+def test_url_secrets_redacted_in_every_format(tier: str) -> None:
+    """SEC-REDACT-URL — a secret carried in the affected URL (token query param or
+    userinfo password) is redacted ONCE at projection, so it leaks into no format at
+    any tier even though the URL itself is customer-facing detail."""
+    projected = classify_for_tier(_url_secret_report(), _TIERS[tier])
+    ctx = {"domain": "x.test"}
+    rendered: dict[str, str] = {
+        "json": render_ragnarok_json_str(projected, tier=tier, context=ctx),
+        "md": render_markdown(projected, tier=tier, context=ctx),
+        "csv": render_findings_csv(projected, tier=tier, context=ctx),
+    }
+    for doc in REPORT_DOCUMENTS:
+        rendered[f"html:{doc}"] = render_document_html(
+            projected, tier=tier, document=doc, context=ctx
+        )
+    for fmt, blob in rendered.items():
+        for sentinel in URL_SECRET_SENTINELS:
+            assert sentinel not in blob, f"url secret {sentinel} leaked into {tier}/{fmt}"
+
+
 def test_valhalla_proof_survives_but_redacted() -> None:
     """Positive control for redaction: Valhalla DOES render the HTTP proof (so the
     redaction test proves gating, not mere absence), but the secret value is gone."""
@@ -208,9 +290,7 @@ def test_locked_finding_target_absent_in_midgard() -> None:
 
     rendered = _render_all_formats("midgard")
     doc = _json.loads(rendered["json"])
-    locked_ids = {
-        f["id"] for f in doc["findings"] if f["metadata"]["labels"]["locked"]
-    }
+    locked_ids = {f["id"] for f in doc["findings"] if f["metadata"]["labels"]["locked"]}
     assert locked_ids, "fixture must produce at least one locked finding"
     for fid in locked_ids:
         host = f"HOST-{fid}.internal"

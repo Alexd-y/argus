@@ -61,11 +61,25 @@ _POC_REDACT_KEYS: Final[tuple[str, ...]] = (
     "raw_request",
     "raw_response",
     "extracted",
+    # F2 / SEC-REDACT-URL — the affected-URL keys the Ragnarøk finding-view mappers
+    # (finding_target / finding_evidence → matchedAt) read verbatim can carry
+    # userinfo (user:pass@) or a token/key/secret/password query parameter. Redact
+    # them here so the mapped URL / matchedAt is clean in every tier and format.
+    "url",
+    "affected_url",
+    "request_url",
+    "target_url",
 )
 _FINDING_REDACT_FIELDS: Final[tuple[str, ...]] = (
     "raw_request",
     "raw_response",
     "tool_output_excerpt",
+    # F2 / SEC-REDACT-URL — affected_endpoint feeds the card's Affected Asset line,
+    # matchedAt and the CSV endpoint column; affected_asset can hold a URL via the
+    # PoC ``host`` fallback. Both may carry credentials in the URL; redact at
+    # projection (clean hosts/paths pass through unchanged, the transform is idempotent).
+    "affected_endpoint",
+    "affected_asset",
 )
 
 # Midgard "top-N critical" cap. Backlog/dev1_md §15 says top-10; we keep the
@@ -464,9 +478,7 @@ def _project_valhalla(
     ctx = sanitize_context or SanitizeContext(target=data.target or "")
     sanitised_findings = [_sanitise_finding(f, sanitize_ctx=ctx) for f in data.findings]
     # §3: Valhalla renders EVERY finding in full (incl. low/info) — all "full".
-    visibility = {
-        (getattr(f, "finding_id", "") or ""): VISIBILITY_FULL for f in sanitised_findings
-    }
+    visibility = {(getattr(f, "finding_id", "") or ""): VISIBILITY_FULL for f in sanitised_findings}
     return replace(
         data,
         findings=sanitised_findings,

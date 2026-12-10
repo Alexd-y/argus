@@ -670,9 +670,7 @@ def _split_verify(text: str) -> tuple[str, str | None]:
 
 def finding_remediation(
     finding: Any,
-    ctx: (
-        dict[str, Any] | None
-    ) = None,  # noqa: ARG001 — signature parity; reserved for LLM/matrix context
+    ctx: dict[str, Any] | None = None,  # noqa: ARG001 — reserved for matrix context
 ) -> dict[str, Any]:
     """Remediation block (F2.1 / TIER-ALL-01 / REAL-RR-01 / REAL-ASG-07).
 
@@ -775,10 +773,16 @@ def priority_rationale(finding: Any) -> str:
 
 
 def _finding_as_framework_input(finding: Any) -> dict[str, Any]:
-    """map_finding_frameworks expects a dict with cwe / vuln_type."""
+    """map_finding_frameworks expects a dict with cwe / vuln_type / category.
+
+    The category falls back to the classifier so a finding that never had the
+    slug stamped onto it (direct callers, legacy rows) still resolves past the
+    generic default control set.
+    """
     return {
         "cwe": _field(finding, "cwe", None),
         "vuln_type": _field(finding, "vuln_type", None) or _field(finding, "weakness_type", None),
+        "category": _field(finding, "category", None) or category_slug(finding),
     }
 
 
