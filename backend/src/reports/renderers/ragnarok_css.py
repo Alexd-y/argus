@@ -160,6 +160,9 @@ hr{border:none;border-top:1px solid var(--line);margin:16pt 0;}
 .panel{background:var(--panel);border-radius:10px;padding:10pt 13pt;margin:9pt 0;}
 .callout{background:var(--panel);border-left:3px solid var(--accent);border-radius:8px;
   padding:9pt 13pt;margin:10pt 0;font-size:var(--fs-callout);color:var(--ink-2);}
+/* F4.15 — the "no weaknesses identified" result callout: same lavender panel, an
+   all-clear green accent and ink text so it reads as a positive outcome, not a note. */
+.callout.callout-clear{border-left-color:#16a34a;color:var(--ink);font-weight:600;}
 .meta-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11pt 18pt;}
 .meta-grid .k{font-size:7.5pt;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:1pt;}
 .meta-grid .v{font-size:10.5pt;font-weight:600;color:var(--ink);}

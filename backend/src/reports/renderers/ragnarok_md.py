@@ -20,8 +20,10 @@ from src.reports.ragnarok_sections import (
     KIND_DARK_WEB,
     KIND_EXECUTIVE_SUMMARY,
     KIND_EXPOSED_IDENTITIES,
+    KIND_FINDINGS,
     KIND_HARDENING,
     KIND_METHODOLOGY,
+    KIND_NO_FINDINGS,
     KIND_ROADMAP,
     KIND_TI_DNS,
     KIND_TI_DOMAIN,
@@ -683,10 +685,23 @@ def _md_ti_headers_body(hdr: Any) -> list[str]:
     return out or ["Not assessed", ""]
 
 
+def _md_no_findings_body(doc: dict[str, Any]) -> list[str]:
+    """F4.15 — the zero-finding callout + assessment basis, mirroring the HTML."""
+    out = ["> No weaknesses were identified in this assessment.", ""]
+    basis = (doc.get("summary", {}) or {}).get("assessmentBasis")
+    if basis:
+        out.extend([_esc_block(str(basis)), ""])
+    return out
+
+
 def _md_emit_body(section: Section, doc: dict[str, Any], tier: str) -> list[str]:
     kind = section.kind
     if kind == KIND_EXECUTIVE_SUMMARY:
         return _md_exec_summary_body(doc, tier)
+    if kind == KIND_NO_FINDINGS:
+        return _md_no_findings_body(doc)
+    if kind == KIND_FINDINGS and not (doc.get("findings") or []):
+        return _md_no_findings_body(doc)
     if kind == KIND_ATTACK_SURFACE:
         return _md_attack_surface_body(doc, tier)
     if kind == KIND_WEAKNESS_SUMMARY:

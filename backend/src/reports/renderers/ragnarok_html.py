@@ -22,10 +22,12 @@ from src.reports.ragnarok_sections import (
     KIND_DARK_WEB,
     KIND_EXECUTIVE_SUMMARY,
     KIND_EXPOSED_IDENTITIES,
+    KIND_FINDINGS,
     KIND_FIX_ACTIONS,
     KIND_FIX_PLAN_OWNER,
     KIND_HARDENING,
     KIND_METHODOLOGY,
+    KIND_NO_FINDINGS,
     KIND_ROADMAP,
     KIND_TI_DNS,
     KIND_TI_DOMAIN,
@@ -1102,10 +1104,29 @@ def _ti_headers_body(hdr: Any) -> str:
 # Per-kind HTML body emitters (§3 / F3). _emit_body returns the section BODY only; the
 # heading + derived number + the ``.section`` wrapper are added by _render_section_html,
 # so no section number is written here (REAL-VAL-13 / VAL-MD-24).
+def _no_findings_body(doc: dict[str, Any]) -> str:
+    """F4.15 — the zero-finding callout + the assessment basis (never a 0 or an empty
+    table). Shown in place of the owner table / weakness tables / finding details."""
+    basis = (doc.get("summary", {}) or {}).get("assessmentBasis")
+    basis_html = f'<p class="muted">{_e(basis)}</p>' if basis else ""
+    return (
+        '<div class="callout callout-clear">'
+        "No weaknesses were identified in this assessment."
+        "</div>"
+        f"{basis_html}"
+    )
+
+
 def _emit_body(section: Section, doc: dict[str, Any], tier: str, brand: dict[str, Any]) -> str:
     kind = section.kind
     if kind == KIND_EXECUTIVE_SUMMARY:
         return _exec_summary_body(doc, brand=brand)
+    if kind == KIND_NO_FINDINGS:
+        return _no_findings_body(doc)
+    if kind == KIND_FINDINGS and not (doc.get("findings") or []):
+        # F4.15 — the Full Report keeps "2 Findings" with the callout when nothing was
+        # found (the Weakness Summary/Details children were already dropped).
+        return _no_findings_body(doc)
     if kind == KIND_TOP_WEAKNESSES:
         return _top_weaknesses_body(doc)
     if kind == KIND_FIX_PLAN_OWNER:

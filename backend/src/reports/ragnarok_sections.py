@@ -22,6 +22,9 @@ from typing import Any
 # Section kind discriminators. HTML_EMITTERS / MD_EMITTERS in the renderer modules are
 # keyed by these; a kind with no emitter for a format is simply not rendered there.
 KIND_EXECUTIVE_SUMMARY = "executive_summary"
+# F4.15 — zero-finding scans: the "No weaknesses were identified" callout that stands in
+# for the owner table / weakness tables / finding details.
+KIND_NO_FINDINGS = "no_findings"
 KIND_TOP_WEAKNESSES = "top_weaknesses"
 KIND_FIX_PLAN_OWNER = "fix_plan_owner"
 KIND_FIX_ACTIONS = "fix_actions"
@@ -149,10 +152,13 @@ def build_sections(
     findings = doc.get("findings", []) or []
 
     if document == "executive_summary":
-        sections = [
-            Section(KIND_EXECUTIVE_SUMMARY, "Executive Summary", payload=doc),
-            Section(KIND_TOP_WEAKNESSES, "Top Weaknesses", payload=findings),
-        ]
+        sections = [Section(KIND_EXECUTIVE_SUMMARY, "Executive Summary", payload=doc)]
+        if findings:
+            sections.append(Section(KIND_TOP_WEAKNESSES, "Top Weaknesses", payload=findings))
+        else:
+            # F4.15 — no weaknesses: a single callout stands in for Top Weaknesses and
+            # the owner table (which would otherwise render as an empty heading).
+            sections.append(Section(KIND_NO_FINDINGS, "Assessment Result", payload=doc))
         if _dark_web_present(doc):
             # §1.3 — the Executive Summary carries the condensed Exposed Identities
             # (top identities + plaintext/hashed split + sentence); the full Dark-Web
@@ -160,8 +166,9 @@ def build_sections(
             sections.append(
                 Section(KIND_EXPOSED_IDENTITIES, "Exposed Identities", payload=doc.get("darkWeb"))
             )
-        sections.append(Section(KIND_FIX_PLAN_OWNER, "Fix Plan by Owner", payload=doc))
-        if doc.get("roadmap"):
+        if findings:
+            sections.append(Section(KIND_FIX_PLAN_OWNER, "Fix Plan by Owner", payload=doc))
+        if findings and doc.get("roadmap"):
             # §F3.6 — the Executive Summary carries a condensed roadmap after the owner
             # plan (Full Surface only; the builder returns None below it).
             sections.append(
@@ -172,6 +179,14 @@ def build_sections(
             sections.append(_upsell_section(doc))
         numbered = False
     elif document == "fix_actions":
+        # F4.15 — a zero-finding Fix Actions is one callout page plus the assessment
+        # basis: no owner table, no (empty) Fix Actions list, no roadmap.
+        if not findings:
+            sections = [Section(KIND_NO_FINDINGS, "Assessment Result", payload=doc)]
+            if doc.get("upsell"):
+                sections.append(_upsell_section(doc))
+            _assign_numbers(sections, numbered=False)
+            return sections
         sections = [
             Section(KIND_FIX_PLAN_OWNER, "Fix Plan by Owner", payload=doc),
         ]
@@ -185,22 +200,23 @@ def build_sections(
             sections.append(_upsell_section(doc))
         numbered = False
     else:  # full_report (and the Markdown mirror)
+        # F3.3 — Attack Surface is child 2.1 (all tiers), pushing the weakness
+        # summary/details to 2.2/2.3. F4.15 — with no findings the Findings section
+        # keeps its heading and number but carries only the no-weakness callout; the
+        # Weakness Summary and Weakness Details children are omitted.
+        findings_children = [
+            Section(KIND_ATTACK_SURFACE, "Attack Surface", payload=doc.get("attackSurface")),
+        ]
+        if findings:
+            findings_children.append(
+                Section(KIND_WEAKNESS_SUMMARY, "Weakness Summary", payload=findings)
+            )
+            findings_children.append(
+                Section(KIND_WEAKNESS_DETAILS, "Weakness Details", payload=findings)
+            )
         sections = [
             Section(KIND_EXECUTIVE_SUMMARY, "Executive Summary", payload=doc),
-            Section(
-                KIND_FINDINGS,
-                "Findings",
-                payload=findings,
-                children=[
-                    # F3.3 — Attack Surface is child 2.1 (all tiers), pushing the
-                    # weakness summary/details to 2.2/2.3.
-                    Section(
-                        KIND_ATTACK_SURFACE, "Attack Surface", payload=doc.get("attackSurface")
-                    ),
-                    Section(KIND_WEAKNESS_SUMMARY, "Weakness Summary", payload=findings),
-                    Section(KIND_WEAKNESS_DETAILS, "Weakness Details", payload=findings),
-                ],
-            ),
+            Section(KIND_FINDINGS, "Findings", payload=findings, children=findings_children),
         ]
         target_intel = _target_intel_section(doc)
         if target_intel:
@@ -248,6 +264,7 @@ __all__ = [
     "Section",
     "build_sections",
     "KIND_EXECUTIVE_SUMMARY",
+    "KIND_NO_FINDINGS",
     "KIND_TOP_WEAKNESSES",
     "KIND_FIX_PLAN_OWNER",
     "KIND_FIX_ACTIONS",
