@@ -4,7 +4,7 @@ import { getStore } from "./db/store";
 import type { ScanTier } from "./scan-tiers";
 import { SCAN_STAGES, includesDarkWebMonitoring, isPaidTier, isScanUnlocked } from "./scan-tiers";
 import { lockFindings, type ScanResults } from "./scan-results";
-import { resultsFromCanonical } from "./live-findings";
+import { isFindingsPayload, payloadCoversTarget, resultsFromCanonical } from "./live-findings";
 import { loadPublishedFindings } from "./findings-source";
 import {
   activateSubscription,
@@ -22,6 +22,7 @@ import {
   proxyGetScanStatus,
   proxyGetScanFindings,
   proxyGetScanReport,
+  proxyGetScanReportDoc,
   type BackendReport,
 } from "./backend/client";
 import { backendStatusToProgress, backendToCanonicalPayload } from "./backend/adapt";
@@ -268,10 +269,26 @@ function emptyBackendResults(tier: ScanTier, report: BackendReport | null): Scan
 /** Build the scan outcome from the real ARGUS backend findings + report. */
 async function loadBackendOutcome(scan: ScanRecord): Promise<ScanOutcome> {
   const backendId = scan.backendScanId as string;
-  const [findingsRes, report] = await Promise.all([
+  const [findingsRes, report, canonicalDoc] = await Promise.all([
     proxyGetScanFindings(backendId),
     proxyGetScanReport(backendId),
+    proxyGetScanReportDoc(backendId, scan.tier),
   ]);
+
+  // Preferred path (FE-DATA-01): the clean Ragnarøk 2.1.0 machine export carries
+  // the findings AND the subdomains / dark-web / framework data that the flat
+  // /findings list drops. Feed it straight through resultsFromCanonical — the
+  // same mapper the published/sample path uses — so real scans populate the same
+  // fields as the reference documents.
+  if (isFindingsPayload(canonicalDoc) && payloadCoversTarget(canonicalDoc, scan.target)) {
+    try {
+      return { ok: true, results: resultsFromCanonical(canonicalDoc, scan.tier, scan.target) };
+    } catch (error) {
+      // The 2.1.0 doc was present but produced no mappable findings for the
+      // target; fall through to the flat-findings path rather than failing.
+      console.error(`[ragnarok] 2.1.0 export unmappable for ${scan.target}; using flat findings:`, error);
+    }
+  }
 
   if (!findingsRes.ok) {
     // Transient fetch failure (5xx / timeout / network). Marked transient so

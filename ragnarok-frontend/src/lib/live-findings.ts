@@ -37,6 +37,10 @@ export interface CanonicalFinding {
   id: string;
   ragnarok: {
     title: string;
+    /** Stable weakness identifier (e.g. RGN-W-001) — the cross-document key. */
+    weaknessId?: string | null;
+    /** Human-readable weakness class shown beside the title. */
+    weaknessType?: string | null;
     description?: string | null;
     summary?: string | null;
     severity: "critical" | "high" | "medium" | "low" | "info";
@@ -44,6 +48,7 @@ export interface CanonicalFinding {
     category?: string | null;
     impact?: string | null;
     recommendation?: string | null;
+    confidence?: string | null;
     riskScore?: number | null;
   };
   source: {
@@ -86,6 +91,18 @@ export interface CanonicalFinding {
   };
   metadata?: {
     synthetic?: boolean;
+    /**
+     * Backend tier-gating labels. `locked` marks a finding the scan's tier does
+     * not unlock (paid blocks arrive null); the compliance flags drive the
+     * Compliance Relevance chips.
+     */
+    labels?: {
+      locked?: boolean;
+      visibility?: string | null;
+      controlAssessment?: boolean;
+      iso27001?: boolean;
+      soc2?: boolean;
+    };
   };
 }
 
@@ -97,14 +114,18 @@ export interface DemoSubdomainHost {
 
 export interface DemoDarkWebExposure {
   id: string;
-  identity: string;
-  identityKind: "email" | "username";
+  /** Account identity for a credential dump; null for a domain/keyword mention. */
+  identity: string | null;
+  identityKind: "email" | "username" | "domain" | "keyword";
   source: string;
-  breachedAt: string;
+  breachedAt: string | null;
   exposed: string[];
-  secretKind: "plaintext" | "hash";
+  secretKind: "plaintext" | "hash" | null;
   algorithm: string | null;
-  secret: string;
+  secret: string | null;
+  /** Where a dark-web mention was seen (paste/repo/CT-log context). */
+  notes?: string | null;
+  severity?: string | null;
 }
 
 export interface DemoFindingsPayload {
@@ -434,14 +455,16 @@ function leaksFromPayload(payload: DemoFindingsPayload, tier: ScanTier): Credent
 
   const seeds: LeakSeed[] = exposures.map((item) => ({
     id: item.id,
-    identity: item.identity,
+    identity: item.identity ?? null,
     identityKind: item.identityKind,
-    source: item.source,
-    breachedAt: item.breachedAt,
-    exposed: item.exposed,
-    secretKind: item.secretKind,
-    algorithm: item.algorithm,
-    secret: item.secret,
+    source: item.source ?? "",
+    breachedAt: item.breachedAt ?? "",
+    exposed: item.exposed ?? [],
+    secretKind: item.secretKind ?? null,
+    algorithm: item.algorithm ?? null,
+    secret: item.secret ?? null,
+    notes: item.notes ?? null,
+    severity: item.severity ?? null,
   }));
 
   return withLeakAccess(seeds, tier);
@@ -511,7 +534,7 @@ export function resultsFromCanonical(
   const subdomains = subdomainsFromPayload(payload, tier, target, hostHints);
   const leaks = leaksFromPayload(payload, tier).map((leak) => ({
     ...leak,
-    identity: rewriteDemoLabels(leak.identity, target),
+    identity: leak.identity ? rewriteDemoLabels(leak.identity, target) : leak.identity,
   }));
 
   return {

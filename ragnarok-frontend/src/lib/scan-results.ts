@@ -37,22 +37,35 @@ export interface Finding {
 }
 
 export type LeakSecretKind = "plaintext" | "hash";
-export type LeakIdentityKind = "email" | "username";
+/**
+ * `email` / `username` are credential-dump identities (carry a secret). `domain`
+ * / `keyword` are OSINT dark-web *mentions* (a paste/repo/CT-log hit for the
+ * domain) — no identity string and no secret; their substance is in `notes`.
+ */
+export type LeakIdentityKind = "email" | "username" | "domain" | "keyword";
 export type LeakAccess = "locked" | "summary" | "full";
 
 export interface CredentialLeak {
   id: string;
-  /** Email address or bare username, depending on what the dump stored. */
-  identity: string;
+  /**
+   * Email address or bare username for a credential dump; `null` for a dark-web
+   * *mention* (domain/keyword hit), which has no account identity.
+   */
+  identity: string | null;
   identityKind: LeakIdentityKind;
   source: string;
   breachedAt: string;
   exposed: string[];
-  secretKind: LeakSecretKind;
+  /** `null` for a mention (no secret was exposed) or when the tier hides it. */
+  secretKind: LeakSecretKind | null;
   /** Hashing algorithm when the dump stored hashes, null when the password was stored in the clear. */
   algorithm: string | null;
-  /** Redacted password or hash prefix. Never the full secret. */
-  secret: string;
+  /** Redacted password or hash prefix, `null` for a mention. Never the full secret. */
+  secret: string | null;
+  /** Human-readable context for a dark-web mention (where it was seen). */
+  notes?: string | null;
+  /** Backend severity hint for a mention (info/low/…); credential dumps omit it. */
+  severity?: string | null;
   access: LeakAccess;
 }
 
@@ -583,7 +596,8 @@ const ALLEKSY_LEAKS: LeakSeed[] = [
   },
 ];
 
-function maskIdentity(identity: string): string {
+function maskIdentity(identity: string | null): string | null {
+  if (!identity) return identity;
   const [local, domain] = identity.split("@");
   const dots = "•".repeat(Math.max(local.length - 2, 3));
   const masked = `${local.slice(0, 2)}${dots}`;
@@ -799,7 +813,7 @@ export function localizeResults(results: ScanResults, domain: string): ScanResul
       : results.subdomains,
     leaks: results.leaks?.map((leak) => ({
       ...leak,
-      identity: leak.identity.replaceAll("alleksy.com", domain),
+      identity: leak.identity ? leak.identity.replaceAll("alleksy.com", domain) : leak.identity,
     })),
     findings: localizeFindings(results.findings, domain),
   };

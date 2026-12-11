@@ -8,20 +8,34 @@ interface CredentialExposureProps {
   anchor: string;
 }
 
-const SECRET_PILL: Record<CredentialLeak["secretKind"], string> = {
+const SECRET_PILL: Record<"plaintext" | "hash", string> = {
   plaintext: "border-red-500/40 bg-red-500/10 text-red-300",
   hash: "border-amber-500/40 bg-amber-500/10 text-amber-300",
 };
 
+const MENTION_LABEL: Partial<Record<CredentialLeak["identityKind"], string>> = {
+  domain: "Domain mention",
+  keyword: "Keyword mention",
+};
+
 function LeakRow({ leak }: { leak: CredentialLeak }) {
   const locked = leak.access === "locked";
+  // A dark-web *mention* (paste/repo/CT-log hit) carries no account identity and
+  // no secret — its substance is the note. Credential dumps carry an identity
+  // and a redacted secret. Render the two shapes differently so a mention never
+  // shows an empty "Account"/"Password" cell or an undefined secret pill.
+  const isMention = !leak.identity && leak.secretKind === null;
 
   return (
     <div className="grid grid-cols-1 gap-x-4 gap-y-2 px-4 py-3.5 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.1fr)]">
       <div className="min-w-0">
-        <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1 sm:hidden">Account</div>
+        <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1 sm:hidden">
+          {isMention ? "Mention" : "Account"}
+        </div>
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <p className="text-xs text-white break-all">{leak.identity}</p>
+          <p className="text-xs text-white break-all">
+            {leak.identity ?? MENTION_LABEL[leak.identityKind] ?? "Dark-web mention"}
+          </p>
           <span className="text-[10px] uppercase tracking-wider text-neutral-500">
             {leak.identityKind}
           </span>
@@ -46,15 +60,20 @@ function LeakRow({ leak }: { leak: CredentialLeak }) {
           <p className="text-xs text-neutral-600">Hidden on {getTierConfig("free").name}</p>
         ) : (
           <>
-            <p className="text-xs text-neutral-300">{leak.source}</p>
-            <p className="text-[11px] text-neutral-500 mt-0.5">{leak.breachedAt}</p>
+            {leak.source && <p className="text-xs text-neutral-300">{leak.source}</p>}
+            {leak.breachedAt && <p className="text-[11px] text-neutral-500 mt-0.5">{leak.breachedAt}</p>}
+            {leak.notes && <p className="text-[11px] text-neutral-400 mt-0.5 break-words">{leak.notes}</p>}
           </>
         )}
       </div>
 
       <div className="min-w-0">
-        <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1 sm:hidden">Password</div>
-        {leak.access === "full" ? (
+        <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1 sm:hidden">
+          {isMention ? "Exposure" : "Password"}
+        </div>
+        {isMention ? (
+          <p className="text-xs text-neutral-500">No credential exposed — public mention only.</p>
+        ) : leak.access === "full" && leak.secretKind ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
               <span

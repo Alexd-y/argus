@@ -330,6 +330,62 @@ function normalizeBackendReport(data: unknown): BackendReport | null {
   return { summary, technologies };
 }
 
+/**
+ * Minimal shape-check for the Ragnarøk 2.1.0 machine export: an `agent` block
+ * stamped schemaVersion 2.1.0 with a `findings` array. Used only to decide
+ * whether a stored JSON bundle is the clean export or a legacy payload that
+ * needs a fresh render; the authoritative validation is `isFindingsPayload`.
+ */
+function looksRagnarok210(doc: unknown): boolean {
+  if (!doc || typeof doc !== "object") return false;
+  const obj = doc as { agent?: { schemaVersion?: unknown }; findings?: unknown };
+  return obj.agent?.schemaVersion === "2.1.0" && Array.isArray(obj.findings);
+}
+
+/**
+ * GET the clean Ragnarøk 2.1.0 machine export for a scan, at the scan's own tier:
+ * `/scans/:id/report?format=json&tier=&redirect=false`. Returns the parsed
+ * document (shape validated by the caller) or null.
+ *
+ * Tries the stored bundle first; when that body is NOT the 2.1.0 export (an old
+ * scan whose stored JSON predates the bundle, or a tier whose JSON was never
+ * stored), it retries once with `regenerate=true` to force a fresh render. The
+ * 2.1.0 JSON render is light (no Chromium). Scoped to the scan id (IDOR-safe);
+ * the backend applies the tier gate and returns 403 for a tier the scan lacks.
+ */
+export async function proxyGetScanReportDoc(
+  scanId: string,
+  tier: ScanTier,
+  opts?: { tenantId?: string }
+): Promise<unknown | null> {
+  const base = getBackendBaseUrl();
+  if (!base || !scanId.trim()) return null;
+  const reportTier = tierToReportTier(tier);
+
+  const fetchDoc = async (regenerate: boolean): Promise<unknown | null> => {
+    const url =
+      `${base}/scans/${encodeURIComponent(scanId)}/report` +
+      `?format=json&tier=${encodeURIComponent(reportTier)}&redirect=false` +
+      (regenerate ? "&regenerate=true" : "");
+    try {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json", ...backendAuthHeaders(), ...tenantHeader(opts?.tenantId) },
+        cache: "no-store",
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as unknown;
+    } catch {
+      return null;
+    }
+  };
+
+  const stored = await fetchDoc(false);
+  if (looksRagnarok210(stored)) return stored;
+  const fresh = await fetchDoc(true);
+  if (looksRagnarok210(fresh)) return fresh;
+  return null;
+}
+
 export interface ProxyReportDownload {
   ok: true;
   status: number;
