@@ -4,8 +4,9 @@ import {
   getVerification,
   markVerificationVerified,
   revokeVerification,
+  verificationTokenMatches,
 } from "@/lib/verification-store";
-import { isIpAddress, isVerificationToken } from "@/lib/domain-verification";
+import { isIpAddress } from "@/lib/domain-verification";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
 import { isValidEmail, validateTarget } from "@/lib/validation";
 import { LIMITS, clientIp, rateLimit } from "@/lib/rate-limit";
@@ -35,8 +36,14 @@ export async function POST(req: NextRequest) {
       validateTarget(target.trim()).valid &&
       typeof email === "string" &&
       isValidEmail(email) &&
-      isVerificationToken(String(token ?? ""))
+      verificationTokenMatches(target, email, token)
     ) {
+      // Re-admit a server-issued record (e.g. after an in-memory store restart)
+      // only when the presented token matches the one this (target,email) pair
+      // must use. The client token is never trusted as proof — createVerification
+      // always re-derives the record's token server-side — and a forged or
+      // mismatched token falls through to the 404 below instead of minting a
+      // verifiable record for an arbitrary pair.
       record = await createVerification(target, email, { id: verificationId, token });
     }
 

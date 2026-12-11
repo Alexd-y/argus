@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "crypto";
 import { getStore } from "./db/store";
 import {
   isDomainVerificationDisabled,
@@ -7,14 +7,56 @@ import {
   verificationRecordHost,
 } from "./domain-verification";
 
+/**
+ * Optional, dedicated server-only secret that upgrades the ownership-challenge
+ * token to an unpredictable HMAC. Opt-in via DOMAIN_VERIFICATION_SECRET only (a
+ * purpose-specific key — deliberately NOT the shared backend API key, to keep
+ * key separation). Empty when unset, which selects the legacy unkeyed digest:
+ * unchanged behaviour, so enabling the fix needs no re-verification. Setting it
+ * makes tokens unpredictable and rotates existing tokens once (owners re-publish
+ * and re-verify a single time).
+ */
+function verificationSecret(): string {
+  return (process.env.DOMAIN_VERIFICATION_SECRET || "").trim();
+}
+
+/**
+ * Server-side ownership-challenge token for (target, email).
+ *
+ * The token is bound to the normalized (host, email) pair, so a value published
+ * for one email can never satisfy a record for a different email. When
+ * DOMAIN_VERIFICATION_SECRET is configured the token is an HMAC over that pair —
+ * NOT client predictable — so an attacker who knows a target+email (both of
+ * which travel in shareable scan links and the scan API) cannot compute the
+ * token, pre-publish it, anticipate the owner's token, or drive the recreate
+ * paths to mint a record. Without the secret it falls back to the legacy unkeyed
+ * digest (defense-in-depth only: the live DNS/file proof and the email-OTP second
+ * factor are the real anchors), so the demo and existing records stay valid.
+ */
 export function expectedVerificationToken(target: string, email: string): string {
   const hostname = normalizeHostname(target);
   const normalizedEmail = email.trim().toLowerCase();
-  const digest = createHash("sha256")
-    .update(`ragnarok-verify:${hostname}:${normalizedEmail}`)
-    .digest("hex")
-    .slice(0, 32);
+  const message = `ragnarok-verify:${hostname}:${normalizedEmail}`;
+  const secret = verificationSecret();
+  const digest = secret
+    ? createHmac("sha256", secret).update(message).digest("hex").slice(0, 32)
+    : createHash("sha256").update(message).digest("hex").slice(0, 32);
   return `${VERIFICATION_TXT_PREFIX}${digest}`;
+}
+
+/**
+ * Timing-safe check that `token` equals the token the (target, email) pair must
+ * use. Gates the /check and create recreate paths: the server never trusts a
+ * client-supplied token as proof, it only re-admits a record when the presented
+ * token matches the server-derived expected one. Length mismatch short-circuits
+ * (token length is fixed and not secret).
+ */
+export function verificationTokenMatches(target: string, email: string, token: unknown): boolean {
+  if (typeof token !== "string") return false;
+  const presented = Buffer.from(token);
+  const want = Buffer.from(expectedVerificationToken(target, email));
+  if (presented.length !== want.length) return false;
+  return timingSafeEqual(presented, want);
 }
 
 export interface DomainVerificationRecord {

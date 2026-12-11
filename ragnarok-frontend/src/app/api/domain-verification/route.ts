@@ -4,6 +4,7 @@ import {
   getVerification,
   markVerificationVerified,
   revokeVerification,
+  verificationTokenMatches,
 } from "@/lib/verification-store";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
 import {
@@ -41,9 +42,13 @@ export async function POST(req: NextRequest) {
     );
     if (limited) return limited;
 
+    // Re-admit a client-presented (verificationId, token) only when the token
+    // matches the server-derived token for this (target,email) — a client token
+    // is never trusted as proof. A forged/mismatched token is ignored and a
+    // fresh server-issued record is created instead.
     const existing =
-      typeof verificationId === "string" && typeof token === "string"
-        ? { id: verificationId, token }
+      typeof verificationId === "string" && verificationTokenMatches(target, email, token)
+        ? { id: verificationId, token: String(token) }
         : undefined;
 
     const verification = await createVerification(target, email, existing);
