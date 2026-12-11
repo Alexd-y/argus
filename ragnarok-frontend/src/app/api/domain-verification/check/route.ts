@@ -3,6 +3,7 @@ import {
   createVerification,
   getVerification,
   markVerificationVerified,
+  revokeVerification,
 } from "@/lib/verification-store";
 import { isIpAddress, isVerificationToken } from "@/lib/domain-verification";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
@@ -54,6 +55,10 @@ export async function POST(req: NextRequest) {
       const result = await verifyOwnershipToken(record.target, record.token);
 
       if (!result.verified) {
+        // Live proof failed now: lapse any stale `verified` flag on this record so
+        // a previously-verified id whose DNS/file proof is gone can no longer pass
+        // `isVerificationValid` at scan start.
+        await revokeVerification(record.id);
         return NextResponse.json(
           {
             verified: false,

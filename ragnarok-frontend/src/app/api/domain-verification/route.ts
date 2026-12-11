@@ -3,6 +3,7 @@ import {
   createVerification,
   getVerification,
   markVerificationVerified,
+  revokeVerification,
 } from "@/lib/verification-store";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
 import {
@@ -69,6 +70,12 @@ export async function POST(req: NextRequest) {
         method: published.method,
       });
     }
+
+    // Ownership is NOT proven in this request: lapse any stale `verified` flag so
+    // the id we hand back can never be replayed through `isVerificationValid`.
+    // `createVerification` may have returned an already-verified record (a prior
+    // owner's), and the caller here has proven nothing.
+    await revokeVerification(verification.id);
 
     return NextResponse.json({
       required: true,

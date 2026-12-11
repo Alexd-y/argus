@@ -120,6 +120,23 @@ export async function markVerificationVerified(id: string): Promise<DomainVerifi
   }));
 }
 
+/**
+ * Lapses a stored ownership proof: clears `verified`/`verifiedAt`. Call this
+ * whenever a LIVE DNS/file re-check fails, so the store's `verified` flag always
+ * reflects current control of the domain. Without it, a record stays `verified`
+ * after the owner removes their DNS record, and any caller who knows
+ * `(target, email)` (the email is returned by the scan API) could obtain that
+ * stale id and replay it straight through `isVerificationValid` /
+ * `hasOwnershipProof` — an authorization bypass. No-op if the record is gone.
+ */
+export async function revokeVerification(id: string): Promise<DomainVerificationRecord | null> {
+  return getStore().update<DomainVerificationRecord>("verifications", id, (record) => ({
+    ...record,
+    verified: false,
+    verifiedAt: null,
+  }));
+}
+
 export async function isVerificationValid(id: string, target: string, email: string): Promise<boolean> {
   const record = await getVerification(id);
   if (!record || !record.verified) return false;
