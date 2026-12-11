@@ -607,18 +607,32 @@ function maskIdentity(identity: string | null): string | null {
 export function withLeakAccess(leaks: LeakSeed[], tier: ScanTier): CredentialLeak[] {
   return leaks.map((leak) => {
     if (tier === "premium") {
+      // Full: identity, source, dates, exposed classes, the redacted secret and
+      // the dark-web mention notes are all unlocked.
       return { ...leak, access: "full" as const };
     }
     if (tier === "standard") {
-      return { ...leak, secret: "", algorithm: null, access: "summary" as const };
+      // Summary: the dark-web context (source, dates, exposed classes, mention
+      // notes, severity) is shown, but the credential secret itself is gated.
+      return { ...leak, secretKind: null, secret: "", algorithm: null, access: "summary" as const };
     }
+    // Locked (free): keep only the existence of a signal and a masked identity.
+    // Build the projection from an explicit allowlist — never spread the seed —
+    // so every paid field (source, dates, exposed classes, secret AND the
+    // mention `notes`/`severity`, which carry the paid dark-web content) is
+    // cleared and a future seed field can never leak through to the free tier.
     return {
-      ...leak,
+      id: leak.id,
       identity: maskIdentity(leak.identity),
+      identityKind: leak.identityKind,
       source: "",
+      breachedAt: "",
       exposed: [],
-      secret: "",
+      secretKind: null,
       algorithm: null,
+      secret: null,
+      notes: null,
+      severity: null,
       access: "locked" as const,
     };
   });
