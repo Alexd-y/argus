@@ -325,11 +325,12 @@ export function ScanExecutiveHeader({
             <div className="flex flex-wrap items-center gap-2 lg:justify-end">
               {isUnlocked && !sample ? (
                 <a
-                  href={`/api/scans/${scan.id}/report`}
+                  href={`/api/scans/${scan.id}/report?format=pdf&document=full_report`}
                   download
+                  aria-label="Download the full report as PDF"
                   className="text-xs text-white bg-brand-fill hover:bg-brand-fill-hover px-3 py-2 rounded-sm transition-colors"
                 >
-                  Download PDF
+                  Download report (PDF)
                 </a>
               ) : needsUnlock ? (
                 <button

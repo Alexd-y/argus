@@ -20,6 +20,9 @@ const REPORT_FORMATS: Record<string, { mime: string; ext: string }> = {
   md: { mime: "text/markdown", ext: "md" },
 };
 
+/** The three Ragnarøk documents; pdf/html require one (the backend 400s otherwise). */
+const REPORT_DOCUMENTS = new Set(["fix_actions", "executive_summary", "full_report"]);
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -52,9 +55,21 @@ export async function GET(
     const requested = (req.nextUrl.searchParams.get("format") || "pdf").trim().toLowerCase();
     const fmt = REPORT_FORMATS[requested] ? requested : "pdf";
     const spec = REPORT_FORMATS[fmt];
+    // pdf/html need a document; honour the requested one, else default to the
+    // full report so the generic "Download report" control always resolves to a
+    // real document instead of 400-ing and silently falling back to the legacy
+    // in-process PDF (FE-DL-01 / REAL-VAL-29).
+    const requestedDoc = (req.nextUrl.searchParams.get("document") || "").trim().toLowerCase();
+    const needsDocument = fmt === "pdf" || fmt === "html";
+    const document = needsDocument
+      ? REPORT_DOCUMENTS.has(requestedDoc)
+        ? requestedDoc
+        : "full_report"
+      : undefined;
     const proxied = await proxyDownloadScanReport(scan.backendScanId, {
       format: fmt,
       tier: tierToReportTier(scan.tier),
+      document,
     });
     if (proxied.ok) {
       const dlName = `ragnarok-${safeTarget}-${tier.slug}.${spec.ext}`;

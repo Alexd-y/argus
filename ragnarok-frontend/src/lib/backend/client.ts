@@ -408,16 +408,20 @@ export interface ProxyReportError {
  */
 export async function proxyDownloadScanReport(
   scanId: string,
-  opts?: { format?: string; tier?: string; tenantId?: string }
+  opts?: { format?: string; tier?: string; document?: string; tenantId?: string }
 ): Promise<ProxyReportDownload | ProxyReportError> {
   const base = getBackendBaseUrl();
   if (!base) return { ok: false, status: 503, code: "backend_unavailable", error: "Backend not configured" };
 
   const format = (opts?.format || "pdf").trim();
   const tier = (opts?.tier || "midgard").trim();
+  // pdf/html require a document (fix_actions|executive_summary|full_report); the
+  // backend 400s without it. json/md/csv/xml ignore it.
+  const document = (opts?.document || "").trim();
   const url =
     `${base}/scans/${encodeURIComponent(scanId)}/report` +
-    `?format=${encodeURIComponent(format)}&tier=${encodeURIComponent(tier)}`;
+    `?format=${encodeURIComponent(format)}&tier=${encodeURIComponent(tier)}` +
+    (document ? `&document=${encodeURIComponent(document)}` : "");
 
   let res: Response;
   try {
