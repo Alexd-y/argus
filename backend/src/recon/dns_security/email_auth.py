@@ -45,6 +45,11 @@ def _spf_records(txt_records: list[str]) -> list[str]:
     return [r for r in txt_records if isinstance(r, str) and _SPF_RE.match(r.strip())]
 
 
+def spf_present(txt_records: list[str]) -> bool:
+    """True when at least one ``v=spf1`` TXT record is present."""
+    return bool(_spf_records(txt_records))
+
+
 def analyze_spf(domain: str, txt_records: list[str]) -> list[dict[str, Any]]:
     """Analyze SPF policy strength for ``domain``."""
     findings: list[dict[str, Any]] = []
@@ -137,10 +142,19 @@ _DMARC_CWE = "CWE-16"
 _DMARC_OWASP = "A05:2021-Security Misconfiguration"
 
 
+def _dmarc_records(dmarc_txt_records: list[str]) -> list[str]:
+    return [r for r in dmarc_txt_records if isinstance(r, str) and _DMARC_RE.search(r)]
+
+
+def dmarc_present(dmarc_txt_records: list[str]) -> bool:
+    """True when a ``v=DMARC1`` record is present at ``_dmarc.<domain>``."""
+    return bool(_dmarc_records(dmarc_txt_records))
+
+
 def analyze_dmarc(domain: str, dmarc_txt_records: list[str]) -> list[dict[str, Any]]:
     """Analyze DMARC policy at ``_dmarc.<domain>``."""
     findings: list[dict[str, Any]] = []
-    dmarc = [r for r in dmarc_txt_records if isinstance(r, str) and _DMARC_RE.search(r)]
+    dmarc = _dmarc_records(dmarc_txt_records)
 
     if not dmarc:
         findings.append(
@@ -207,6 +221,25 @@ _DKIM_CWE = "CWE-16"
 _DKIM_OWASP = "A05:2021-Security Misconfiguration"
 
 
+def dkim_present(dkim_records_by_selector: dict[str, list[str]] | None) -> bool:
+    """True when any probed selector exposes a valid DKIM key."""
+    selectors = dkim_records_by_selector or {}
+    return any(
+        any(isinstance(r, str) and _DKIM_RE.search(r) for r in records)
+        for records in selectors.values()
+    )
+
+
+def dkim_record(dkim_records_by_selector: dict[str, list[str]] | None) -> str:
+    """Return the first valid DKIM key record across probed selectors, or ''."""
+    selectors = dkim_records_by_selector or {}
+    for records in selectors.values():
+        for r in records:
+            if isinstance(r, str) and _DKIM_RE.search(r):
+                return r
+    return ""
+
+
 def analyze_dkim(
     domain: str,
     dkim_records_by_selector: dict[str, list[str]] | None,
@@ -220,10 +253,7 @@ def analyze_dkim(
     """
     findings: list[dict[str, Any]] = []
     selectors = dkim_records_by_selector or {}
-    has_valid = any(
-        any(isinstance(r, str) and _DKIM_RE.search(r) for r in records)
-        for records in selectors.values()
-    )
+    has_valid = dkim_present(selectors)
     if selectors and not has_valid:
         probed = ", ".join(sorted(selectors.keys()))
         findings.append(
@@ -267,4 +297,8 @@ __all__ = [
     "analyze_dmarc",
     "analyze_email_auth",
     "analyze_spf",
+    "dkim_present",
+    "dkim_record",
+    "dmarc_present",
+    "spf_present",
 ]

@@ -148,7 +148,11 @@ def test_normalize_intel_finding_xss_high_cvss() -> None:
     assert result["cvss"] is not None
     assert result["cvss"] >= 7.0
     assert result["cwe"] == "CWE-79"
-    assert "curl" in result["description"]
+    # F7.2 — the reproducer command is evidence, not prose: it lives in
+    # proof_of_concept (the description carries the tool's own text), never the
+    # customer-visible description.
+    assert "curl" in result["proof_of_concept"]["curl_command"]
+    assert "curl" not in result["description"]
     assert result["source"] == "active_scan"
 
 

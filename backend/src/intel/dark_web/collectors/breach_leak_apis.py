@@ -18,6 +18,7 @@ from src.intel.dark_web.contracts import (
     SelectorKind,
     SourceNetwork,
 )
+from src.intel.dark_web.redaction import classify_secret
 
 
 def _mask(email: str) -> str:
@@ -57,9 +58,24 @@ class DehashedCollector(BaseCollector):
         for item in _as_list(resp.get("data")):
             db = ""
             has_password = False
+            secret_kind = ""
+            algorithm = ""
             if isinstance(item, dict):
                 db = str(item.get("database_name") or item.get("obtained_from") or "")
-                has_password = bool(item.get("password") or item.get("hashed_password"))
+                # Derive the FORM of the exposed secret (never the value): a
+                # plaintext ``password`` outranks a ``hashed_password``; the hash
+                # algorithm comes from DeHashed's ``hash_type`` if present, else is
+                # inferred from the hash shape. classify_secret returns metadata
+                # only — the secret value is discarded here and never stored.
+                if item.get("password"):
+                    secret_kind, algorithm = "plaintext", ""
+                elif item.get("hashed_password"):
+                    _, inferred_algo = classify_secret(str(item.get("hashed_password") or ""))
+                    secret_kind = "hashed"
+                    # A value classify_secret could not recognise as a hash leaves
+                    # algorithm "" — honest "hashed, algorithm unknown".
+                    algorithm = str(item.get("hash_type") or "").strip() or inferred_algo
+                has_password = bool(secret_kind)
             out.append(
                 DarkWebRawRecord(
                     selector_id=selector.id,
@@ -69,7 +85,13 @@ class DehashedCollector(BaseCollector):
                     content=f"Account {_mask(email)} in breach '{db or 'unknown'}' "
                     f"(password {'present (hashed/omitted)' if has_password else 'absent'}).",
                     collector="breach_dehashed@1",
-                    extra={"database": db, "password_present": has_password},
+                    extra={
+                        "database": db,
+                        "password_present": has_password,
+                        "masked_identity": _mask(email),
+                        "secret_kind": secret_kind,
+                        "algorithm": algorithm,
+                    },
                 )
             )
         return out
@@ -106,7 +128,7 @@ class LeakCheckCollector(BaseCollector):
                     exposure_hint=ExposureType.CREDENTIAL,
                     content=f"Account {_mask(email)} found in leak source '{src or 'unknown'}'.",
                     collector="breach_leakcheck@1",
-                    extra={"source_name": src},
+                    extra={"source_name": src, "masked_identity": _mask(email)},
                 )
             )
         return out

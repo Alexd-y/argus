@@ -48,7 +48,8 @@ class HibpBreachCollector(BaseCollector):
                     exposure_hint=ExposureType.CREDENTIAL,
                     content=f"Account {_mask(email)} present in breach '{name}'.",
                     collector=_COLLECTOR,
-                    extra={"breach": name},
+                    # HIBP never returns the password; identity is masked, no secret.
+                    extra={"breach": name, "masked_identity": _mask(email)},
                 )
             )
 
@@ -64,7 +65,7 @@ class HibpBreachCollector(BaseCollector):
                     exposure_hint=ExposureType.PII,
                     content=f"Account {_mask(email)} appears in a paste ({src}).",
                     collector=_COLLECTOR,
-                    extra={"paste_source": src},
+                    extra={"paste_source": src, "masked_identity": _mask(email)},
                 )
             )
         return out

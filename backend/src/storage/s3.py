@@ -376,10 +376,19 @@ def build_report_object_key(
     tier: str,
     report_id: str,
     fmt: str,
+    document: str | None = None,
 ) -> str:
     """
-    Report artifact key (5 path segments, single filename component):
-    {tenant_id}/{scan_id}/reports/{tier}/{report_id}.{fmt}
+    Report artifact key.
+
+    Legacy form (``document`` omitted), 5 path segments, single filename:
+        {tenant_id}/{scan_id}/reports/{tier}/{report_id}.{fmt}
+
+    Document-split form (``document`` given, F1.2), the nine-file Ragnarøk
+    bundle lives under a per-report sub-path with stable, client-neutral names:
+        {tenant_id}/{scan_id}/reports/{tier}/{report_id}/{fix-actions|…}.{pdf|html}
+        {tenant_id}/{scan_id}/reports/{tier}/{report_id}/report.json|report.md|findings.csv
+    so three documents sharing a ``(tier, report_id, fmt)`` no longer collide.
     """
     # RC-19 — the on-disk filename must END in a real extension (``.json`` not
     # ``.canonical_json``), but the object key must stay UNIQUE per logical format or
@@ -394,6 +403,14 @@ def build_report_object_key(
     reports_seg = _sanitize_path_component(OBJECT_TYPE_REPORTS, "object_type")
     tier_c = _sanitize_path_component(tier, "tier")
     rid = _sanitize_path_component(report_id, "report_id")
+    if document is not None:
+        # F1.2 document-split: fixed name per (format, document) under {rid}/.
+        from src.reports.ragnarok_bundle import report_object_filename
+
+        name = _sanitize_path_component(report_object_filename(fmt, document), "filename")
+        if _FORBIDDEN_PATTERN.search(name):
+            raise ValueError("Invalid report artifact filename")
+        return f"{t}/{s}/{reports_seg}/{tier_c}/{rid}/{name}"
     logical = _sanitize_path_component(fmt, "fmt")
     ext = _sanitize_path_component(extension_for_logical_format(fmt), "fmt")
     stem = rid if logical == ext else f"{rid}.{logical}"
@@ -568,16 +585,18 @@ def upload_report_artifact(
     fmt: str,
     data: bytes | BinaryIO,
     content_type: str = "application/octet-stream",
+    document: str | None = None,
 ) -> str | None:
     """
     Upload one report file to the reports bucket using ``build_report_object_key``.
-    Returns full object key on success, None on failure.
+    Pass ``document`` for the F1.2 document-split bundle keys. Returns the full
+    object key on success, None on failure.
     """
     client = _get_client()
     if not client:
         return None
     try:
-        key = build_report_object_key(tenant_id, scan_id, tier, report_id, fmt)
+        key = build_report_object_key(tenant_id, scan_id, tier, report_id, fmt, document)
     except ValueError:
         logger.warning(
             "Invalid report artifact key parameters",

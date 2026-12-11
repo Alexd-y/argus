@@ -3,8 +3,21 @@ import { getScan, isScanUnlocked } from "@/lib/scans";
 import { getTierConfig } from "@/lib/scan-tiers";
 import { buildReportPdf } from "@/lib/report";
 import { isBackendProxyEnabled, proxyDownloadScanReport } from "@/lib/backendClient";
+import { DOWNLOAD_COOKIE_NAME, verifyScanDownloadToken } from "@/lib/downloadToken";
 
 export const runtime = "nodejs";
+
+/** 401 when the request lacks a valid, unexpired, scan-scoped download token. */
+function downloadUnauthorized(): NextResponse {
+  return NextResponse.json(
+    {
+      error:
+        "This download link has expired or is invalid. Reopen the report page and try the download again.",
+      code: "download_unauthorized",
+    },
+    { status: 401 }
+  );
+}
 
 export async function GET(
   req: NextRequest,
@@ -18,17 +31,36 @@ export async function GET(
   // the browser saves as "report.json" ("file not available"). Proxy the actual
   // PDF instead (the backend handles auth, tier fallback and on-demand regen).
   if (isBackendProxyEnabled()) {
+    // Authorization (security review — IDOR): require the signed, scan-scoped
+    // download token the results page grants. A bare UUID no longer downloads a
+    // report. The backend still enforces tenant isolation + the tier gate.
+    if (!verifyScanDownloadToken(req.cookies.get(DOWNLOAD_COOKIE_NAME)?.value, id)) {
+      return downloadUnauthorized();
+    }
     const { searchParams } = new URL(req.url);
-    const format = searchParams.get("format") || "pdf";
+    // F0.2 (REAL-PIPE-09) — whitelist the customer formats and never forward the
+    // deprecated `schema` bypass or the internal operator formats
+    // (valhalla_sections.csv, valhalla_llm_*, verification_kit). The backend serves
+    // only the Ragnarøk suite and re-enforces the tier gate.
+    const CUSTOMER_FORMATS = new Set(["pdf", "html", "json", "md", "csv"]);
+    const format = (searchParams.get("format") || "pdf").toLowerCase();
+    if (!CUSTOMER_FORMATS.has(format)) {
+      return NextResponse.json(
+        { error: "Unsupported report format.", code: "invalid_format" },
+        { status: 400 }
+      );
+    }
     const tier = searchParams.get("tier") || "midgard";
-    const result = await proxyDownloadScanReport(id, { format, tier });
+    const document = searchParams.get("document") || undefined;
+    const result = await proxyDownloadScanReport(id, { format, tier, document });
     if (result.ok) {
+      const docSuffix = document ? `-${document}` : "";
       return new NextResponse(Buffer.from(result.body), {
         headers: {
           "Content-Type": result.contentType,
           "Content-Disposition":
             result.contentDisposition ??
-            `attachment; filename="argus-report-${id}.${format}"`,
+            `attachment; filename="argus-report-${id}${docSuffix}.${format}"`,
         },
       });
     }

@@ -139,12 +139,15 @@ def test_payload_shape_and_contract():
         "meta",
         "severity_counts",
         "findings",
+        "target_intelligence",
         "tls_analysis",
         "header_analysis",
         "dark_web",
         "owasp_alignment",
         "ai_conclusions",
     }
+    # Target-Intelligence parity block never carries internal collector provenance.
+    assert "_provenance" not in p["target_intelligence"]
     assert p["meta"]["tier"] == "asgard"
     assert p["meta"]["plan_price"] == "CA$1,891/month"
     assert p["meta"]["rescan_cadence"] == "4 rescans / month"
@@ -167,6 +170,27 @@ def test_headers_present_derived_not_guessed():
     # No header data collected → present=False for all, summary says pending.
     p = ap.build_asgard_payload(_projected(), {})
     assert all(r["present"] is False for r in p["header_analysis"]["rows"])
+
+
+def test_headers_present_read_from_vh008_status_rows():
+    # F3.2 tri-state fix — VH-008 security_headers_table_rows carry ``status``
+    # ("present"/"missing"), NOT a boolean ``present`` key. build_header_analysis must
+    # read the tri-state so an observed header is marked present (regression: it read
+    # only ``present`` and counted every header missing).
+    ctx = {
+        "valhalla_context": {
+            "security_headers_table_rows": [
+                {"header": "Strict-Transport-Security", "status": "present"},
+                {"header": "Content-Security-Policy", "status": "missing"},
+            ]
+        }
+    }
+    p = ap.build_asgard_payload(_projected(), ctx)
+    rows = {r["header"]: r["present"] for r in p["header_analysis"]["rows"]}
+    assert rows["Strict-Transport-Security"] is True
+    assert rows["Content-Security-Policy"] is False
+    # Summary reflects the derived count (not "pending").
+    assert "pending" not in p["header_analysis"]["summary"].lower()
 
 
 def test_dark_web_counts_only():

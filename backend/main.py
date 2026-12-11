@@ -219,6 +219,10 @@ app = FastAPI(
     docs_url="/api/v1/docs",
     openapi_url="/api/v1/openapi.json",
     lifespan=lifespan,
+    # Disable FastAPI native OpenTelemetry: its _logs.get_logger() call is
+    # incompatible with the installed opentelemetry; the app uses the explicit
+    # FastAPIInstrumentor (src/core/otel_init.py) for tracing instead.
+    telemetry={"tracing": False, "metrics": False, "logs": False},
 )
 
 

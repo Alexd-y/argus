@@ -990,6 +990,12 @@ services:
     restart: always
     environment:
       PORT: "5000"
+      # This container is served over plain HTTP on :5000 (no TLS in front), yet
+      # runs NODE_ENV=production. Set this flag so the report-download cookie is
+      # NOT marked Secure here (a Secure cookie would never be sent back over HTTP
+      # and every download would 401). The HTTPS deployments (Vercel / nginx TLS)
+      # do NOT set it, so they keep Secure=true. Never derived from a client header.
+      ALLOW_INSECURE_DOWNLOAD_COOKIE: ${ALLOW_INSECURE_DOWNLOAD_COOKIE:-false}
       BACKEND_URL: ${BACKEND_URL:-http://backend:8000}
       NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL:-http://backend:8000}
       NEXT_PUBLIC_MCP_ENABLED: ${NEXT_PUBLIC_MCP_ENABLED:-false}

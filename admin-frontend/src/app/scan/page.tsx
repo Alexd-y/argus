@@ -358,6 +358,7 @@ export default function ScanPage() {
   const [inputValue, setInputValue] = useState("https://");
   const [email, setEmail] = useState("");
   const [baselineId, setBaselineId] = useState("");
+  const [darkWebMonitoring, setDarkWebMonitoring] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [approvalNote, setApprovalNote] = useState<string | null>(null);
@@ -462,6 +463,11 @@ export default function ScanPage() {
       }
       if (manifest) {
         scanOptions.lab_manifest_id = manifest.manifest_id;
+      }
+      if (darkWebMonitoring) {
+        // Dark Web Monitoring opt-in — backend gates it further on the global flag
+        // and per-tenant entitlement; output lands in Asgard + Valhalla, not Midgard.
+        scanOptions.dark_web = { enabled: true };
       }
 
       let quickPayload: QuickCreateOptions | undefined;
@@ -617,6 +623,27 @@ export default function ScanPage() {
               <LabKillSwitchControl enabled />
             </div>
           )}
+
+          <div className="mb-4">
+            <label className="flex items-start gap-2 text-sm text-neutral-300">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={darkWebMonitoring}
+                disabled={submitting || modeLocked}
+                onChange={(e) => setDarkWebMonitoring(e.target.checked)}
+                data-testid="dark-web-monitoring-optin"
+              />
+              <span>
+                Dark Web Monitoring
+                <span className="block text-xs text-neutral-500">
+                  Search hidden networks and leak databases for exposure of this authorized
+                  target. Included in Asgard and Valhalla reports (not the free Midgard tier).
+                  Authorized objects only.
+                </span>
+              </span>
+            </label>
+          </div>
 
           <div className="mb-4 flex gap-2">
             <button

@@ -15,7 +15,7 @@ dependencies = [
     "celery-redbeat>=2.2.0",
     "croniter>=2.0.5",
     "httpx>=0.27.0",
-    "fastapi>=0.109.0",
+    "fastapi==0.143.0",
     "shodan>=1.31.0",
     "uvicorn[standard]>=0.27.0",
     "gunicorn>=21.0.0",
@@ -73,6 +73,10 @@ dependencies = [
     # Pure-wheel PDF rasteriser (bundles pdfium, no native/poppler deps) for
     # pixel-level Valhalla PDF visual QA.
     "pypdfium2>=4.30.0",
+    # Runtime PDF reader: the Ragnarøk bundle merges/reads PDFs (ragnarok_bundle)
+    # and the F4.8 TOC double-render reads the pass-1 outline to resolve page
+    # numbers. Both run in the serving/worker path, so pypdf ships at runtime.
+    "pypdf>=4.0",
 ]
 
 [project.optional-dependencies]
@@ -108,11 +112,6 @@ dev = [
     # templating substrate, but it is never imported (the LaTeX backend shells out to
     # ``latexmk`` directly) and has no installable distribution — it broke
     # ``pip install -r requirements-dev.txt``. Removed to keep the dev env reproducible.
-    # ARG-036 — PDF metadata + structural assertions in
-    # ``tests/integration/reports/test_pdf_branded.py`` and the extended
-    # ``tests/security/test_report_no_secret_leak.py`` PDF text-extraction
-    # check. Pinned conservatively; pypdf has stable API since 4.x.
-    "pypdf>=4.0",
     # ARG-045 — async SQLite driver required by the Alembic round-trip smoke
     # test (``tests/integration/migrations/test_alembic_smoke.py``). The
     # project's ``alembic/env.py`` is async-only (``async_engine_from_config``)

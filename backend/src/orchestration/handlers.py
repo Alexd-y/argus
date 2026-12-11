@@ -83,7 +83,10 @@ from src.quick.scheduler import (
 from src.quick.schemas import QuickTaskStage
 from src.quick.workflow import QuickWorkflow, is_quick_execution, resolve_quick_plan
 from src.recon.attack_surface import build_attack_surface
-from src.recon.dns_security.coordinator import collect_dns_security_findings
+from src.recon.dns_security.coordinator import (
+    collect_dns_security_findings,
+    collect_email_auth_posture,
+)
 from src.recon.exploitation.custom_xss_poc import run_custom_xss_poc
 from src.recon.pipeline import run_recon_planned_tool_gather
 from src.recon.recon_runtime import build_recon_runtime_config
@@ -1376,6 +1379,59 @@ def _parse_dig_any(dig_stdout: str) -> tuple[list[str], list[str], str]:
     return sorted(set(ns)), sorted(set(mx)), soa
 
 
+# Posture status -> customer-facing email-auth panel label. "weak" means the
+# record exists but its policy is weak (still "Present"/"Signed" in the panel; the
+# weakness is carried as a separate finding).
+_EMAIL_AUTH_DISPLAY: dict[str, dict[str, str]] = {
+    "dnssec": {
+        "present": "Signed",
+        "signed": "Signed",
+        "weak": "Signed",
+        "missing": "Missing",
+        "not_assessed": "Not assessed",
+    },
+    "spf": {
+        "present": "Present",
+        "weak": "Present",
+        "missing": "Missing",
+        "not_assessed": "Not assessed",
+    },
+}
+
+
+def _email_auth_display_from_posture(posture: Any) -> dict[str, str] | None:
+    """Map the structured ``email_auth_posture`` to panel labels (REAL-MID-07).
+
+    The posture carries an explicit per-check status derived from the probe
+    outcome (``present``/``signed``/``weak``/``missing``/``not_assessed``), so the
+    panel reflects what was actually collected instead of inferring from finding
+    titles. Returns ``None`` when no posture was collected so the caller can fall
+    back to the finding-derived path."""
+    if not isinstance(posture, dict) or not posture:
+        return None
+
+    def label(check: str, present_label: str) -> str:
+        row = posture.get(check)
+        status = ""
+        if isinstance(row, dict):
+            status = str(row.get("status") or "").lower()
+        mapping = _EMAIL_AUTH_DISPLAY.get(check)
+        if mapping is not None and status in mapping:
+            return mapping[status]
+        if status in ("present", "signed", "weak"):
+            return present_label
+        if status == "missing":
+            return "Missing"
+        return "Not assessed"
+
+    return {
+        "dnssec": label("dnssec", "Signed"),
+        "spf": label("spf", "Present"),
+        "dmarc": label("dmarc", "Present"),
+        "dkim": label("dkim", "Present"),
+    }
+
+
 def _email_auth_from_dns_findings(findings: Any) -> dict[str, str]:
     """Derive dnssec/spf/dmarc/dkim status strings from dns_security_findings.
 
@@ -1385,10 +1441,18 @@ def _email_auth_from_dns_findings(findings: Any) -> dict[str, str]:
 
     ``findings is None`` means the DNS-security step did not run at all, so we must
     NOT assert "Present"/"Signed" — that would claim the records exist when nothing
-    was checked. Report "Unknown" in that case; an empty-but-present list means the
-    step ran and flagged nothing, which legitimately maps to the present defaults."""
+    was checked. Report "Not assessed" in that case (spec: a value that was not
+    collected renders the literal "Not assessed", never "Unknown"); an
+    empty-but-present list means the step ran and flagged nothing, which
+    legitimately maps to the present defaults. Prefer
+    ``_email_auth_display_from_posture`` when a structured posture is available."""
     if findings is None:
-        return {"dnssec": "Unknown", "spf": "Unknown", "dmarc": "Unknown", "dkim": "Unknown"}
+        return {
+            "dnssec": "Not assessed",
+            "spf": "Not assessed",
+            "dmarc": "Not assessed",
+            "dkim": "Not assessed",
+        }
     blob = " ".join(
         f"{f.get('vuln_type', '')} {f.get('title', '')}".lower()
         for f in (findings or [])
@@ -1402,7 +1466,9 @@ def _email_auth_from_dns_findings(findings: Any) -> dict[str, str]:
         "dnssec": status(("dnssec_missing", "dnssec not", "dnssec disabled"), "Signed"),
         "spf": status(("spf record missing", "spf missing", "no spf"), "Present"),
         "dmarc": status(("dmarc record missing", "dmarc missing", "no dmarc"), "Present"),
-        "dkim": status(("dkim missing", "dkim record missing", "no dkim"), "Present"),
+        "dkim": status(
+            ("dkim missing", "dkim record missing", "no dkim", "dkim not detected"), "Present"
+        ),
     }
 
 
@@ -1468,7 +1534,10 @@ def build_stage1_recon_results(domain: str, recon_out: Any) -> dict[str, Any]:
             "org": asn_org,
             "country": asn_country,
         },
-        "email_auth": _email_auth_from_dns_findings(tr.get("dns_security_findings")),
+        "email_auth": (
+            _email_auth_display_from_posture(tr.get("email_auth_posture"))
+            or _email_auth_from_dns_findings(tr.get("dns_security_findings"))
+        ),
     }
 
 
@@ -1496,6 +1565,21 @@ def build_stage1_anomalies(recon_out: Any) -> dict[str, Any]:
     """Anomalies snapshot as the JSON OBJECT the collector expects (may be empty)."""
     subs = [str(s) for s in (getattr(recon_out, "subdomains", None) or []) if str(s).strip()]
     return {"anomalies": [], "hypotheses": [], "coverage_gaps": [], "subdomains": subs}
+
+
+def build_stage1_subdomain_tests(recon_out: Any) -> dict[str, Any]:
+    """Per-subdomain web-probe results (host → security-header dict) for Stage-1.
+
+    REAL-VAL-07 / F7-E2b: ``recon_out.tool_results`` is model-excluded, so this is
+    persisted while it is still in memory. The presence of a host here is the report's
+    "web-tested" signal; an empty map means no subdomain was web-tested (honest
+    discovered-only). Never raises."""
+    tr = getattr(recon_out, "tool_results", None)
+    if isinstance(tr, dict):
+        probe = tr.get("security_headers_subdomains")
+        if isinstance(probe, dict):
+            return probe
+    return {}
 
 
 async def run_recon(
@@ -1612,22 +1696,40 @@ async def run_recon(
         forms=crawl_forms,
     )
 
-    # Block 2: DNS/email-security recon (SPF/DMARC/DKIM, DNSSEC, AXFR, CAA,
-    # subdomain enum, breach). Findings are stashed for vuln_analysis to merge;
-    # discovered subdomains extend the surface. Skipped in quick mode.
-    if not is_quick_execution(options) and getattr(settings, "dns_security_recon_enabled", True):
+    # Block 2: DNS/email-security recon. The cheap, passive, dig-only email-auth +
+    # DNSSEC posture (SPF/DMARC/DKIM/DNSSEC) runs on EVERY profile including quick
+    # (D6 / REAL-MID-07 — Overview promises Target Intelligence and the probes are
+    # passive). The heavier checks (CAA, AXFR, subdomain enumeration, breach) run
+    # outside quick mode only. Findings are stashed for vuln_analysis to merge;
+    # discovered subdomains extend the surface.
+    if getattr(settings, "dns_security_recon_enabled", True):
         try:
 
             async def _dns_run_cmd(cmd: str, use_sandbox: bool = False) -> dict[str, Any]:
                 return await asyncio.to_thread(execute_command, cmd, use_sandbox=use_sandbox)
 
-            dns_subdomains, dns_findings = await collect_dns_security_findings(
-                domain,
-                run_cmd=_dns_run_cmd,
-                emails=_harvest_emails(tool_results, domain),
-            )
-            if dns_findings:
-                tool_results["dns_security_findings"] = dns_findings
+            dns_subdomains: list[str] = []
+            if is_quick_execution(options):
+                email_auth_posture, dns_findings = await collect_email_auth_posture(
+                    domain,
+                    run_cmd=_dns_run_cmd,
+                )
+            else:
+                (
+                    dns_subdomains,
+                    dns_findings,
+                    email_auth_posture,
+                ) = await collect_dns_security_findings(
+                    domain,
+                    run_cmd=_dns_run_cmd,
+                    emails=_harvest_emails(tool_results, domain),
+                )
+            # Always persist the posture and the findings list — an explicit empty
+            # list means "the step ran and flagged nothing" (renders Present /
+            # Signed), as opposed to the key being absent, which renders
+            # "Not assessed". (REAL-MID-07)
+            tool_results["email_auth_posture"] = email_auth_posture
+            tool_results["dns_security_findings"] = dns_findings
             if dns_subdomains:
                 merged_subs = sorted(set(recon_out.subdomains) | set(dns_subdomains))
                 recon_out.subdomains = merged_subs
@@ -1639,6 +1741,7 @@ async def run_recon(
                     "scan_id": scan_id,
                     "findings": len(dns_findings),
                     "subdomains": len(dns_subdomains),
+                    "quick": is_quick_execution(options),
                 },
             )
         except Exception as exc:  # noqa: BLE001 — never break recon on DNS probes
@@ -2157,21 +2260,106 @@ def _is_bare_url(text: str) -> bool:
     return s.startswith(("http://", "https://"))
 
 
+#: F7.2 / REAL-MID-17 — map a testssl check (id + line) to a clean, host-free
+#: weakness title. First match wins; 1.1 is listed before 1.0 so a ``TLS1_1`` row
+#: never falls through to the 1.0 label. Ordered most-specific first.
+_TLS_TITLE_SIGNALS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(ssl\s?v?2|sslv2)\b", re.IGNORECASE), "Obsolete SSLv2 protocol supported"),
+    (
+        re.compile(r"\b(ssl\s?v?3|sslv3|poodle)\b", re.IGNORECASE),
+        "Obsolete SSLv3 protocol supported",
+    ),
+    (
+        re.compile(r"\b(tls\s?1\.1|tlsv1\.1|tls1_1)\b", re.IGNORECASE),
+        "Deprecated TLS 1.1 protocol supported",
+    ),
+    (
+        re.compile(r"\b(tls\s?1\.0|tlsv1\.0|tls1(?![._\d]))\b", re.IGNORECASE),
+        "Deprecated TLS 1.0 protocol supported",
+    ),
+    # Cipher tokens appear inside compound testssl ids (``cipherlist_3DES_IDEA``), so
+    # they are matched as substrings, not whole words — but only within a TLS row's
+    # short ``id + line`` blob, where they are unambiguous.
+    (
+        re.compile(r"(3des|des[-_ ]?cbc|\bdes\b|sweet32)", re.IGNORECASE),
+        "Weak 3DES/DES cipher suites supported",
+    ),
+    (re.compile(r"rc4", re.IGNORECASE), "Insecure RC4 cipher suites supported"),
+    (
+        re.compile(
+            r"\b(heartbleed|robot|drown|logjam|freak|beast|lucky13|ticketbleed|crime)\b",
+            re.IGNORECASE,
+        ),
+        "Known TLS vulnerability detected",
+    ),
+    (
+        re.compile(
+            r"\b(expired|self[-_ ]?signed|hostname mismatch|name mismatch|untrusted|"
+            r"revoked|invalid certificate|chain (?:incomplete|issue))\b",
+            re.IGNORECASE,
+        ),
+        "TLS certificate validation issue",
+    ),
+    (re.compile(r"md5", re.IGNORECASE), "Weak MD5 signature algorithm in use"),
+    (re.compile(r"\bcbc\b", re.IGNORECASE), "CBC-mode cipher suites supported"),
+)
+
+
+def _is_tls_intel_type(vuln_type_lower: str, source_tool: str | None) -> bool:
+    st = str(source_tool or "").strip().lower()
+    return vuln_type_lower in {"tls_probe", "tls", "ssl", "ssl_probe", "weak_crypto"} or st in {
+        "testssl",
+        "testssl.sh",
+        "sslscan",
+        "sslyze",
+    }
+
+
+def _tls_weakness_title(data: dict[str, Any]) -> str | None:
+    """Clean weakness title derived from a testssl check, or ``None`` when the row
+    carries no recognisable weak signal (a healthy/observation row keeps the generic
+    'TLS/SSL configuration observation' label)."""
+    tid = str(data.get("testssl_id") or "").strip()
+    desc = str(data.get("description") or "").strip()
+    blob = f"{tid} {desc}"
+    for pat, label in _TLS_TITLE_SIGNALS:
+        if pat.search(blob):
+            return label
+    return None
+
+
+def _looks_like_token_description(text: str) -> bool:
+    """True for a producer-token style description (``TLS_PROBE; PoC: …``) that must
+    never be used as the customer-visible description (F7.2 / REAL-ASG-08)."""
+    return bool(re.match(r"^[A-Z][A-Z0-9_]{3,};", text.strip()))
+
+
 def _normalize_intel_finding(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normalize an active-scan intel_finding dict to the standard findings format."""
+    """Normalize an active-scan intel_finding dict to the standard findings format.
+
+    F7.2 — the customer-visible ``description`` is the tool's OWN description/name,
+    never the ``TYPE; PoC: …; Matched: …`` token composition. The type token stays in
+    ``vuln_type``; the PoC command, matched locator and testssl line move into
+    ``proof_of_concept``; ``affected_asset``/``affected_endpoint`` carry the host/URL.
+    Titles never carry a tool name or a `` — {url}`` suffix.
+    """
     data = raw.get("data") or {}
     vuln_type = data.get("type") or data.get("template_id") or "unknown"
     vuln_type_lower = str(vuln_type).lower().strip()
-    # VHL-TITLE-001: humanize the raw-token fallback so internal producer tokens
-    # (WHATWEB_PLUGIN, TLS_PROBE, …) never surface as "<TOKEN> finding".
+    st_raw = str(raw.get("source_tool") or "").strip() or None
+    is_tls_row = _is_tls_intel_type(vuln_type_lower, st_raw)
+
+    # F7.2 — title precedence: a TLS check derives a clean weakness title; otherwise the
+    # tool's own name; otherwise a humanized token. NEVER a tool name and NEVER a
+    # `` — {url}`` suffix (the host lives in affected_asset / affected_endpoint).
     raw_name = data.get("name")
-    title = (
-        str(raw_name)
-        if raw_name
-        else humanize_finding_title(f"{vuln_type} finding", str(vuln_type))
-    )
-    if data.get("url"):
-        title = f"{title} — {data['url']}"
+    tls_title = _tls_weakness_title(data) if is_tls_row else None
+    if tls_title:
+        title = tls_title
+    elif raw_name:
+        title = humanize_finding_title(str(raw_name), str(vuln_type))
+    else:
+        title = humanize_finding_title(f"{vuln_type} finding", str(vuln_type))
     severity = (data.get("severity") or "info").lower()
     if severity not in {"critical", "high", "medium", "low", "info"}:
         severity = "info"
@@ -2208,23 +2396,21 @@ def _normalize_intel_finding(raw: dict[str, Any]) -> dict[str, Any]:
         cwe = _CWE_MAP.get(vuln_type_lower, "")
 
     poc_cmd = _generate_poc(data)
+    raw_poc_str = str(data.get("poc") or "").strip()
 
-    description_parts = [data.get("type", "")]
-    if data.get("param"):
-        description_parts.append(f"Parameter: {data['param']}")
-    raw_poc = str(data.get("poc") or "").strip()
-    if raw_poc:
-        description_parts.append(f"Payload: {raw_poc}")
-    # Avoid the redundant "Payload: X; PoC: X" pair now that _generate_poc returns
-    # command-style PoCs verbatim instead of re-wrapping them.
-    if poc_cmd and poc_cmd.strip() != raw_poc:
-        description_parts.append(f"PoC: {poc_cmd}")
-    if data.get("matched_at"):
-        description_parts.append(f"Matched: {data['matched_at']}")
-    if data.get("poc_curl"):
-        description_parts.append(f"PoC (curl): {data['poc_curl']}")
-    description = "; ".join(p for p in description_parts if p)
-    st_raw = str(raw.get("source_tool") or "").strip() or None
+    # F7.2 — the customer-visible description is the tool's OWN text (testssl line,
+    # template description, vendor name), NEVER the "<TYPE>; PoC: …; Matched: …"
+    # token composition. A token-style upstream description is rejected to the name;
+    # when neither exists the field is omitted (a renderer shows a per-category
+    # sentence or '—', never a placeholder string).
+    real_desc = str(data.get("description") or "").strip()
+    if real_desc and not _looks_like_token_description(real_desc):
+        description = real_desc
+    elif raw_name:
+        description = str(raw_name).strip()
+    else:
+        description = ""
+
     pre_owasp = raw.get("owasp_category")
     owasp_resolved: str | None = None
     if isinstance(pre_owasp, str) and pre_owasp.strip():
@@ -2248,12 +2434,39 @@ def _normalize_intel_finding(raw: dict[str, Any]) -> dict[str, Any]:
         out["source_tool"] = st_raw
     if owasp_resolved:
         out["owasp_category"] = owasp_resolved
-    raw_poc = data.get("proof_of_concept")
-    poc_m: dict[str, Any] = dict(raw_poc) if isinstance(raw_poc, dict) else {}
+
+    # F7.2 — locate the finding: matched host → affected_asset, URL → affected_endpoint
+    # (both were '—' in the stored reports).
+    matched = str(data.get("matched_at") or "").strip()
+    if matched:
+        out["affected_asset"] = matched[:256]
+    if data.get("url"):
+        out["affected_endpoint"] = str(data["url"])[:500]
+
+    # F7.2 — the PoC command, matched locator, payload and testssl line are EVIDENCE,
+    # not prose: they live in proof_of_concept (below Full Surface the F2 redaction gate
+    # withholds the raw reproducer). tls_severity_gate._blob reads
+    # proof_of_concept['finding'], so the real testssl line still drives the weak-signal
+    # severity gate even though it no longer appears in the description.
+    pre_poc = data.get("proof_of_concept")
+    poc_m: dict[str, Any] = dict(pre_poc) if isinstance(pre_poc, dict) else {}
     if data.get("url"):
         poc_m.setdefault("url", str(data["url"])[:500])
     if data.get("param"):
         poc_m.setdefault("parameter", str(data["param"])[:256])
+    if matched:
+        poc_m.setdefault("matched_at", matched[:256])
+    if is_tls_row and real_desc:
+        tid = str(data.get("testssl_id") or "").strip()
+        prefix = f"{tid}: " if tid and not real_desc.startswith(tid) else ""
+        poc_m.setdefault("finding", (prefix + real_desc)[:2000])
+    if raw_poc_str:
+        poc_m.setdefault("payload", raw_poc_str[:1000])
+    if poc_cmd:
+        key = "curl_command" if poc_cmd.lstrip().lower().startswith("curl") else "command"
+        poc_m.setdefault(key, poc_cmd[:1000])
+    if data.get("poc_curl"):
+        poc_m.setdefault("curl_command", str(data["poc_curl"])[:1000])
     if poc_m:
         out["proof_of_concept"] = poc_m
     vt_key = str(data.get("type") or data.get("template_id") or "").strip().lower()[:128]
@@ -3342,6 +3555,15 @@ async def run_vuln_analysis(
     # model. Raise-only, evidence-gated (the gate above already ran), so the
     # stored record matches the customer-facing report.
     apply_floor_to_findings(llm_output.findings)
+
+    # F7.3 / REAL-MID-08 — re-run the TLS gate AFTER the severity floor (and any earlier
+    # severity mutation) so a floor can never raise a non-evidenced TLS observation back
+    # above info. The same tool result must give the same (title, severity, cvss) on
+    # quick, light and deep; the gate is idempotent, so a weak-TLS row (real signal) is
+    # left untouched while a healthy handshake stays capped.
+    for _f in llm_output.findings:
+        if isinstance(_f, dict):
+            gate_tls_finding(_f)
 
     await emit_scan_subprogress(
         scan_id=scan_id,

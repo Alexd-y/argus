@@ -9,16 +9,23 @@ version: 1
 controls:
   iso27001:
     A.5.34: Privacy and protection of PII
+    A.8.3: Information access restriction
+    A.8.4: Access to source code
+    A.8.5: Secure authentication
     A.8.8: Technical vulnerability management
     A.8.9: Configuration management
+    A.8.20: Network security
+    A.8.21: Security of network services
     A.8.23: Web filtering
     A.8.24: Use of cryptography
     A.8.25: Secure development life cycle
+    A.8.26: Application security requirements
     A.8.28: Secure coding
   soc2:
     CC6.1: Logical access security controls
     CC6.6: Boundary protection (network/transmission)
     CC6.7: Confidentiality of data in transit
+    CC6.8: Prevention/detection of unauthorized software
     CC7.1: Detection and monitoring of security events
 
 # Primary mapping: CWE id (bare number) -> control ids per framework.
@@ -43,5 +50,19 @@ vuln_type:
   caa_missing: { iso27001: [A.8.24], soc2: [CC6.7] }
   credential_exposure: { iso27001: [A.5.34], soc2: [CC6.1] }
 
-# Last-resort default when neither CWE nor vuln_type matches.
+# Mapping by Ragnarøk category slug (MAP-FW-08) — resolved after CWE and vuln_type
+# so most findings, which carry no CWE, still get a category-appropriate control set
+# instead of the generic A.8.8 / CC7.1 default. Keyed by the slug in ragnarok_mapping
+# ._CATEGORIES; the reference uses distinct sets per category.
+category:
+  network-exposure: { iso27001: [A.8.20, A.8.21], soc2: [CC6.6] }
+  dns-domain-security: { iso27001: [A.8.20, A.8.21], soc2: [CC6.6] }
+  transport-security: { iso27001: [A.8.24, A.8.21], soc2: [CC6.7] }
+  email-security: { iso27001: [A.8.20, A.8.21, A.8.24], soc2: [CC6.6] }
+  web-security: { iso27001: [A.8.9, A.8.26], soc2: [CC6.1] }
+  vulnerability-management: { iso27001: [A.8.8, A.8.20], soc2: [CC7.1] }
+  cloud-security: { iso27001: [A.8.3, A.8.9], soc2: [CC6.1] }
+  identity-exposure: { iso27001: [A.8.5, A.5.34], soc2: [CC6.1] }
+
+# Last-resort default when CWE, vuln_type and category all miss.
 default: { iso27001: [A.8.8], soc2: [CC7.1] }

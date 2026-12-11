@@ -79,7 +79,7 @@ from src.quick.create import (
 )
 from src.quick.models import QuickScanConfigRow, QuickScanPlanRow
 from src.quick.resolver import UnknownQuickProfileError
-from src.reports.bundle_enqueue import enqueue_generate_all_bundle
+from src.reports.bundle_enqueue import enqueue_generate_all_bundle, report_tier_for_scan
 from src.reports.canonical_findings import apply_canonical_finding_pipeline
 from src.reports.data_collector import finding_rows_from_models
 from src.reports.evidence_partition import reconcile_finding_evidence_view
@@ -1304,11 +1304,19 @@ async def get_scan_report(
     fmt: str = Query(
         "pdf",
         alias="format",
-        description="pdf|html|json|csv|valhalla_sections.csv",
+        description="pdf|html|json|csv|md|valhalla_sections.csv",
     ),
     tier: str = Query("midgard", description="midgard|asgard|valhalla"),
     regenerate: bool = Query(False),
     redirect: bool = Query(False),
+    document: str | None = Query(
+        None,
+        description="fix_actions|executive_summary|full_report — required for pdf/html",
+    ),
+    schema: str = Query(
+        "ragnarok",
+        description="ragnarok (default, schema 2.1.0) | argus-legacy (deprecated)",
+    ),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
     """Scan-first report download (v4); reuses reports download pipeline."""
@@ -1345,13 +1353,17 @@ async def get_scan_report(
         )
 
         async def _newest_report(*extra_where: Any) -> ReportModel | None:
+            # F1.5 — prefer the customer bundle row; skip the finalize "anchor"
+            # row (report_metadata.role == "anchor") which carries no deliverable.
             stmt = (
                 select(ReportModel)
                 .where(*base_where, *extra_where)
                 .order_by(desc(ReportModel.created_at))
-                .limit(1)
+                .limit(10)
             )
-            return (await session.execute(stmt)).scalar_one_or_none()
+            rows = list((await session.execute(stmt)).scalars().all())
+            non_anchor = [r for r in rows if (r.report_metadata or {}).get("role") != "anchor"]
+            return (non_anchor or rows)[0] if rows else None
 
         async def _newest_report_with_artifact(
             prefer_requested_tier: bool,
@@ -1425,7 +1437,84 @@ async def get_scan_report(
 
     from src.api.routers.reports import download_report
 
-    return await download_report(str(report.id), fmt, regenerate, redirect, tenant_id)
+    # Call by keyword: ``download_report`` grew ``document`` and ``schema`` params
+    # (Ragnarøk suite §5.1) between this caller and the signature, so a positional
+    # call would land ``tenant_id`` in ``document`` and break every pdf/html download.
+    return await download_report(
+        str(report.id),
+        format=fmt,
+        regenerate=regenerate,
+        redirect=redirect,
+        document=document,
+        schema=schema,
+        tenant_id=tenant_id,
+    )
+
+
+@router.get("/{scan_id}/report/bundle.zip", response_model=None)
+async def get_scan_report_bundle(
+    scan_id: str,
+    tenant_id: str = Depends(get_current_tenant_id),
+):
+    """Scan-first bundle download (§5.1): all nine Ragnarøk files of the scan's own
+    tier as a single ZIP. Resolves the scan's report row, then delegates to the
+    report-scoped bundle (which enforces the customer tier gate)."""
+    async with async_session_factory() as session:
+        await set_session_tenant(session, tenant_id)
+        scan_row = (
+            await session.execute(
+                select(Scan).where(
+                    cast(Scan.id, String) == scan_id,
+                    cast(Scan.tenant_id, String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if scan_row is None:
+            raise HTTPException(status_code=404, detail="Scan not found")
+
+        # Serve the scan's OWN entitled tier. download_report_bundle re-runs the
+        # tier gate (report.tier must equal report_tier_for_scan(scan)), so we must
+        # pick the entitled-tier report row — NOT merely the newest "ready" one.
+        # The entitled-tier report can legitimately be 'draft' (e.g. a Valhalla
+        # report with 0 proven findings) while a lower-tier stub is 'ready'; the
+        # bundle renders on demand regardless of status, so selecting the stub would
+        # make the gate 403 the customer out of their own tier.
+        entitled_tier = report_tier_for_scan(scan_row)
+        base_where = (
+            cast(ReportModel.scan_id, String) == scan_id,
+            cast(ReportModel.tenant_id, String) == tenant_id,
+        )
+
+        async def _newest_bundle_report(*extra_where: Any) -> ReportModel | None:
+            # F1.5 — skip the finalize "anchor" row; it has no bundle objects.
+            rows = list(
+                (
+                    await session.execute(
+                        select(ReportModel)
+                        .where(*base_where, *extra_where)
+                        .order_by(desc(ReportModel.created_at))
+                        .limit(10)
+                    )
+                ).scalars().all()
+            )
+            non_anchor = [r for r in rows if (r.report_metadata or {}).get("role") != "anchor"]
+            return (non_anchor or rows)[0] if rows else None
+
+        # 1) the entitled tier (any status — draft Valhalla renders on demand)
+        report = await _newest_bundle_report(ReportModel.tier == entitled_tier)
+        # 2) else a ready report (keeps older/quick scans working)
+        if report is None:
+            report = await _newest_bundle_report(ReportModel.generation_status == "ready")
+        # 3) else the newest row of any tier/status
+        if report is None:
+            report = await _newest_bundle_report()
+
+    if report is None:
+        raise HTTPException(status_code=404, detail="No report for this scan.")
+
+    from src.api.routers.reports import download_report_bundle
+
+    return await download_report_bundle(str(report.id), tenant_id=tenant_id)
 
 
 @router.get("/{scan_id}/report-context-debug")
@@ -1749,6 +1838,17 @@ async def generate_scan_report(
         scan = result.scalar_one_or_none()
         if not scan:
             raise HTTPException(status_code=404, detail="Scan not found")
+
+        # EXP-DL-08 / REAL-PIPE-10 — a customer may generate ONLY the tier bound to
+        # the scan's profile. A quick scan can never create an Asgard/Valhalla row
+        # (acceptance #1: no other-tier rows exist for a scan). Any-tier generation
+        # stays on the admin router.
+        entitled_tier = report_tier_for_scan(scan)
+        if str(req.type).strip().lower() != entitled_tier:
+            raise HTTPException(
+                status_code=403,
+                detail="This report tier is not available for the scan's plan.",
+            )
 
         row = ReportModel(
             id=report_id,
