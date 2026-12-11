@@ -475,14 +475,11 @@ export default function Home() {
                           >
                             Dark Web Monitoring
                           </span>
-                          <span className="text-[9px] uppercase tracking-wider text-neutral-500 border border-neutral-700 rounded px-1 py-[1px]">
-                            Soon
-                          </span>
                         </div>
                         <div className="text-[11px] mt-0.5 text-neutral-500">
-                          Searches hidden networks — Tor, I2P, closed hacker forums, and Telegram
-                          channels — for your target&apos;s leaked or compromised assets
-                          (credentials, exposed data, mentions). Rolling out soon.
+                          Searches hidden networks and leak databases for your authorized
+                          target&apos;s leaked or compromised assets (credentials, exposed data,
+                          mentions). Included in paid Standard and Premium reports.
                         </div>
                       </div>
                     </label>

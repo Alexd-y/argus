@@ -4,6 +4,36 @@ All notable changes to ARGUS platform are documented in this file.
 
 ## [Unreleased]
 
+### Feature — Dark Web Monitoring (DWM) subsystem (2026-10-23)
+
+- New passive OSINT subsystem (`backend/src/intel/dark_web/`) that monitors hidden
+  networks and leak marketplaces for an **authorized** assessment target: breach/paste
+  databases (HIBP, DeHashed, LeakCheck, Psbdmp), the Ahmia clearnet index of `.onion`,
+  public-repo leaks (GitHub), and threat-intel feeds (ransomware.live). All sources are
+  **off by default** and gated by an env key (`DataSourceClient.is_available`).
+- **Three gates, all required** (`gates.evaluate_dark_web_gate`): global
+  `settings.dark_web_monitoring_enabled`, per-scan `options.dark_web.enabled` (the
+  frontend checkbox), and per-tenant entitlement (paid Asgard/Valhalla capability).
+- **Provability:** a DWM observation is external OSINT — its `evidence_tier` is
+  hard-capped at 2 (SUSPECTED) and it never raises a `Finding`'s tier. Per-finding
+  correlation (T2) only links observation ids into `Finding.provenance['dark_web']`.
+- **PII minimisation:** raw records are stored (content-addressed) in the new MinIO
+  `argus-darkweb` bucket; summaries are redacted (no plaintext passwords/keys/PII);
+  reports mask selectors. New audit event `AuditEventType.DARKWEB_COLLECTION`.
+- **New table** `dark_web_observations` (migration `080`, tenant-scoped + RLS) and a new
+  **signed catalog** `backend/config/darkweb/*.yaml` (`scripts/darkweb_sign.py`, no-drift
+  test). New Celery queue `argus.darkweb` (sweep T1 in RECON, correlate T2 after
+  VULN_ANALYSIS) consumed by `worker-general` — brings the routing table to **12 queues**.
+- **Reports:** DWM flows into the **Asgard** (exec-level counts + masked rows) and
+  **Valhalla** (full detail + provenance) tiers via a new `dark_web_monitoring` field on
+  `ReportData`/`ScanReportData`, a new `dark_web_monitoring` report section
+  (section_registry + the three product orders in section_catalog), and new frozen
+  renderer sections. It is **stripped from the free Midgard tier** at
+  `tier_classifier._project_midgard` and is never read by `midgard_free.py`.
+- **Frontend:** a "Dark Web Monitoring" opt-in checkbox on both the admin and
+  customer scan forms, gated so free-tier users must explicitly opt in while paid tiers
+  include it; the choice is threaded through to `options.dark_web.enabled`.
+
 ### Tests — align dual-LLM cloud-switch test with the report carve-out (2026-10-02)
 
 - `tests/unit/cairn/test_dual_llm.py::test_cloud_fallback_disabled_switch` was written
