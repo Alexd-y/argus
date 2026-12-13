@@ -132,3 +132,18 @@ z_analyze.md
 _mig*.txt
 backend/nuclei_raw_matches.jsonl
 _external/
+
+# ML runtime artifacts: model weights, checkpoints and build clones on the
+# training/serving host (multi-GB each). NEVER commit these. NOTE: the jsonl
+# training *datasets* under training_data/final/ and training_data/final_v2/
+# are intentionally tracked — do NOT add them here.
+training_data/output/
+*.gguf
+*.safetensors
+/llama.cpp/
+/models_qwythos/
+/argus/
+
+# Local compose overlays and timestamped backups kept on hosts
+infra/docker-compose.*.bak*
+infra/docker-compose.minio-local.yml
