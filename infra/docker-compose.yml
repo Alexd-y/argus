@@ -183,6 +183,11 @@ services:
           cpus: "0.5"
           memory: 512M
     environment:
+      # Gunicorn request timeout: on-demand Ragnarok/Valhalla report renders
+      # (Chromium/WeasyPrint + local WRB model) can exceed gunicorn's 30s default
+      # and surface as a 502 at the gateway. Raise the worker and graceful
+      # timeouts to 600s so slow on-demand renders complete instead of being killed.
+      GUNICORN_CMD_ARGS: "--timeout 600 --graceful-timeout 600"
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-argus}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-argus}
       # SECURITY (H-7): When REDIS_PASSWORD is set, REDIS_URL and CELERY_BROKER_URL
       # MUST include the password: redis://:PASSWORD@redis:6379/0
