@@ -63,6 +63,11 @@ COPY src/ ./src/
 COPY app/ ./app/
 COPY config/ ./config/
 COPY data/ ./data/
+# Report template assets (Inter web-fonts for the Ragnarøk report design, logo,
+# LaTeX preambles). Previously omitted, so /app/templates did not exist and the
+# report fonts could not be embedded. The Ragnarøk CSS itself now ships inside
+# src/reports/renderers/ragnarok_css.py and no longer depends on this directory.
+COPY templates/ ./templates/
 COPY alembic.ini .
 COPY alembic/ ./alembic/
 

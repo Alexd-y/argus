@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
+import socket
 from datetime import UTC, datetime
 from typing import Any
 
@@ -308,17 +311,133 @@ def _ensure_https_url(target: str) -> str:
     return f"https://{t}"
 
 
+# ── SSRF guard (outbound recon probes) ─────────────────────────────────────────
+# A recon-discovered host is attacker-influenced data: a target may point one of
+# its own subdomains at a private, loopback, link-local or cloud-metadata address
+# (e.g. 169.254.169.254) so an in-process probe from the scanner reaches internal
+# services or leaks cloud IMDS credentials into the report. Every outbound probe
+# that opts into the guard resolves the host first and refuses any address that is
+# not a globally-routable public unicast IP — enforced again on each redirect hop.
+
+
+_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _addrs_to_check(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """The address itself plus any IPv4 it embeds (IPv4-mapped / 6to4 / NAT64).
+
+    An attacker can smuggle a private IPv4 past an IPv6 check by wrapping it — so
+    every embedded form is extracted and judged too, not just the outer address.
+    """
+    out: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        for embedded in (ip.ipv4_mapped, ip.sixtofour):
+            if embedded is not None:
+                out.append(embedded)
+        if ip in _NAT64_NET:
+            out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return out
+
+
+def _ip_is_public(ip_text: str) -> bool:
+    """True only for a globally-routable public unicast address.
+
+    Uses ``is_global`` as an *allowlist* (not a denylist) — so private, loopback,
+    link-local (incl. cloud IMDS ``169.254.169.254``), reserved, CGNAT
+    (``100.64.0.0/10``), TEST-NET and benchmarking ranges are all rejected by
+    construction. Multicast / unspecified are denied explicitly as belt-and-
+    suspenders, and any IPv4 embedded in an IPv6 address (mapped / 6to4 / NAT64)
+    must pass the same bar.
+    """
+    try:
+        ip = ipaddress.ip_address((ip_text or "").strip())
+    except ValueError:
+        return False
+    for candidate in _addrs_to_check(ip):
+        if not candidate.is_global:
+            return False
+        if candidate.is_multicast or candidate.is_unspecified:
+            return False
+    return True
+
+
+def _resolve_host_addresses(host: str) -> list[str]:
+    """Resolve *host* to every A/AAAA address (empty list on failure).
+
+    An IP literal is returned as-is (no DNS lookup). Blocking ``getaddrinfo`` is
+    the caller's concern — wrap in ``asyncio.to_thread`` on the async path.
+    """
+    h = (host or "").strip().strip("[]")
+    if not h:
+        return []
+    try:
+        ipaddress.ip_address(h)
+        return [h]
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(h, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return []
+    return [str(sa[0]) for *_meta, sa in infos if sa and sa[0]]
+
+
+def _host_is_public(host: str) -> bool:
+    """SSRF gate: True only if *host* resolves to ≥1 address and ALL are public.
+
+    Fails closed — an unresolvable host or a single non-public address rejects the
+    whole host (a mixed public/private resolution could otherwise be rebound).
+    """
+    addrs = _resolve_host_addresses(host)
+    if not addrs:
+        return False
+    return all(_ip_is_public(a) for a in addrs)
+
+
+class _PublicIpOnlyTransport(httpx.AsyncHTTPTransport):
+    """httpx transport that refuses any request whose host does not resolve
+    exclusively to public IPs, then **pins** the connection to a validated IP.
+
+    Resolving once and connecting to that exact IP closes the DNS-rebinding /
+    TOCTOU window: a low-TTL flip between our check and the socket connect cannot
+    swap in an internal address, because httpcore connects to the literal IP we
+    wrote into the URL (no second lookup). The original hostname is preserved as
+    the ``Host`` header and TLS SNI so vhost selection still works. Guarded clients
+    run with ``follow_redirects=False``, so there is no redirect hop to re-pin.
+    """
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        original_host = request.url.host or ""
+        addrs = await asyncio.to_thread(_resolve_host_addresses, original_host)
+        if not addrs or not all(_ip_is_public(a) for a in addrs):
+            raise httpx.ConnectError("ssrf_blocked_nonpublic_host", request=request)
+        pinned = addrs[0]
+        request.url = request.url.copy_with(host=pinned)
+        extensions = dict(request.extensions or {})
+        extensions.setdefault("sni_hostname", original_host)
+        request.extensions = extensions
+        return await super().handle_async_request(request)
+
+
 # ── public API ────────────────────────────────────────────────────────────────
 
 
 async def collect_security_headers(
-    target: str, endpoints: list[str] | None = None
+    target: str, endpoints: list[str] | None = None, *, ssrf_guard: bool = False
 ) -> SecurityHeadersResult:
     """Fetch target URL and analyze security-relevant headers.
 
     When *endpoints* is provided, also scans each additional path and
     aggregates per-endpoint header data into ``per_endpoint_headers``
     and ``endpoint_header_map``.
+
+    Set *ssrf_guard* for attacker-influenced hosts (e.g. recon-discovered
+    subdomains): the client refuses any host — including a redirect hop — that
+    does not resolve exclusively to public IPs, so the probe can never reach
+    internal services or cloud metadata. The apex path leaves it off so lab /
+    internal targets stay scannable.
     """
     base_result = SecurityHeadersResult(target=target)
     url = _ensure_https_url(target)
@@ -335,12 +454,19 @@ async def collect_security_headers(
     last_error = ""
     for attempt_url in urls_to_try:
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(_REQUEST_TIMEOUT),
-                follow_redirects=True,
-                verify=False,
-                headers={"User-Agent": _USER_AGENT},
-            ) as client:
+            client_kwargs: dict[str, Any] = {
+                "timeout": httpx.Timeout(_REQUEST_TIMEOUT),
+                # Guarded probes do NOT follow redirects: a 3xx to an internal
+                # address would otherwise re-open the SSRF vector, and not
+                # following keeps the IP-pinned request URL from corrupting any
+                # relative-redirect base. The apex path keeps redirect-following.
+                "follow_redirects": not ssrf_guard,
+                "verify": False,
+                "headers": {"User-Agent": _USER_AGENT},
+            }
+            if ssrf_guard:
+                client_kwargs["transport"] = _PublicIpOnlyTransport()
+            async with httpx.AsyncClient(**client_kwargs) as client:
                 response = await client.get(attempt_url)
 
             raw_headers: dict[str, str] = dict(response.headers)
@@ -412,6 +538,78 @@ async def collect_security_headers(
 def security_headers_result_to_dict(result: SecurityHeadersResult) -> dict[str, Any]:
     """Serialize result to a JSON-compatible dict safe for MinIO / tool_results."""
     return result.model_dump(mode="json")
+
+
+def _subdomain_header_summary(result: SecurityHeadersResult) -> dict[str, Any]:
+    """Trim a per-subdomain probe result to its analysed fields only.
+
+    Drops the raw ``all_response_headers`` / ``per_endpoint_headers`` captures so a
+    (public but attacker-influenced) subdomain response cannot smuggle arbitrary
+    header bytes into the stored report; the analysed findings, score and
+    status/server disclosure signals are kept.
+    """
+    d = security_headers_result_to_dict(result)
+    d.pop("all_response_headers", None)
+    d.pop("per_endpoint_headers", None)
+    return d
+
+
+async def collect_subdomain_security_headers(
+    apex: str,
+    tool_results: dict[str, Any],
+    *,
+    max_hosts: int,
+) -> dict[str, dict[str, Any]]:
+    """Bounded, fail-soft per-subdomain security-header probe (REAL-VAL-07 / F7-E2b).
+
+    Probes up to *max_hosts* recon-resolved live subdomains of *apex* with the same
+    cheap, sandbox-free GET that :func:`collect_security_headers` runs for the apex
+    (the apex itself is excluded — it is already covered by the main collector).
+    Returns ``{host: security_headers_dict}`` for the hosts that were probed; a host's
+    presence in this map is the "web-tested" signal the report reads. Never raises — a
+    probe failure for one host is skipped, and no subdomains simply yields ``{}``.
+    """
+    if max_hosts < 1:
+        return {}
+    from src.recon.recon_deep_port_scan import collect_hosts_for_deep_scan
+
+    apex_l = (apex or "").strip().lower().split(":")[0]
+    # +1 so the cap counts subdomains only (apex is always first and is skipped).
+    hosts = collect_hosts_for_deep_scan(apex_l, tool_results, max_hosts=max_hosts + 1)
+    out: dict[str, dict[str, Any]] = {}
+    for host in hosts:
+        if host == apex_l:
+            continue
+        if len(out) >= max_hosts:
+            break
+        # SSRF gate: a subdomain is attacker-influenced — refuse any host that does
+        # not resolve exclusively to public IPs before we open a connection to it.
+        # The probe itself is guarded too (ssrf_guard=True re-checks every redirect
+        # hop); this gate gives the blocked host a clean, logged skip. A blocked
+        # host is simply left out of the map → the report marks it "discovered only"
+        # (honest), never fabricating a tested status.
+        if not await asyncio.to_thread(_host_is_public, host):
+            logger.info(
+                "subdomain_security_headers_probe_blocked",
+                extra={
+                    "event": "subdomain_security_headers_probe_blocked",
+                    "host": host[:256],
+                    "reason": "non_public_or_unresolved",
+                },
+            )
+            continue
+        try:
+            res = await collect_security_headers(host, ssrf_guard=True)
+            out[host] = _subdomain_header_summary(res)
+        except Exception:  # noqa: BLE001 - one host's probe never breaks the sweep
+            logger.info(
+                "subdomain_security_headers_probe_failed",
+                extra={
+                    "event": "subdomain_security_headers_probe_failed",
+                    "host": host[:256],
+                },
+            )
+    return out
 
 
 async def _scan_extra_endpoints(

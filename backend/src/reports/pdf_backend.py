@@ -68,6 +68,17 @@ from typing import Any, ClassVar, Final, Protocol, runtime_checkable
 logger = logging.getLogger(__name__)
 
 
+class PdfBackendUnavailable(RuntimeError):
+    """No PDF engine could produce the requested document (F6.2 / EXP-PDF-06).
+
+    Subclasses :class:`RuntimeError` so the existing ``except RuntimeError``
+    catchers (e.g. the bundle renderer that omits a missing PDF) keep working,
+    while callers that must fail closed — the customer ``download_report`` (503
+    ``pdf_backend_unavailable``, never HTML) and the F6 release gate — can catch
+    this specific type and never silently substitute a different document.
+    """
+
+
 # Fixed PDF metadata — bumped only on cycle release boundaries so PDF
 # diff'ing across releases is intentional, not accidental.
 PDF_CREATOR: Final[str] = "ARGUS Cycle 5"
@@ -794,13 +805,41 @@ class ChromiumBackend:
 
     name: ClassVar[str] = "chromium"
 
+    #: Cache of the binary-presence probe so is_available() stays cheap when the
+    #: bundle renders three documents (and the gate re-checks). ``None`` = not yet
+    #: probed. Reset implicitly per-process; a missing browser does not change
+    #: mid-process, and an operator installing one restarts the worker.
+    _browser_present: ClassVar[bool | None] = None
+
     @staticmethod
     def is_available() -> bool:
+        """True only when Playwright is importable AND its Chromium binary exists.
+
+        EXP-PDF-06: importing playwright is not enough — a container that pip-installed
+        the package but never ran ``playwright install chromium`` would report the
+        engine available, render nothing, and the old code silently shipped a
+        6-file bundle / a WeasyPrint fallback with no log. Verify the browser
+        executable is on disk so a missing binary fails closed into WeasyPrint (with
+        a logged fallback) or, when neither works, a release blocker.
+        """
         try:
-            from playwright.sync_api import sync_playwright  # noqa: F401
+            from playwright.sync_api import sync_playwright
         except Exception:  # noqa: BLE001 — optional dependency / no browser
             return False
-        return True
+        if ChromiumBackend._browser_present is None:
+            ChromiumBackend._browser_present = ChromiumBackend._chromium_binary_exists(
+                sync_playwright
+            )
+        return bool(ChromiumBackend._browser_present)
+
+    @staticmethod
+    def _chromium_binary_exists(sync_playwright: Any) -> bool:
+        try:
+            with sync_playwright() as pw:
+                path = pw.chromium.executable_path
+            return bool(path) and Path(path).exists()
+        except Exception:  # noqa: BLE001 — probe failure ⇒ treat as unavailable (fail closed)
+            return False
 
     def render(
         self,
@@ -837,11 +876,23 @@ class ChromiumBackend:
                     page = context.new_page()
                     page.route("**/*", _abort_remote_request)
                     page.set_content(safe_html, wait_until="load")
-                    page.pdf(
-                        path=str(output_path),
-                        print_background=True,
-                        prefer_css_page_size=True,
-                    )
+                    # F4.14 — emit a tagged PDF with a document outline so pdfinfo
+                    # reports "Tagged: yes" (accessibility parity with the reference).
+                    # Older Playwright builds lack the tagged/outline kwargs; fall back
+                    # to a plain render rather than failing the whole report.
+                    pdf_kwargs = {
+                        "path": str(output_path),
+                        "print_background": True,
+                        "prefer_css_page_size": True,
+                        "tagged": True,
+                        "outline": True,
+                    }
+                    try:
+                        page.pdf(**pdf_kwargs)
+                    except TypeError:
+                        pdf_kwargs.pop("tagged", None)
+                        pdf_kwargs.pop("outline", None)
+                        page.pdf(**pdf_kwargs)
                 finally:
                     browser.close()
             return output_path.exists() and output_path.stat().st_size > 0

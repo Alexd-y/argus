@@ -1,0 +1,18 @@
+/* ───────────────────────────────────────────────────────────────────────────
+   MOVED. The Ragnarøk report stylesheet (§2 visual system) is no longer loaded
+   from this file at render time.
+
+   It is now packaged *inside* the renderer as the single source of truth:
+
+       backend/src/reports/renderers/ragnarok_css.py  →  build_css()
+
+   Why: loading the CSS from this external path silently degraded to an empty
+   <style> whenever the file was missing (a surgical prod deploy dropped it) and
+   the lookup path was off by one level (backend/src/templates instead of
+   backend/templates), so every report rendered UNSTYLED. Shipping the CSS with
+   the Python module removes that entire failure class — the renderer and its
+   styling can never be deployed apart.
+
+   Edit the stylesheet (and the embedded @font-face fonts) in ragnarok_css.py.
+   This file is kept only so old references resolve; it is intentionally empty.
+   ─────────────────────────────────────────────────────────────────────────── */

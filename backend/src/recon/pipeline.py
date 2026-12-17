@@ -19,6 +19,7 @@ from src.recon.recon_dns_sandbox import (
 )
 from src.recon.recon_http_headers import (
     collect_security_headers,
+    collect_subdomain_security_headers,
     security_headers_result_to_dict,
 )
 from src.recon.recon_http_probe import run_recon_http_probe_bundle
@@ -346,6 +347,44 @@ async def run_recon_planned_tool_gather(
                     "exc_type": type(ex).__name__,
                 },
                 exc_info=True,
+            )
+
+    # REAL-VAL-07 / F7-E2b — bounded per-subdomain web-layer probe (security headers),
+    # deep/full profile only. Runs AFTER subdomains are merged (so the live-subdomain
+    # list exists) and the deep port scan (so hosts are known). Cheap, sandbox-free,
+    # fail-soft: a probe hiccup must never fail recon. The probed-host map is the
+    # report's "web-tested" signal; its absence means discovered-only (honest).
+    if cfg.mode == "full" and int(getattr(cfg, "subdomain_header_max_hosts", 0) or 0) > 0:
+        try:
+            sub_sh = await collect_subdomain_security_headers(
+                domain, tool_results, max_hosts=int(cfg.subdomain_header_max_hosts)
+            )
+            if sub_sh:
+                tool_results["security_headers_subdomains"] = sub_sh
+                if raw_sink is not None:
+                    try:
+                        await asyncio.to_thread(
+                            raw_sink.upload_json, "security_headers_subdomains", sub_sh
+                        )
+                    except Exception:
+                        logger.warning(
+                            "security_headers_subdomains_upload_failed",
+                            extra={"event": "security_headers_subdomains_upload_failed"},
+                        )
+            logger.info(
+                "recon_subdomain_security_headers_done",
+                extra={
+                    "event": "recon_subdomain_security_headers_done",
+                    "hosts_probed": len(sub_sh),
+                },
+            )
+        except Exception as ex:
+            logger.warning(
+                "recon_subdomain_security_headers_failed",
+                extra={
+                    "event": "recon_subdomain_security_headers_failed",
+                    "exc_type": type(ex).__name__,
+                },
             )
 
     if ReconStepId.SCREENSHOTS in step_set:

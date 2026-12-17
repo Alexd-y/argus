@@ -112,6 +112,8 @@ class ReconRuntimeConfig:
     deep_max_hosts: int = 5
     deep_max_ports_per_host: int = 40
     deep_timeout_sec: int | None = None
+    # REAL-VAL-07 / F7-E2b — bounded per-subdomain security-header probe (full mode)
+    subdomain_header_max_hosts: int = 3
     # RECON-008 — asnmap + gowitness (full-mode optional; skipped when passive)
     asnmap_enabled: bool = True
     gowitness_max_urls: int = 25
@@ -248,6 +250,12 @@ def build_recon_runtime_config(
     )
     dts = _coerce_int(pick("recon_deep_timeout_sec", ("deep_timeout_sec",)))
     deep_timeout_sec = dts if dts is not None else getattr(s, "recon_deep_timeout_sec", None)
+    shmh = _coerce_int(pick("recon_subdomain_header_max_hosts", ("subdomain_header_max_hosts",)))
+    subdomain_header_max_hosts = (
+        max(0, min(25, int(shmh)))
+        if shmh is not None
+        else max(0, min(25, int(getattr(s, "recon_subdomain_header_max_hosts", 3) or 3)))
+    )
 
     asnmap_en = pick_bool("recon_asnmap_enabled", "asnmap_enabled")
     gwm = _coerce_int(pick("recon_gowitness_max_urls", ("gowitness_max_urls",)))
@@ -292,6 +300,7 @@ def build_recon_runtime_config(
         deep_max_hosts=deep_max_hosts,
         deep_max_ports_per_host=deep_max_ports_per_host,
         deep_timeout_sec=deep_timeout_sec,
+        subdomain_header_max_hosts=subdomain_header_max_hosts,
         asnmap_enabled=asnmap_en,
         gowitness_max_urls=gowitness_max_urls,
         gowitness_timeout_sec=gowitness_timeout_sec,

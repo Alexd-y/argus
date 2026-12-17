@@ -43,6 +43,7 @@ from src.llm.unknown_ids import (
     classify_unknown_ids,
 )
 from src.llm.whiterabbitneo_adapter import get_whiterabbitneo_adapter
+from src.llm_gateway.redaction import redact_for_cloud_egress
 
 logger = logging.getLogger(__name__)
 
@@ -481,17 +482,23 @@ class UnifiedLlmGateway:
         if not _get_key(record.env_key):
             raise ProviderCallError("cloud_key_missing", "auth_error")
 
+        # Cloud-egress redaction (audit C1): scrub secrets/PII before this cloud
+        # send. Only the "cloud_adapter" dispatch branch reaches here; WRB and
+        # other openai-compatible (possibly local) providers are routed elsewhere.
+        red_user = redact_for_cloud_egress(request.user_prompt).text
+        red_system = redact_for_cloud_egress(system_prompt).text if system_prompt else system_prompt
+
         adapter = OpenAICompatibleAdapter(
             record.env_key,
             record.base_url,
             record.model,
         )
         text = await adapter.call(
-            request.user_prompt,
-            system_prompt=system_prompt,
+            red_user,
+            system_prompt=red_system,
             model=record.model,
         )
-        input_est = max(1, len(system_prompt) // 4 + len(request.user_prompt) // 4)
+        input_est = max(1, len(red_system or "") // 4 + len(red_user) // 4)
         output_est = max(1, len(text) // 4)
         return ProviderCallResult(
             text=text,

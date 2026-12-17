@@ -4,6 +4,20 @@ export type ExecutionMode = "production" | "lab_unrestricted" | "quick";
 
 export type ScanDepth = "quick" | "standard" | "deep" | "lab";
 
+/** Dark Web Monitoring opt-in (maps to backend ScanOptionsDarkWeb). */
+export interface DarkWebOptions {
+  enabled: boolean;
+  include_domain_emails?: boolean;
+  include_findings?: boolean;
+  networks?: string[];
+}
+
+/** Scan options payload — keeps the open record shape, adds a typed dark_web field. */
+export interface ScanOptionsPayload {
+  dark_web?: DarkWebOptions;
+  [key: string]: unknown;
+}
+
 /** Map immutable execution profile to scan depth. Quick must not fall through to standard. */
 export function scanModeForExecution(mode: ExecutionMode): ScanDepth {
   switch (mode) {
@@ -324,7 +338,7 @@ export const scanApi = {
     scan_mode?: string;
     execution_mode?: ExecutionMode;
     quick?: QuickCreateOptions;
-    options?: Record<string, unknown>;
+    options?: ScanOptionsPayload;
   }) =>
     fetchV1<{ scan_id: string; status: string; message?: string }>("/scans", {
       method: "POST",

@@ -9,6 +9,51 @@ import {
   proxyGetScanStatus,
   type BackendProxyError,
 } from "@/lib/backendClient";
+import {
+  DOWNLOAD_COOKIE_NAME,
+  DOWNLOAD_TOKEN_TTL_SECONDS,
+  signScanDownloadToken,
+} from "@/lib/downloadToken";
+
+/**
+ * Grant this browser a signed, scan-scoped, short-lived report-download
+ * capability (see {@link signScanDownloadToken}). The `/report` and
+ * `/report/bundle.zip` routes require it, so a bare scan UUID (from a log,
+ * Referer, history or an old screenshot) is no longer a standalone download
+ * capability. Path-scoped to this scan so it is only sent on its own downloads.
+ */
+/**
+ * Whether the download-token cookie is marked Secure.
+ *
+ * Default: Secure in production (so the real HTTPS deployment is never
+ * downgraded). This is NOT derived from any client-controllable header like
+ * X-Forwarded-Proto — a client could otherwise send `X-Forwarded-Proto: http`
+ * to strip Secure. A deployment that is deliberately served over plain HTTP
+ * (the :5000 container on the box) opts out explicitly with the server-side
+ * `ALLOW_INSECURE_DOWNLOAD_COOKIE` env flag; otherwise a browser would refuse to
+ * send the Secure cookie back over HTTP and every download would 401.
+ */
+function downloadCookieIsSecure(): boolean {
+  const optOut = (process.env.ALLOW_INSECURE_DOWNLOAD_COOKIE || "").trim().toLowerCase();
+  if (optOut === "1" || optOut === "true" || optOut === "yes" || optOut === "on") {
+    return false;
+  }
+  return process.env.NODE_ENV === "production";
+}
+
+function attachDownloadCookie(res: NextResponse, scanId: string): void {
+  const token = signScanDownloadToken(scanId);
+  if (!token) return;
+  res.cookies.set({
+    name: DOWNLOAD_COOKIE_NAME,
+    value: token,
+    httpOnly: true,
+    sameSite: "lax",
+    secure: downloadCookieIsSecure(),
+    path: `/api/scans/${scanId}`,
+    maxAge: DOWNLOAD_TOKEN_TTL_SECONDS,
+  });
+}
 
 export async function GET(
   req: NextRequest,
@@ -44,7 +89,9 @@ export async function GET(
         );
       }
 
-      return NextResponse.json(scanData);
+      const res = NextResponse.json(scanData);
+      attachDownloadCookie(res, id);
+      return res;
     } catch (e) {
       const err = e as BackendProxyError;
       return NextResponse.json(

@@ -361,7 +361,10 @@ class ReportService:
                 )
                 .order_by(Report.created_at.desc())
             )
-            return result.scalars().first()
+            rows = list(result.scalars().all())
+            # F1.5 — prefer the customer bundle row; skip the finalize anchor row.
+            non_anchor = [r for r in rows if (r.report_metadata or {}).get("role") != "anchor"]
+            return (non_anchor or rows)[0] if rows else None
         return None
 
     # ------------------------------------------------------------------

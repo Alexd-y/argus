@@ -402,6 +402,10 @@ async def admin_download_report(
     report_id: str,
     format: str,
     tenant_id: UUID = Query(..., description="Tenant UUID"),
+    document: str | None = Query(
+        None,
+        description="fix_actions|executive_summary|full_report (required for pdf/html)",
+    ),
     _: None = Depends(require_admin),
     role: str = Depends(_admin_role_dep),
     role_tenant: str | None = Depends(_admin_tenant_dep),
@@ -415,6 +419,24 @@ async def admin_download_report(
 
     if not report_id or len(report_id) > 36:
         raise HTTPException(status_code=422, detail="Invalid report_id")
+
+    # F1.7 — a (format, document) object is unique; without ``document`` a pdf/html
+    # ``.limit(1)`` returned an arbitrary one of the three documents.
+    fmt = format.lower()
+    doc = (document or "").strip().lower()
+    if fmt in ("pdf", "html"):
+        from src.reports.bundle_enqueue import REPORT_DOCUMENTS
+
+        if doc not in REPORT_DOCUMENTS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "document is required for pdf/html: "
+                    "fix_actions|executive_summary|full_report"
+                ),
+            )
+    else:
+        doc = doc or "full_report"
 
     async with async_session_factory() as session:
         await set_session_tenant(session, effective_tenant or query_tid)
@@ -435,7 +457,9 @@ async def admin_download_report(
                 .where(
                     cast(ReportObject.report_id, String) == report_id,
                     ReportObject.format == format,
+                    ReportObject.document == doc,
                 )
+                .order_by(desc(ReportObject.created_at))
                 .limit(1)
             )
         ).scalar_one_or_none()
@@ -443,7 +467,7 @@ async def admin_download_report(
         if not obj:
             raise HTTPException(
                 status_code=404,
-                detail=f"No artifact found for format '{format}'",
+                detail=f"No artifact found for format '{format}' document '{doc}'",
             )
 
     try:
@@ -459,6 +483,190 @@ async def admin_download_report(
         download_url=download_url,
         size_bytes=obj.size_bytes,
     )
+
+
+def _admin_bundle_entry_name(context: dict, fmt: str, document: str) -> str:
+    """Client-facing F1.4 name for a stored ``(format, document)`` object."""
+    from src.reports.ragnarok_bundle import bundle_filename
+
+    f = str(fmt or "").lower()
+    if f in ("pdf", "html"):
+        return bundle_filename(context, document, f)
+    if f == "csv":
+        return bundle_filename(context, "findings", "csv")
+    return bundle_filename(context, "report", f)  # json, md
+
+
+@router.get(
+    "/reports/{report_id}/bundle.zip",
+    summary="Download the full nine-file bundle as a ZIP (admin, no tier gate)",
+)
+async def admin_download_report_bundle(
+    report_id: str,
+    tenant_id: UUID = Query(..., description="Tenant UUID"),
+    _: None = Depends(require_admin),
+    role: str = Depends(_admin_role_dep),
+    role_tenant: str | None = Depends(_admin_tenant_dep),
+):
+    """F1.7 — operators get every stored object of a report as one ZIP, assembled
+    from the stored bytes (no re-render) and WITHOUT the customer tier gate."""
+    import io
+    import zipfile
+
+    from starlette.responses import StreamingResponse
+
+    query_tid = str(tenant_id)
+    effective_tenant = _enforce_rbac(role=role, role_tenant=role_tenant, query_tenant=query_tid)
+    if not report_id or len(report_id) > 36:
+        raise HTTPException(status_code=422, detail="Invalid report_id")
+
+    async with async_session_factory() as session:
+        await set_session_tenant(session, effective_tenant or query_tid)
+        report = (
+            await session.execute(
+                select(Report).where(
+                    cast(Report.id, String) == report_id,
+                    cast(Report.tenant_id, String) == (effective_tenant or query_tid),
+                )
+            )
+        ).scalar_one_or_none()
+        if not report:
+            raise HTTPException(status_code=404, detail="Report not found")
+
+        rows = list(
+            (
+                await session.execute(
+                    select(ReportObject).where(
+                        cast(ReportObject.report_id, String) == report_id,
+                        cast(ReportObject.tenant_id, String) == (effective_tenant or query_tid),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not rows:
+            raise HTTPException(status_code=404, detail="No stored objects for this report")
+
+        from src.reports.ragnarok_bundle import bundle_filename
+        from src.reports.ragnarok_context import build_ragnarok_context
+        from src.storage.s3 import download_by_key
+
+        try:
+            ctx = await build_ragnarok_context(
+                session,
+                report=report,
+                tier=str(report.tier or "midgard"),
+                scan_id=str(report.scan_id) if report.scan_id else None,
+            )
+        except Exception:  # noqa: BLE001 — naming only; never block the operator download
+            ctx = {"domain": str(report.target or "report")}
+
+        buf = io.BytesIO()
+        written = 0
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for ro in rows:
+                key = getattr(ro, "object_key", None)
+                if not key:
+                    continue
+                data = download_by_key(key)
+                if data is None:
+                    continue
+                zf.writestr(_admin_bundle_entry_name(ctx, ro.format, ro.document or "full_report"), data)
+                written += 1
+        if not written:
+            raise HTTPException(status_code=404, detail="No downloadable objects for this report")
+        buf.seek(0)
+        zip_name = bundle_filename(ctx, "bundle", "zip")
+
+    return StreamingResponse(
+        io.BytesIO(buf.read()),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+    )
+
+
+@router.post(
+    "/scans/{scan_id}/reports/generate-all",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Generate reports for several tiers at once (admin, operator rows)",
+)
+async def admin_generate_all_reports(
+    scan_id: str,
+    tenant_id: UUID = Query(..., description="Tenant UUID"),
+    tiers: list[str] | None = Query(
+        None, description="Tiers to generate (midgard|asgard|valhalla); default all three"
+    ),
+    formats: list[str] | None = Query(
+        None, description="Formats per tier; default json/pdf/html/md/csv"
+    ),
+    _: None = Depends(require_admin),
+    role: str = Depends(_admin_role_dep),
+    role_tenant: str | None = Depends(_admin_tenant_dep),
+) -> dict:
+    """F1.7 — create one report per requested tier for a scan and enqueue them.
+
+    Each row is tagged ``report_metadata.operator = true`` so the pipeline never
+    emails the customer (``_send_bundle_email_safe`` suppresses operator rows)."""
+    query_tid = str(tenant_id)
+    effective_tenant = _enforce_rbac(role=role, role_tenant=role_tenant, query_tenant=query_tid)
+    if not scan_id or len(scan_id) > 36:
+        raise HTTPException(status_code=422, detail="Invalid scan_id")
+
+    _VALID_TIERS = ("midgard", "asgard", "valhalla")
+    want_tiers = [str(t).lower() for t in (tiers or list(_VALID_TIERS))]
+    bad = [t for t in want_tiers if t not in _VALID_TIERS]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Invalid tier(s): {', '.join(bad)}")
+    fmts = [str(f).lower() for f in (formats or ["json", "pdf", "html", "md", "csv"])]
+
+    created: list[dict] = []
+    async with async_session_factory() as session:
+        await set_session_tenant(session, effective_tenant or query_tid)
+
+        from src.db.models import Scan
+
+        scan = (
+            await session.execute(
+                select(Scan).where(
+                    cast(Scan.id, String) == scan_id,
+                    cast(Scan.tenant_id, String) == (effective_tenant or query_tid),
+                )
+            )
+        ).scalar_one_or_none()
+        if scan is None:
+            raise HTTPException(status_code=404, detail="Scan not found")
+
+        for tier in want_tiers:
+            report = Report(
+                tenant_id=effective_tenant or query_tid,
+                scan_id=scan_id,
+                target=str(getattr(scan, "target_url", "") or getattr(scan, "target", "") or ""),
+                tier=tier,
+                generation_status="pending",
+                requested_formats=fmts,
+                version=1,
+                report_metadata={"operator": True},
+            )
+            session.add(report)
+            created.append({"tier": tier})
+            await session.flush()
+            created[-1]["report_id"] = str(report.id)
+        await session.commit()
+
+    try:
+        from src.tasks import generate_report_task
+
+        for row in created:
+            generate_report_task.delay(row["report_id"], effective_tenant or query_tid, scan_id)
+    except Exception:
+        logger.warning(
+            "admin.report_generate_all.task_enqueue_failed",
+            extra={"event": "argus.admin.report_generate_all.task_enqueue_failed", "scan_id": scan_id},
+            exc_info=True,
+        )
+
+    return {"scan_id": scan_id, "reports": created, "status": "pending"}
 
 
 @router.post(

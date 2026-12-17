@@ -155,8 +155,8 @@ class TestBundleWiring:
         # The dispatch branch in ReportService._render_format should route
         # CYCLONEDX to generate_cyclonedx. We exercise it through a minimal
         # ReportService with a CYCLONEDX format (no DB needed for _render_format).
-        from src.reports.report_service import ReportService
         from src.reports.report_bundle import ReportTier
+        from src.reports.report_service import ReportService
 
         svc = ReportService()
         f = Finding(severity="high", title="t", description="")

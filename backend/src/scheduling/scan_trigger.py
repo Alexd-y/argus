@@ -56,7 +56,7 @@ from src.db.session import (
     create_task_engine_and_session,
     set_session_tenant,
 )
-from src.policy.kill_switch import KillSwitchService, KillSwitchUnavailableError
+from src.policy.kill_switch import KillSwitchService
 from src.policy.scan_queue import try_pick_queued_scan
 from src.scheduling.cron_parser import (
     CronValidationError,
@@ -296,12 +296,13 @@ async def _emit_skip_audit_standalone(
 def _build_kill_switch() -> KillSwitchService:
     """Build a :class:`KillSwitchService` against the configured Redis.
 
-    On import / connection error we return a service with ``redis_client=None``;
-    the service then raises :class:`KillSwitchUnavailableError` from
-    :meth:`is_blocked`, which we catch and treat as fail-closed (skip the
-    fire). Failing closed when the kill switch backend is down is the
-    safer choice — better to drop a scan than to fire one we cannot
-    emergency-stop.
+    On import / connection error we return a service with ``redis_client=None``
+    (its ``.available`` property is then ``False``). The caller checks
+    ``.available`` and fails closed — skips the fire — because failing closed
+    when the kill-switch backend is down is the safer choice: better to drop a
+    scan than to fire one we cannot emergency-stop. (We check ``.available``
+    explicitly rather than rely on ``is_blocked`` raising, because that read is
+    fail-OPEN by design — see ``KillSwitchService.is_blocked``.)
     """
     try:
         from src.core.redis_client import get_redis
@@ -333,33 +334,11 @@ async def _run_scheduled_scan_async(
     task result; serialisable as JSON for the task backend.
     """
     kill_switch = _build_kill_switch()
-    try:
-        verdict = kill_switch.is_blocked(tenant_id)
-        if verdict.blocked:
-            logger.info(
-                "scan_trigger.skipped_kill_switch",
-                extra={
-                    "event": "scan_trigger.skipped_kill_switch",
-                    "schedule_id": schedule_id,
-                    "tenant_hash": tenant_hash(tenant_id),
-                    "scope": verdict.scope.value if verdict.scope else None,
-                },
-            )
-            # S2.1: emit a durable AuditLog row so operators can audit
-            # WHY a scheduled scan didn't fire, not just THAT a logger
-            # entry was emitted (logs may be sampled or rotated out).
-            await _emit_skip_audit_standalone(
-                action=EVENT_SKIPPED_EMERGENCY_STOP,
-                tenant_id=tenant_id,
-                schedule_id=schedule_id,
-                reason="kill_switch_blocked",
-                extra={
-                    "verdict_scope": (verdict.scope.value if verdict.scope else None),
-                    "verdict_reason": verdict.reason,
-                },
-            )
-            return {"status": "skipped_kill_switch", "schedule_id": schedule_id}
-    except KillSwitchUnavailableError:
+    # Fail-closed when the emergency-stop store is unreachable: ``is_blocked`` is
+    # a fail-OPEN read by design, so a dispatch gate that must fail closed checks
+    # ``.available`` itself (audit C3 — this replaces a dead ``except
+    # KillSwitchUnavailableError`` that never fired because the read never raised).
+    if not kill_switch.available:
         logger.warning(
             "scan_trigger.kill_switch_unavailable_fail_closed",
             extra={
@@ -369,6 +348,31 @@ async def _run_scheduled_scan_async(
             },
         )
         return {"status": "skipped_kill_switch_unavailable", "schedule_id": schedule_id}
+    verdict = kill_switch.is_blocked(tenant_id)
+    if verdict.blocked:
+        logger.info(
+            "scan_trigger.skipped_kill_switch",
+            extra={
+                "event": "scan_trigger.skipped_kill_switch",
+                "schedule_id": schedule_id,
+                "tenant_hash": tenant_hash(tenant_id),
+                "scope": verdict.scope.value if verdict.scope else None,
+            },
+        )
+        # S2.1: emit a durable AuditLog row so operators can audit
+        # WHY a scheduled scan didn't fire, not just THAT a logger
+        # entry was emitted (logs may be sampled or rotated out).
+        await _emit_skip_audit_standalone(
+            action=EVENT_SKIPPED_EMERGENCY_STOP,
+            tenant_id=tenant_id,
+            schedule_id=schedule_id,
+            reason="kill_switch_blocked",
+            extra={
+                "verdict_scope": (verdict.scope.value if verdict.scope else None),
+                "verdict_reason": verdict.reason,
+            },
+        )
+        return {"status": "skipped_kill_switch", "schedule_id": schedule_id}
 
     engine, session_factory = create_task_engine_and_session()
     try:

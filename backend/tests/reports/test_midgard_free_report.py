@@ -203,6 +203,64 @@ def test_teaser_without_safe_fix_falls_back_to_top_finding():
     assert writeup["fix"] == ""  # no safe config fix → omitted
 
 
+def test_teaser_fallback_prefers_lowest_severity_kb_covered_non_exploit():
+    """TIER-MID-03 — with no safe-config candidate, the fallback picks a non-exploit
+    finding that has a specific remediation KB recipe, preferring the LOWEST severity
+    that still has one, and never an exploit_demonstrated finding."""
+    rdp = _finding(
+        severity="high",
+        title="RDP exposed to the Internet",
+        affected_asset="edge.svalbard.ca",
+        cvss=7.5,
+    )
+    dir_listing = _finding(
+        severity="low",
+        title="Directory listing enabled",
+        affected_endpoint="https://svalbard.ca/files/",
+        cvss=4.0,
+    )
+    exploited = _finding(
+        severity="critical",
+        title="SQL injection in the login form",
+        cwe="CWE-89",
+        cvss=9.8,
+        exploit_demonstrated=True,
+    )
+    teaser = mf.select_teaser_finding([exploited, rdp, dir_listing])
+    assert teaser is not None
+    assert not getattr(teaser, "exploit_demonstrated", False)
+    assert teaser.title == "Directory listing enabled"
+
+
+def test_teaser_only_exploit_findings_has_no_poc_fields():
+    """TIER-MID-03 — a dataset of only exploit-demonstrated findings still yields a
+    teaser, but the writeup carries no exploit/PoC detail (no fix, safe shape)."""
+    findings = [
+        _finding(
+            severity="critical",
+            title="SQLi dumped the users table",
+            cwe="CWE-89",
+            cvss=9.8,
+            exploit_demonstrated=True,
+            proof_of_concept={"reproducer": "sqlmap -u https://x --dump"},
+        ),
+        _finding(
+            severity="high",
+            title="RCE via deserialization",
+            cwe="CWE-502",
+            cvss=8.8,
+            exploit_demonstrated=True,
+        ),
+    ]
+    teaser = mf.select_teaser_finding(findings)
+    assert teaser is not None
+    writeup = mf.build_teaser_writeup(teaser)
+    assert writeup["fix"] == ""  # no safe config fix is claimed
+    # The writeup exposes only what / evidence / why / fix — never PoC/reproducer keys.
+    assert set(writeup) >= {"what", "evidence", "why", "fix"}
+    assert "reproducer" not in writeup and "proof_of_concept" not in writeup
+
+
 def test_exploit_demonstrated_config_finding_never_teaser_after_projection():
     """Regression: the Midgard projection must NOT blind the teaser gate.
 

@@ -69,12 +69,13 @@ parser and normaliser layers in lock-step.
 | Worker | Queue(s) | Concurrency |
 |--------|----------|-------------|
 | `worker-scans` | `argus.scans` | 3 |
-| `worker-general` | `argus.tools`, `argus.recon`, `argus.exploitation`, `argus.default` | 2 |
+| `worker-general` | `argus.tools`, `argus.recon`, `argus.exploitation`, `argus.darkweb`, `argus.default` | 2 |
 | `worker-reports` | `argus.reports` | 1 |
 | `worker-intruder` | `argus.intruder.highvol` | 2 |
 
 Queues `argus.intel` and `argus.notifications` are consumed by the beat process for
-scheduled housekeeping. The complete routing table defines 11 queues total.
+scheduled housekeeping. The `argus.darkweb` queue carries Dark Web Monitoring
+sweeps (off by default). The complete routing table defines 12 queues total.
 The Celery app is `backend/src/celery_app.py`. Scheduled tasks (daily EPSS/KEV
 refresh, DLQ sweep) use celery-redbeat, hydrated from DB on beat startup.
 

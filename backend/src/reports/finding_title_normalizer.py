@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import re
 
-#: Known raw producer tokens → human-readable labels.
+#: Known raw producer tokens → human-readable labels. Tool names never appear in a
+#: customer-facing title (F7.2 / REAL-MID-09): "Technology fingerprint", not
+#: "Technology fingerprint (WhatWeb)".
 _RAW_TYPE_LABELS: dict[str, str] = {
-    "whatweb_plugin": "Technology fingerprint (WhatWeb)",
-    "whatweb": "Technology fingerprint (WhatWeb)",
+    "whatweb_plugin": "Technology fingerprint",
+    "whatweb": "Technology fingerprint",
     "tls_probe": "TLS/SSL configuration observation",
     "ssl_probe": "TLS/SSL configuration observation",
     "http_probe": "HTTP service observation",

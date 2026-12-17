@@ -11,7 +11,7 @@ from typing import Any
 
 import jinja2
 from pydantic import ValidationError
-from sqlalchemy import String, cast, select, update
+from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
@@ -665,19 +665,34 @@ async def _upsert_report_object(
     fmt: str,
     object_key: str,
     size_bytes: int,
+    document: str = "full_report",
 ) -> None:
-    """One row per (report_id, format): overwrite object_key and size.
+    """One row per (report_id, format, document): overwrite object_key and size.
 
-    Tolerant of pre-existing duplicates: there is no unique constraint on
-    (report_id, format), so a race or a prior double-write can leave more than one
-    row — ``scalar_one_or_none`` would then raise ``MultipleResultsFound`` and abort
-    the whole canonical bundle (observed as ``canonical_snapshot_llm_merge_failed`` →
-    "no PDF"). Update the first row, collapse any extras, so the invariant self-heals.
+    F1.2 split: the three customer documents (fix_actions / executive_summary /
+    full_report) share a ``(report_id, format)`` for pdf/html and must not collapse
+    into one row — so the match key includes ``document``. Machine formats
+    (json/md/csv/xml) keep ``document='full_report'``.
+
+    Tolerant of pre-existing duplicates: a race or a prior double-write can leave
+    more than one row for the same key, so update the first and collapse the extras
+    (the invariant self-heals even before the unique index of migration 085 lands).
     """
+    doc = (document or "full_report").strip() or "full_report"
+    # The session runs with autoflush=False (db/session.py), so rows added by an
+    # earlier upsert in THIS transaction are not visible to the SELECT below until
+    # they are flushed. Flush first, or a later upsert for the same
+    # (report_id, format, document) — e.g. the Ragnarøk bundle's full_report
+    # json/pdf/html/md/csv landing on top of the legacy per-format rows — SELECTs
+    # empty and INSERTs a duplicate, which the migration-085 unique index then
+    # rejects at commit. One flush makes this "one row per key" helper correct
+    # regardless of caller order.
+    await session.flush()
     result = await session.execute(
         select(ReportObject).where(
             cast(ReportObject.report_id, String) == report_id,
             ReportObject.format == fmt,
+            ReportObject.document == doc,
         )
     )
     rows = list(result.scalars().all())
@@ -687,6 +702,7 @@ async def _upsert_report_object(
         existing.size_bytes = size_bytes
         existing.scan_id = scan_id
         existing.tenant_id = tenant_id
+        existing.document = doc
         for extra in rows[1:]:
             await session.delete(extra)
     else:
@@ -698,6 +714,7 @@ async def _upsert_report_object(
                 format=fmt,
                 object_key=object_key,
                 size_bytes=size_bytes,
+                document=doc,
             )
         )
 
@@ -1239,6 +1256,17 @@ async def _rgp_generate_formats(
     # N-times slower bundle. The per-format rows still guarantee every format is
     # emitted, exactly once each.
     for fmt in fmt_list:
+        # F1.8 — retire the legacy per-format customer generators behind an operator
+        # flag. When disabled, Midgard/Asgard skip the legacy core formats entirely:
+        # the Ragnarøk bundle (F1.2, stored just after this) is the sole customer
+        # deliverable and downloads serve its stored bytes. Valhalla is never skipped
+        # (its canonical-snapshot + companion CSVs are built from this path).
+        if (
+            not settings.report_legacy_customer_formats_enabled
+            and tier_str != "valhalla"
+            and fmt in ("pdf", "html", "json", "md", "csv")
+        ):
+            continue
         if fmt == "html":
             content = generate_html(
                 report_data,
@@ -1390,6 +1418,117 @@ async def _rgp_generate_formats(
     return (vfmt,)
 
 
+async def _rgp_store_ragnarok_bundle(
+    session: AsyncSession,
+    *,
+    built: Any,
+    report: Any,
+    report_data: Any,
+    report_id: str,
+    scan_id: str,
+    tenant_id: str,
+    tier_str: str,
+) -> dict[str, Any]:
+    """Render the nine-file Ragnarøk customer bundle ONCE and store each file as
+    its own ``(format, document)`` ``ReportObject`` (F1.2 / rule 2 render-once).
+
+    The customer download/bundle/email paths then serve these stored bytes
+    instead of re-rendering per request. Additive + fail-soft: a failure here is
+    logged and never aborts the pipeline (the download path keeps an on-demand
+    fallback for old scans); F6 turns the nine-pair completeness into a
+    fail-closed release gate. Writes ``report_metadata['documents']`` (per-file
+    document/format/filename/bytes/pages/object_key) for the web manifest (F8.2).
+
+    Returns ``{'documents': [...], 'pairs': [(fmt, doc), ...], 'objects': [...]}``
+    where ``objects`` are the in-memory :class:`BundleObject`\\s exactly as stored, so
+    the F6 release gate certifies the same bytes the customer downloads.
+    """
+    try:
+        from src.reports.ragnarok_bundle import render_ragnarok_bundle_objects
+        from src.reports.ragnarok_context import build_ragnarok_context
+        from src.reports.report_bundle import ReportTier
+        from src.reports.tier_classifier import classify_for_tier
+        from src.services.reporting import normalize_report_tier
+        from src.storage.s3 import upload_report_artifact
+
+        norm = normalize_report_tier(tier_str)
+        projected = classify_for_tier(report_data, ReportTier(norm))
+        ctx = await build_ragnarok_context(
+            session,
+            report=report,
+            report_data=report_data,
+            template_context=built.template_context,
+            tier=norm,
+            scan_id=scan_id,
+        )
+        objects = render_ragnarok_bundle_objects(projected, tier=norm, context=ctx)
+        docs_meta: list[dict[str, Any]] = []
+        pairs: list[tuple[str, str]] = []
+        for obj in objects:
+            key = upload_report_artifact(
+                tenant_id,
+                scan_id,
+                norm,
+                report_id,
+                obj.format,
+                obj.data,
+                content_type=CONTENT_TYPES.get(obj.format, "application/octet-stream"),
+                document=obj.document,
+            )
+            if not key:
+                logger.warning(
+                    "ragnarok_bundle_object_store_skipped",
+                    extra={
+                        "event": "ragnarok_bundle_object_store_skipped",
+                        "report_id": report_id,
+                        "format": obj.format,
+                        "document": obj.document,
+                    },
+                )
+                continue
+            await _upsert_report_object(
+                session,
+                tenant_id=tenant_id,
+                scan_id=scan_id,
+                report_id=report_id,
+                fmt=obj.format,
+                object_key=key,
+                size_bytes=len(obj.data),
+                document=obj.document,
+            )
+            pairs.append((obj.format, obj.document))
+            docs_meta.append(
+                {
+                    "document": obj.document,
+                    "format": obj.format,
+                    "filename": obj.filename,
+                    "bytes": len(obj.data),
+                    "pages": obj.pages,
+                    "object_key": key,
+                }
+            )
+        if docs_meta:
+            merged = dict(report.report_metadata or {})
+            merged["documents"] = docs_meta
+            await session.execute(
+                update(Report)
+                .where(cast(Report.id, String) == report_id)
+                .values(report_metadata=merged)
+            )
+        return {"documents": docs_meta, "pairs": pairs, "objects": objects}
+    except Exception:  # noqa: BLE001 — additive store must not break the pipeline (F6 gates it)
+        logger.warning(
+            "ragnarok_bundle_store_failed",
+            extra={
+                "event": "ragnarok_bundle_store_failed",
+                "report_id": report_id,
+                "tier": tier_str,
+            },
+            exc_info=True,
+        )
+        return {"documents": [], "pairs": [], "objects": []}
+
+
 def _align_valhalla_wstg_display(
     report_data: Any,
     template_context: dict[str, Any] | None,
@@ -1436,8 +1575,10 @@ def _align_valhalla_wstg_display(
     def _carrier_cov(carrier: Any) -> None:
         if carrier is None:
             return
-        cov = carrier.get("wstg_coverage") if isinstance(carrier, dict) else getattr(
-            carrier, "wstg_coverage", None
+        cov = (
+            carrier.get("wstg_coverage")
+            if isinstance(carrier, dict)
+            else getattr(carrier, "wstg_coverage", None)
         )
         if isinstance(cov, dict) and id(cov) not in seen:
             seen.add(id(cov))
@@ -1453,6 +1594,544 @@ def _align_valhalla_wstg_display(
     for d in display_dicts:
         d["coverage_percentage"] = auth
         d["coverage_pct"] = auth
+
+
+#: Cap on the total base64-encoded attachment payload (§5.2 — Resend's hard limit
+#: is 40 MB; stay under it). Above this the email drops attachments and sends links.
+_REPORT_EMAIL_ATTACHMENT_CAP_BYTES = 35 * 1024 * 1024
+
+
+def _build_bundle_email_attachments(
+    report_data: Any,
+    *,
+    tier: str,
+    domain: str,
+    date: str,
+    entitled_tier: str | None = None,
+    context: dict[str, Any] | None = None,
+) -> list[dict[str, str]] | None:
+    """Render the nine-file bundle and package the 3 PDFs + one data ZIP (3 HTML +
+    JSON + MD + CSV) as Resend base64 attachments (§5.2).
+
+    Returns ``None`` (the email then carries links only — those links route through
+    the tier-gated download endpoints) when attachments are disabled, when the
+    rendered ``tier`` is not the scan's own entitled tier (``entitled_tier`` —
+    mirrors ``_tier_gate_or_403`` so the email never becomes an ungated egress for
+    a higher tier's content), when the render toolchain is unavailable, or when the
+    total encoded payload exceeds the size cap (logs
+    ``report_email_attachments_too_large``). Never raises — attachment problems must
+    degrade to links, not break the email.
+    """
+    import base64
+    import io
+    import zipfile
+
+    if not getattr(settings, "report_email_attachments_enabled", True):
+        return None
+    tier_l = str(tier or "midgard").lower()
+    # Tier gate: the email is the only tier-content egress that does not pass through
+    # download_report's _tier_gate_or_403. Enforce the same invariant here so an
+    # operator-generated off-tier report can never be emailed as attachments to the
+    # scan owner. On mismatch we fall back to links-only (those ARE gated).
+    if entitled_tier is not None and tier_l != str(entitled_tier).lower():
+        logger.warning(
+            "report_email_attachments_tier_mismatch",
+            extra={
+                "event": "report_email_attachments_tier_mismatch",
+                "rendered_tier": tier_l,
+                "entitled_tier": str(entitled_tier).lower(),
+            },
+        )
+        return None
+    cap = int(
+        getattr(settings, "report_email_attachment_max_bytes", _REPORT_EMAIL_ATTACHMENT_CAP_BYTES)
+    )
+    try:
+        from src.reports.ragnarok_bundle import bundle_filename, render_ragnarok_bundle, slugify
+        from src.reports.report_bundle import ReportTier
+        from src.reports.tier_classifier import classify_for_tier
+
+        projected = classify_for_tier(report_data, ReportTier(tier_l))
+        # F1.1 — render with the shared context (brand + F1.4 filenames) when the
+        # caller supplied one; fall back to the bare-domain context otherwise.
+        render_ctx = context if context is not None else {"domain": domain}
+        files = render_ragnarok_bundle(
+            projected, tier=tier_l, domain=domain, date=date, context=render_ctx
+        )
+        pdfs = {n: b for n, b in files.items() if n.lower().endswith(".pdf")}
+        others = {n: b for n, b in files.items() if not n.lower().endswith(".pdf")}
+        if not pdfs:
+            # No render backend produced any PDF — fall back to links only.
+            return None
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in others.items():
+                zf.writestr(name, data)
+        buf.seek(0)
+        data_zip = buf.read()
+
+        attachments: list[dict[str, str]] = []
+        total = 0
+        for name, data in pdfs.items():
+            enc = base64.b64encode(data).decode("ascii")
+            total += len(enc)
+            attachments.append({"filename": name, "content": enc})
+        zip_name = (
+            bundle_filename(context, "data", "zip")
+            if context is not None
+            else f"{slugify(domain, 'report')}_data.zip"
+        )
+        enc_zip = base64.b64encode(data_zip).decode("ascii")
+        total += len(enc_zip)
+        attachments.append({"filename": zip_name, "content": enc_zip})
+
+        if total > cap:
+            logger.warning(
+                "report_email_attachments_too_large",
+                extra={"event": "report_email_attachments_too_large", "encoded_bytes": total},
+            )
+            return None
+        return attachments
+    except Exception:  # noqa: BLE001 — attachments are best-effort; degrade to links
+        logger.warning(
+            "report_email_attachments_render_failed",
+            extra={"event": "report_email_attachments_render_failed"},
+        )
+        return None
+
+
+def _email_attachment_filename(context: dict[str, Any], fmt: str, document: str) -> str:
+    """Client-facing F1.4 attachment name for a stored ``(format, document)`` object
+    (same mapping as the customer router's ``_bundle_object_name``)."""
+    from src.reports.ragnarok_bundle import bundle_filename
+
+    f = str(fmt or "").lower()
+    if f in ("pdf", "html"):
+        return bundle_filename(context, document, f)
+    if f == "csv":
+        return bundle_filename(context, "findings", "csv")
+    return bundle_filename(context, "report", f)  # json, md
+
+
+async def _stored_bundle_email_attachments(
+    session: AsyncSession,
+    *,
+    report_id: str,
+    tenant_id: str,
+    context: dict[str, Any],
+    cap: int,
+) -> list[dict[str, str]] | None:
+    """F1.3 — package the nine bundle files the pipeline already stored (3 PDFs +
+    one data ZIP of the 3 HTML + JSON/MD/CSV) as Resend base64 attachments, read
+    straight from object storage via ``download_by_key`` — no re-render.
+
+    Returns ``None`` (caller re-renders / degrades to links) when the stored set is
+    incomplete: fewer than nine rows, a missing blob, not exactly three PDFs, or an
+    over-cap encoded payload. Never raises."""
+    import base64
+    import io
+    import zipfile
+
+    try:
+        from src.storage.s3 import download_by_key
+
+        rows = list(
+            (
+                await session.execute(
+                    select(ReportObject).where(
+                        cast(ReportObject.report_id, String) == report_id,
+                        cast(ReportObject.tenant_id, String) == tenant_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(rows) < 9:
+            return None
+        pdfs: list[tuple[str, bytes]] = []
+        others: dict[str, bytes] = {}
+        for ro in rows:
+            key = getattr(ro, "object_key", None)
+            if not key:
+                return None
+            data = download_by_key(key)
+            if data is None:
+                return None
+            name = _email_attachment_filename(context, ro.format, ro.document or "full_report")
+            if str(ro.format).lower() == "pdf":
+                pdfs.append((name, data))
+            else:
+                others[name] = data
+        if len(pdfs) != 3:
+            return None
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in others.items():
+                zf.writestr(name, data)
+        buf.seek(0)
+        data_zip = buf.read()
+
+        from src.reports.ragnarok_bundle import bundle_filename
+
+        attachments: list[dict[str, str]] = []
+        total = 0
+        for name, data in pdfs:
+            enc = base64.b64encode(data).decode("ascii")
+            total += len(enc)
+            attachments.append({"filename": name, "content": enc})
+        enc_zip = base64.b64encode(data_zip).decode("ascii")
+        total += len(enc_zip)
+        attachments.append(
+            {"filename": bundle_filename(context, "data", "zip"), "content": enc_zip}
+        )
+        if total > cap:
+            logger.warning(
+                "report_email_attachments_too_large",
+                extra={"event": "report_email_attachments_too_large", "encoded_bytes": total},
+            )
+            return None
+        return attachments
+    except Exception:  # noqa: BLE001 — stored packaging is best-effort; fall back to render
+        logger.warning(
+            "report_email_attachments_stored_failed",
+            extra={"event": "report_email_attachments_stored_failed", "report_id": report_id},
+        )
+        return None
+
+
+def _bundle_email_links(*, scan_id: str) -> tuple[dict[str, str], str | None]:
+    """F6.4 — the three signed document links (7-day TTL) + the results deep link.
+
+    Returns ``(links, expiry_date)``. When no signing key is configured the email
+    carries only the results-page deep link (never a dead authenticated URL); the
+    expiry date is ``None``. The base is the public frontend origin.
+    """
+    from datetime import UTC, datetime
+
+    from src.reports.signed_links import (
+        LINK_TTL_SECONDS,
+        build_signed_document_url,
+        signing_configured,
+    )
+
+    base = (settings.public_report_base_url or settings.vercel_frontend_url or "").rstrip("/")
+    links: dict[str, str] = {}
+    expiry_date: str | None = None
+    if not base:
+        logger.info(
+            "report_email_links_missing_base_url",
+            extra={"event": "report_email_links_missing_base_url"},
+        )
+        return links, expiry_date
+    if signing_configured():
+        exp = int(datetime.now(UTC).timestamp()) + LINK_TTL_SECONDS
+        expiry_date = datetime.fromtimestamp(exp, UTC).date().isoformat()
+        for label, document in (
+            ("Fix Actions (PDF)", "fix_actions"),
+            ("Executive Summary (PDF)", "executive_summary"),
+            ("Full Report (PDF)", "full_report"),
+        ):
+            links[label] = build_signed_document_url(base, scan_id, document, "pdf", exp)
+    else:
+        logger.info(
+            "report_email_links_unsigned",
+            extra={"event": "report_email_links_unsigned", "scan_id": scan_id},
+        )
+    # Always offer the working results page (a deep link straight to the downloads).
+    links["View results online"] = f"{base}/scan/{scan_id}#downloads"
+    return links, expiry_date
+
+
+def _bundle_email_attachment_note(
+    attachments: list[dict[str, str]] | None, *, expiry_date: str | None
+) -> str:
+    """F6.5 — one sentence on what is attached (3 PDFs + data ZIP) or, when the
+    attachments were dropped for size, that the files are behind the links."""
+    if attachments:
+        note = (
+            "Attached: your three PDF reports (Fix Actions, Executive Summary and "
+            "Full Report) and a data ZIP with the machine-readable exports "
+            "(JSON, Markdown, CSV) and the HTML reports."
+        )
+    else:
+        note = "Your report files are available through the links below."
+    if expiry_date:
+        note += f" The download links expire on {expiry_date}."
+    return note
+
+
+def _guarded_ragnarok_gate(objects: list[Any], *, tier: str, tenant_id: str | None) -> list[str]:
+    """Run the F6.1 bundle gate fail-closed: any error (even the import) is a blocker."""
+    try:
+        from src.reports.ragnarok_release_gate import ragnarok_bundle_blockers
+
+        return ragnarok_bundle_blockers(objects, tier=tier, tenant_id=tenant_id)
+    except Exception as exc:  # noqa: BLE001 — a gate that cannot run is a gate that fails
+        logger.warning(
+            "ragnarok_release_gate_errored",
+            extra={"event": "ragnarok_release_gate_errored", "error_type": type(exc).__name__},
+        )
+        return [f"GATE-ERROR: ragnarok_gate: {type(exc).__name__}"]
+
+
+async def _send_bundle_email_safe(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    scan_id: str,
+    report_id: str,
+    tier: str,
+    release_status: str,
+    report_data: Any,
+) -> None:
+    """R-02 §5.2 — send the bundle-ready email once, after a successful render.
+
+    Fires only for a ``ready``/``draft`` bundle (the files exist + are downloadable);
+    logs ``report_email_skipped_generation_failed`` and sends nothing on failure.
+    Recipient is ``Scan.email`` (skips the unknown/placeholder + invalid addresses).
+    Idempotent per (scan, bundle) via a ``Scan.options`` flag so a re-render never
+    re-sends. NEVER raises — email problems must not break report generation.
+    """
+    from datetime import UTC, datetime
+
+    try:
+        # F6.3 — the 'is ready' email fires ONLY for a released bundle. A draft
+        # (honest-draft) or a gate-failed report is never emailed as finished.
+        if release_status != "ready":
+            logger.info(
+                "report_email_skipped_generation_failed",
+                extra={
+                    "event": "report_email_skipped_generation_failed",
+                    "scan_id": scan_id,
+                    "release_status": release_status,
+                },
+            )
+            return
+        from sqlalchemy import String as _String
+        from sqlalchemy import cast as _cast
+
+        from src.db.models import Report as _Report
+        from src.db.models import Scan as _Scan
+        from src.notifications.resend import notify_report_bundle_ready
+
+        scan = (
+            await session.execute(
+                select(_Scan).where(
+                    _cast(_Scan.id, _String) == scan_id,
+                    _cast(_Scan.tenant_id, _String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if scan is None:
+            return
+        recipient = (getattr(scan, "email", "") or "").strip()
+        if not recipient or "@" not in recipient or recipient.lower() == "unknown@argus.local":
+            return
+
+        report = (
+            await session.execute(select(_Report).where(cast(_Report.id, String) == report_id))
+        ).scalar_one_or_none()
+        meta = getattr(report, "report_metadata", None) or {}
+        # F1.7 — operator-generated bundles (admin generate-all / off-tier regenerate)
+        # carry report_metadata.operator=true and must NEVER email the scan owner
+        # unless the operator explicitly opted in via notify_customer=true.
+        if meta.get("operator") and not meta.get("notify_customer"):
+            logger.info(
+                "report_email_skipped_operator_report",
+                extra={"event": "report_email_skipped_operator_report", "scan_id": scan_id},
+            )
+            return
+
+        from src.reports.bundle_enqueue import report_tier_for_scan as _entitled_tier
+
+        entitled = _entitled_tier(scan)
+
+        # F6.3 / REAL-PIPE-12 — email only the scan's OWN tier bundle. A report row for
+        # another tier (operator render) never emails the owner a report the tier gate
+        # would refuse.
+        if entitled is not None and str(tier).lower() != str(entitled).lower():
+            logger.info(
+                "report_email_skipped_off_tier",
+                extra={
+                    "event": "report_email_skipped_off_tier",
+                    "scan_id": scan_id,
+                    "rendered_tier": str(tier).lower(),
+                    "entitled_tier": str(entitled).lower(),
+                },
+            )
+            return
+
+        # F6.3 / REAL-PIPE-12 — the owner is emailed only for the post-scan bundle
+        # (bundle_enqueue sets source=post_scan_complete), not for an ad-hoc
+        # single-report generation, unless an operator opted in with notify_customer.
+        if meta.get("source") != "post_scan_complete" and not meta.get("notify_customer"):
+            logger.info(
+                "report_email_skipped_not_post_scan",
+                extra={"event": "report_email_skipped_not_post_scan", "scan_id": scan_id},
+            )
+            return
+
+        bundle_id = str(meta.get("bundle_id") or report_id)
+        # F6.3 — three-state delivery marker keyed on (scan, bundle).
+        email_key = f"report-email:{scan_id}:{bundle_id}"
+        opts = dict(getattr(scan, "options", None) or {})
+        marker = opts.get(email_key)
+        if isinstance(marker, dict):
+            state = marker.get("state")
+            if state == "sent":
+                return  # already delivered for this bundle (idempotent)
+            if state == "sending":
+                # In flight elsewhere; retry only if stale (> 15 min) — else back off.
+                ts = str(marker.get("at") or "")
+                try:
+                    started = datetime.fromisoformat(ts)
+                    if started.tzinfo is None:
+                        started = started.replace(tzinfo=UTC)
+                    age = (datetime.now(UTC) - started).total_seconds()
+                except ValueError:
+                    age = 1e9
+                if age < 900:
+                    return
+        elif marker:
+            return  # legacy boolean flag → already sent
+
+        # F6.3 — require the complete nine-file stored bundle before emailing.
+        stored_count = (
+            await session.execute(
+                select(func.count())
+                .select_from(ReportObject)
+                .where(
+                    cast(ReportObject.report_id, String) == report_id,
+                    cast(ReportObject.tenant_id, String) == tenant_id,
+                    ReportObject.format.in_(("pdf", "html", "json", "md", "csv")),
+                )
+            )
+        ).scalar_one()
+        if int(stored_count or 0) < 9:
+            logger.warning(
+                "report_email_skipped_incomplete_bundle",
+                extra={
+                    "event": "report_email_skipped_incomplete_bundle",
+                    "scan_id": scan_id,
+                    "stored_count": int(stored_count or 0),
+                },
+            )
+            return
+
+        summary = getattr(report_data, "summary", None)
+        counts = {
+            k: int(getattr(summary, k, 0) or 0)
+            for k in ("critical", "high", "medium", "low", "info")
+        }
+        domain = str(getattr(report_data, "target", "") or getattr(scan, "target_url", "") or "")
+
+        # F6.3 — mark 'sending' (committed BEFORE dispatch) so a concurrent call backs
+        # off, but DO NOT mark 'sent' yet: a provider failure must leave the marker
+        # retryable (REAL-PIPE-08), not permanently suppress the only delivery.
+        opts[email_key] = {"state": "sending", "at": datetime.now(UTC).isoformat()}
+        scan.options = opts
+        await session.commit()
+
+        report_date = ""
+        if report is not None and getattr(report, "created_at", None) is not None:
+            report_date = report.created_at.date().isoformat()
+        from src.reports.ragnarok_context import build_ragnarok_context
+
+        email_ctx = await build_ragnarok_context(
+            session,
+            scan=scan,
+            report=report,
+            report_data=report_data,
+            tier=tier,
+            scan_id=scan_id,
+        )
+
+        # F1.3 — serve the bytes rendered ONCE at pipeline time: package the stored
+        # ReportObject blobs. Re-render only when the stored set is incomplete (old
+        # scans). The entitled-tier gate (never email a higher tier's content) is
+        # applied to both paths — the stored path guards here, the render path guards
+        # inside _build_bundle_email_attachments.
+        attachments: list[dict[str, str]] | None = None
+        if getattr(settings, "report_email_attachments_enabled", True):
+            cap = int(
+                getattr(
+                    settings,
+                    "report_email_attachment_max_bytes",
+                    _REPORT_EMAIL_ATTACHMENT_CAP_BYTES,
+                )
+            )
+            attachments = await _stored_bundle_email_attachments(
+                session,
+                report_id=report_id,
+                tenant_id=tenant_id,
+                context=email_ctx,
+                cap=cap,
+            )
+        if attachments is None:
+            attachments = _build_bundle_email_attachments(
+                report_data,
+                tier=tier,
+                domain=domain,
+                date=report_date,
+                entitled_tier=entitled,
+                context=email_ctx,
+            )
+
+        # F6.4 — signed, 7-day document links + a deep link to the results page; F6.5 —
+        # one sentence on what is attached / behind the links, and the expiry date.
+        links, expiry_date = _bundle_email_links(scan_id=scan_id)
+        attachment_note = _bundle_email_attachment_note(attachments, expiry_date=expiry_date)
+
+        ok, message_id = await notify_report_bundle_ready(
+            to_email=recipient,
+            tier=tier,
+            domain=domain,
+            client=email_ctx.get("clientName") or domain,
+            scan_id=scan_id,
+            report_id=report_id,
+            counts=counts,
+            attachments=attachments,
+            links=links,
+            attachment_note=attachment_note,
+            idempotency_key=email_key,
+        )
+
+        # F6.3 / REAL-PIPE-08 — commit 'sent' + provider id ONLY on success; on failure
+        # clear the marker so a Celery retry (with backoff) can resend.
+        fresh = (
+            await session.execute(
+                select(_Scan).where(
+                    _cast(_Scan.id, _String) == scan_id,
+                    _cast(_Scan.tenant_id, _String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if fresh is not None:
+            opts2 = dict(getattr(fresh, "options", None) or {})
+            if ok:
+                opts2[email_key] = {
+                    "state": "sent",
+                    "at": datetime.now(UTC).isoformat(),
+                    "message_id": message_id,
+                }
+            else:
+                opts2.pop(email_key, None)
+                logger.warning(
+                    "report_bundle_email_failed",
+                    extra={
+                        "event": "report_bundle_email_failed",
+                        "scan_id": scan_id,
+                        "retryable": True,
+                    },
+                )
+            fresh.options = opts2
+            await session.commit()
+    except Exception:  # noqa: BLE001 — email is fire-and-forget; never break the pipeline
+        logger.warning(
+            "report_bundle_email_failed",
+            extra={"event": "report_bundle_email_failed", "scan_id": scan_id},
+        )
 
 
 async def run_generate_report_pipeline(
@@ -1658,6 +2337,30 @@ async def run_generate_report_pipeline(
             upload,
         )
 
+        # F1.2 (rule 2) — render the nine-file Ragnarøk customer bundle ONCE and
+        # store it as (format, document) objects so downloads serve stored bytes.
+        # Additive + fail-soft here; F6 will make the nine-pair completeness a
+        # fail-closed release gate.
+        ragnarok_bundle_meta = await _rgp_store_ragnarok_bundle(
+            session,
+            built=built,
+            report=report,
+            report_data=report_data,
+            report_id=report_id,
+            scan_id=scan_id,
+            tenant_id=tenant_id,
+            tier_str=tier_str,
+        )
+        logger.info(
+            "ragnarok_bundle_stored",
+            extra={
+                "event": "ragnarok_bundle_stored",
+                "report_id": report_id,
+                "tier": tier_str,
+                "stored_pairs": len(ragnarok_bundle_meta.get("pairs") or []),
+            },
+        )
+
         # R7 — canonical immutable snapshot: emit JSON/MD/XML(/PDF) companion
         # artifacts rendered from ONE ReportDocumentV1. Additive + fail-soft:
         # never breaks the standard tier outputs above (opt-in via flag).
@@ -1743,7 +2446,37 @@ async def run_generate_report_pipeline(
         # is still available for review rather than thrown away.
         release_status = "ready"
         release_error: str | None = None
-        if tier_str == "valhalla":
+
+        # F6.1 — fail-closed Ragnarøk release gate, EVERY tier (REAL-PIPE-11 /
+        # EXP-PIPE-02). Inspect the exact nine bundle bytes just stored: nine-file
+        # completeness, JSON schema validity, cross-format parity, tier-leak /
+        # forbidden-string scan, three PDFs ≥ 2 pages. Any blocker marks the report
+        # ``failed`` (operator alert) and suppresses the email — unlike the Valhalla
+        # honest-draft gate below, a bundle the pipeline cannot certify is never
+        # released to the customer (rule 3). Always computed + logged; only *enforced*
+        # when ``ragnarok_release_gate_enabled`` (default on) so a new environment can
+        # observe the gate before it fails closed.
+        rgn_objects = ragnarok_bundle_meta.get("objects") or []
+        rgn_blockers = _guarded_ragnarok_gate(rgn_objects, tier=tier_str, tenant_id=tenant_id)
+        if rgn_blockers:
+            logger.error(
+                "ragnarok_release_gate_failed",
+                extra={
+                    "event": "ragnarok_release_gate_failed",
+                    "report_id": report_id,
+                    "tenant_id": tenant_id,
+                    "scan_id": scan_id,
+                    "tier": tier_str,
+                    "enforced": bool(settings.ragnarok_release_gate_enabled),
+                    "blockers": rgn_blockers,
+                    "blockers_n": len(rgn_blockers),
+                },
+            )
+            if settings.ragnarok_release_gate_enabled:
+                release_status = "failed"
+                release_error = ("ragnarok_gate: " + "; ".join(rgn_blockers))[:4000]
+
+        if tier_str == "valhalla" and release_status != "failed":
             # RC-15 — a real AI-section failure (not a no-LLM skip) blocks the release
             # when mandatory LLM remediation is expected.
             _ai_fail = any(
@@ -1805,8 +2538,21 @@ async def run_generate_report_pipeline(
         )
         await session.commit()
 
+        # R-02 §5.2 — fire the bundle-ready email HERE (after every file is stored and
+        # the gates have run), not at scan completion, so the emailed links resolve.
+        await _send_bundle_email_safe(
+            session,
+            tenant_id=tenant_id,
+            scan_id=scan_id,
+            report_id=report_id,
+            tier=tier_str,
+            release_status=release_status,
+            report_data=report_data,
+        )
+
         completed: dict[str, Any] = {
-            "status": "completed" if release_status == "ready" else "draft",
+            # ready→completed; a Valhalla honest-draft→draft; an F6 gate failure→failed.
+            "status": "completed" if release_status == "ready" else release_status,
             "report_id": report_id,
             "generation_status": release_status,
             "formats": list(generated.keys()),

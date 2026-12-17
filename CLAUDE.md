@@ -93,11 +93,11 @@ Tasks are routed to dedicated Celery queues; workers are split by concern in `do
 | Worker | Queue(s) | Concurrency |
 |--------|----------|-------------|
 | `worker-scans` | `argus.scans` | 3 |
-| `worker-general` | `argus.tools`, `argus.recon`, `argus.exploitation`, `argus.default` | 2 |
+| `worker-general` | `argus.tools`, `argus.recon`, `argus.exploitation`, `argus.darkweb`, `argus.default` | 2 |
 | `worker-reports` | `argus.reports` | 1 |
 | `worker-intruder` | `argus.intruder.highvol` | 2 |
 
-Queues `argus.intel` and `argus.notifications` are consumed by the beat process for scheduled housekeeping (EPSS/KEV refresh, DLQ replay, metrics). The complete routing table is defined in `backend/src/celery_app.py` `task_routes` (11 queues total).
+Queues `argus.intel` and `argus.notifications` are consumed by the beat process for scheduled housekeeping (EPSS/KEV refresh, DLQ replay, metrics). The `argus.darkweb` queue carries Dark Web Monitoring sweeps (flag-gated, off by default) and is consumed by `worker-general`. The complete routing table is defined in `backend/src/celery_app.py` `task_routes` (12 queues total).
 
 The Celery app is defined in `backend/src/celery_app.py`. Scheduled tasks (daily EPSS/KEV refresh, DLQ sweep) use celery-redbeat with schedule hydrated from DB on beat startup.
 

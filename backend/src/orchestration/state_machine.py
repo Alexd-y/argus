@@ -47,7 +47,6 @@ from src.mcp.services.notifications import (
     NotificationEvent,
     NotificationSeverity,
 )
-from src.notifications.resend import notify_report_ready
 from src.orchestration.adaptive_phase import adaptive_coverage_snapshot
 from src.orchestration.aggressive_exploit_tools import (
     maybe_run_aggressive_exploit_tools,
@@ -158,7 +157,9 @@ from src.recon.vulnerability_analysis.finding_stable_id import (
     compute_stable_finding_id,
 )
 from src.reports.bundle_enqueue import (
+    DEFAULT_REPORT_TIER,
     enqueue_generate_all_bundle,
+    report_tier_for_scan,
     schedule_generate_all_reports_task_safe,
 )
 from src.reports.evidence_materializer import (
@@ -960,11 +961,25 @@ async def _persist_report_and_findings(
     if not technologies and recon_out:
         technologies = list(recon_out.assets)[:20]
 
+    # Tier of the base/finalize report must equal the scan's own tier
+    # (quick→midgard, light→asgard, deep→valhalla). Leaving it at the model
+    # default (``midgard``) made a light/deep scan carry a stray cross-tier
+    # midgard row that the customer tier-gate then 403s — acceptance #1 wants
+    # exactly the scan's own tier and no other-tier rows. The bundle rows
+    # (``enqueue_generate_all_bundle``) already set this; this is the anchor row.
+    from src.db.models import Scan as _ScanModel
+
+    _scan_row = (
+        await session.execute(select(_ScanModel).where(_ScanModel.id == scan_id).limit(1))
+    ).scalar_one_or_none()
+    base_tier = report_tier_for_scan(_scan_row) if _scan_row is not None else DEFAULT_REPORT_TIER
+
     report = Report(
         id=report_id,
         tenant_id=tenant_id,
         scan_id=scan_id,
         target=target,
+        tier=base_tier,
         summary={
             **summary.model_dump(),
             "ai_insights": report_dict.get("ai_insights") or [],
@@ -972,6 +987,10 @@ async def _persist_report_and_findings(
             "wstg": report_dict.get("wstg"),
         },
         technologies=technologies if technologies else None,
+        # F1.5 — the finalize "anchor" row holds the scan's summary/findings but is
+        # not a customer deliverable; tag it so listings and selection skip it and
+        # prefer the generate-all bundle row(s).
+        report_metadata={"role": "anchor"},
     )
     session.add(report)
     await session.flush()
@@ -1896,6 +1915,7 @@ async def _dispatch_phase_recon(
         from src.orchestration.handlers import (
             build_stage1_anomalies,
             build_stage1_recon_results,
+            build_stage1_subdomain_tests,
             build_stage1_tech_profile,
         )
         from src.recon.stage1_storage import upload_stage1_json_objects
@@ -1907,6 +1927,9 @@ async def _dispatch_phase_recon(
                 "recon_results.json": build_stage1_recon_results(_domain, recon_out),
                 "tech_profile.json": build_stage1_tech_profile(recon_out),
                 "anomalies_structured.json": build_stage1_anomalies(recon_out),
+                # REAL-VAL-07 / F7-E2b — per-subdomain web-probe results (host → headers);
+                # the report reads this back as the "web-tested" signal.
+                "security_headers_subdomains.json": build_stage1_subdomain_tests(recon_out),
             },
         )
     except Exception:  # noqa: BLE001 - artifact persistence must never break the scan
@@ -2937,20 +2960,11 @@ async def _finalize_scan(
             extra={"scan_id": scan_id, "error": str(_notify_exc)},
         )
 
-    # Block 4.7: send the customer "report ready" email via Resend
-    # (fire-and-forget; gated on RESEND_API_KEY, never breaks completion).
-    try:
-        _recipient = (
-            await session.execute(select(Scan.email).where(cast(Scan.id, String) == scan_id))
-        ).scalar_one_or_none()
-        if _recipient:
-            await notify_report_ready(to_email=_recipient, target=target, scan_id=scan_id)
-    except Exception as _mail_exc:  # noqa: BLE001 — email must never break scan completion
-        logger.warning(
-            "report_ready_email_failed",
-            extra={"scan_id": scan_id, "error": str(_mail_exc)},
-        )
-
+    # R-02 §5.2: the customer "report ready" email is NO LONGER sent here. Firing at
+    # scan completion raced the asynchronous bundle render (enqueued just below), so
+    # the link could open an empty page. It now fires from report_pipeline's
+    # bundle-completion hook (_send_bundle_email_safe), after every file is stored
+    # and the gates have run, with the three document links.
     await _update_scan_phase_status(session, scan_id, "complete", "completed", 100)
     await _record_event(
         session,

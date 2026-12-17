@@ -27,7 +27,10 @@ from src.intel.dark_web.contracts import (
     DarkWebSelector,
     selector_hash,
 )
-from src.intel.dark_web.redaction import build_redacted_summary
+from src.intel.dark_web.redaction import (
+    build_redacted_summary,
+    extract_credential_meta,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +39,35 @@ _SEV_TO_TIER_FLOOR = {"critical": 2, "high": 2}
 
 def _sha256(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def _credential_meta(rec: DarkWebRawRecord) -> dict[str, str]:
+    """Resolve report-safe ``masked_identity`` / ``secret_kind`` / ``algorithm``.
+
+    A collector that KNOWS the identity/secret form supplies it in ``rec.extra``
+    (``masked_identity`` / ``secret_kind`` / ``algorithm``); that is authoritative
+    and used verbatim. When a collector supplies nothing, we fall back to parsing
+    the already-masked ``content`` (defence-in-depth; collectors mask before
+    building the record, so this never sees raw PII in practice). No secret VALUE
+    is ever stored — only the identity (masked) and the secret's form.
+    """
+
+    extra = rec.extra if isinstance(rec.extra, dict) else {}
+    masked_identity = str(extra.get("masked_identity") or "").strip()
+    secret_kind = str(extra.get("secret_kind") or "").strip().lower()
+    algorithm = str(extra.get("algorithm") or "").strip()
+
+    if not (masked_identity or secret_kind):
+        fallback = extract_credential_meta(rec.content)
+        masked_identity = masked_identity or fallback["masked_identity"]
+        secret_kind = secret_kind or fallback["secret_kind"]
+        algorithm = algorithm or fallback["algorithm"]
+
+    return {
+        "masked_identity": masked_identity[:256],
+        "secret_kind": secret_kind[:32],
+        "algorithm": algorithm[:32],
+    }
 
 
 def build_observations_from_raw(
@@ -66,6 +98,7 @@ def build_observations_from_raw(
             summary = build_redacted_summary(
                 rec.content, prefix=f"[{c.exposure_type.value}/{rec.source_network.value}]"
             )
+            meta = _credential_meta(rec)
             out.append(
                 DarkWebObservation(
                     selector_kind=selector.kind,
@@ -80,11 +113,21 @@ def build_observations_from_raw(
                     observed_at=rec.observed_at,
                     raw_sha256=raw_sha,
                     redacted_summary=summary,
+                    masked_identity=meta["masked_identity"],
+                    secret_kind=meta["secret_kind"],
+                    algorithm=meta["algorithm"],
                     collector=rec.collector,
                     provenance={
                         "source_ref": rec.source_ref,
                         "collector": rec.collector,
                         "selector_kind": selector.kind.value,
+                        # Mirror the report-safe credential meta so a DB round-trip
+                        # that reconstructs the observation from the provenance JSON
+                        # (data_collector._collect_dark_web_summary) preserves it
+                        # WITHOUT a dedicated column / migration (F3-E3).
+                        "masked_identity": meta["masked_identity"],
+                        "secret_kind": meta["secret_kind"],
+                        "algorithm": meta["algorithm"],
                     },
                 )
             )

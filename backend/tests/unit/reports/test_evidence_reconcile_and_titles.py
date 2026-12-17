@@ -85,9 +85,8 @@ class TestReconcileFindingEvidenceView:
 
 class TestHumanizeFindingTitle:
     def test_whatweb_plugin_token(self) -> None:
-        assert (
-            humanize_finding_title("WHATWEB_PLUGIN finding") == "Technology fingerprint (WhatWeb)"
-        )
+        # F7.2 / REAL-MID-09 — the tool name never appears in a customer-facing title.
+        assert humanize_finding_title("WHATWEB_PLUGIN finding") == "Technology fingerprint"
 
     def test_tls_probe_token_preserves_locator_suffix(self) -> None:
         assert (

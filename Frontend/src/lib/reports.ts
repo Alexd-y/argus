@@ -4,6 +4,81 @@
 
 import { apiFetch, apiUrl } from "./api";
 import type { Report } from "./types";
+import type { ScanTier } from "./scan-tiers";
+
+/**
+ * Ragnarøk report suite (§1 / §5.1): every tier delivers the same three
+ * human-facing documents. ``fix_actions`` and ``executive_summary`` are rendered
+ * on demand; the machine formats always use ``full_report``.
+ */
+export type ReportDocument = "fix_actions" | "executive_summary" | "full_report";
+
+export interface ReportDocumentCard {
+  readonly id: ReportDocument;
+  readonly title: string;
+  /** One-line description of what the document is (no fabricated page counts —
+   * the real page count depends on findings and is only known after render). */
+  readonly description: string;
+}
+
+export const REPORT_DOCUMENT_CARDS: readonly ReportDocumentCard[] = [
+  {
+    id: "fix_actions",
+    title: "Fix Actions",
+    description: "One card per finding in severity order, with how to fix and validate.",
+  },
+  {
+    id: "executive_summary",
+    title: "Executive Summary",
+    description: "The short, shareable overview: exposure level, top weaknesses, fix plan.",
+  },
+  {
+    id: "full_report",
+    title: "Full Report",
+    description: "The complete assessment: findings, target intelligence, appendices.",
+  },
+] as const;
+
+/** Customer scan tier → Ragnarøk report tier (§0.1): free→midgard, standard→asgard, premium→valhalla. */
+export function reportTierForScanTier(tier: ScanTier): "midgard" | "asgard" | "valhalla" {
+  if (tier === "premium") return "valhalla";
+  if (tier === "standard") return "asgard";
+  return "midgard";
+}
+
+/**
+ * Scan-scoped download URL for one document in one format (§5.1). Routes through
+ * the Next proxy (`/api/scans/:id/report`), which forwards auth + tenant to the
+ * backend and enforces the tier gate. `document` is required for pdf/html.
+ */
+export function getScanDocumentDownloadUrl(
+  scanId: string,
+  opts: { document: ReportDocument; format: "pdf" | "html"; tier: ScanTier },
+): string {
+  const params = new URLSearchParams({
+    format: opts.format,
+    document: opts.document,
+    tier: reportTierForScanTier(opts.tier),
+  });
+  return `/api/scans/${encodeURIComponent(scanId)}/report?${params.toString()}`;
+}
+
+/** Scan-scoped machine-export URL (JSON / Markdown / CSV) — one flat file per format. */
+export function getScanDataExportUrl(
+  scanId: string,
+  opts: { format: "json" | "md" | "csv"; tier: ScanTier },
+): string {
+  const params = new URLSearchParams({
+    format: opts.format,
+    tier: reportTierForScanTier(opts.tier),
+  });
+  return `/api/scans/${encodeURIComponent(scanId)}/report?${params.toString()}`;
+}
+
+/** Scan-scoped ZIP of all nine Ragnarøk files (§5.1). */
+export function getScanBundleUrl(scanId: string): string {
+  return `/api/scans/${encodeURIComponent(scanId)}/report/bundle`;
+}
 
 /** useReport: show when /report is opened without ?target= or ?id= */
 export const REPORT_PAGE_REQUIRES_TARGET_OR_ID =

@@ -43,6 +43,46 @@ _MAX_BODY = 512_000
 _FETCH_TIMEOUT = 15.0
 _USER_AGENT = "ArgusReconBot/1.0 (+https://example.invalid/bot)"
 
+# A WAF / bot-challenge HTML body served at /robots.txt is NOT a real robots file;
+# reporting "robots.txt: Found" on it is inventing coverage (REAL-VAL-20).
+_CHALLENGE_BODY_MARKERS = (
+    "vercel security checkpoint",
+    "just a moment",
+    "attention required",
+    "checking your browser",
+    "please enable javascript and cookies",
+    "/cdn-cgi/",
+    "cf-chl",
+    "cf_chl_opt",
+    "ddos protection by",
+    "incapsula incident",
+    "please verify you are a human",
+)
+
+
+def _looks_like_challenge(body: str) -> bool:
+    low = (body or "").lower()
+    return any(m in low for m in _CHALLENGE_BODY_MARKERS)
+
+
+def _is_textual(content_type: str, *, allow_xml: bool = False, allow_html: bool = False) -> bool:
+    ct = (content_type or "").split(";", 1)[0].strip().lower()
+    if ct.startswith("text/plain"):
+        return True
+    if allow_xml and ("xml" in ct):
+        return True
+    return bool(allow_html and ct.startswith("text/html"))
+
+
+def _looks_like_xml(body: str) -> bool:
+    head = (body or "").lstrip()[:200].lower()
+    return head.startswith("<?xml") or "<urlset" in head or "<sitemapindex" in head
+
+
+def _is_security_txt(body: str) -> bool:
+    low = (body or "").lower()
+    return ("contact:" in low) or ("expires:" in low)
+
 
 def _origin_from_url(url: str) -> str | None:
     u = (url or "").strip()
@@ -100,13 +140,13 @@ def _sensitive_hints_from_paths(paths: list[str]) -> list[str]:
     return out
 
 
-async def _fetch_text(client: httpx.AsyncClient, url: str) -> tuple[int, str]:
+async def _fetch_text(client: httpx.AsyncClient, url: str) -> tuple[int, str, str]:
     try:
         r = await client.get(url, follow_redirects=True)
         body = (r.text or "")[:_MAX_BODY]
-        return int(r.status_code), body
+        return int(r.status_code), str(r.headers.get("content-type") or ""), body
     except Exception:
-        return 0, ""
+        return 0, "", ""
 
 
 async def analyze_robots_sitemap_and_sink(
@@ -132,6 +172,10 @@ async def analyze_robots_sitemap_and_sink(
         "allow_count": 0,
         "sitemap_loc_count": 0,
         "sensitive_hints": [],
+        "robots_found": False,
+        "sitemap_found": False,
+        "security_txt_found": False,
+        "blocked_by_waf": False,
     }
     if not origin or not tid or not sid:
         return empty_out
@@ -143,10 +187,10 @@ async def analyze_robots_sitemap_and_sink(
 
     headers = {"User-Agent": _USER_AGENT}
     async with httpx.AsyncClient(timeout=_FETCH_TIMEOUT, headers=headers) as client:
-        rs, robots_body = await _fetch_text(client, robots_url)
-        ss, sm_body = await _fetch_text(client, sitemap_url)
-        sis, sidx_body = await _fetch_text(client, sitemap_index_url)
-        sts, sec_body = await _fetch_text(client, sec_url)
+        rs, robots_ct, robots_body = await _fetch_text(client, robots_url)
+        ss, sitemap_ct, sm_body = await _fetch_text(client, sitemap_url)
+        sis, sidx_ct, sidx_body = await _fetch_text(client, sitemap_index_url)
+        sts, sec_ct, sec_body = await _fetch_text(client, sec_url)
 
     disallow, allow, sm_hints = _parse_robots_rules(robots_body)
     locs = _loc_urls_from_sitemap(sm_body)
@@ -156,15 +200,52 @@ async def analyze_robots_sitemap_and_sink(
     path_samples = list(disallow[:48]) + list(allow[:16])
     sensitive = _sensitive_hints_from_paths(path_samples + [u[:256] for u in locs[:32]])
 
+    # Honest "found" flags — a well-known URL counts as found only on HTTP 200 with
+    # the right content type and a non-challenge body. A WAF / bot-challenge HTML
+    # page served at robots.txt / sitemap.xml is a limitation, not a real artifact.
+    blocked_by_waf = any(
+        _looks_like_challenge(b) for b in (robots_body, sm_body, sidx_body, sec_body)
+    )
+    robots_found = (
+        rs == 200
+        and _is_textual(robots_ct, allow_html=True)
+        and not _looks_like_challenge(robots_body)
+        and bool(disallow or allow or sm_hints)
+    )
+    sitemap_found = (
+        ss == 200
+        and (_is_textual(sitemap_ct, allow_xml=True) or _looks_like_xml(sm_body))
+        and not _looks_like_challenge(sm_body)
+        and (len(locs) > 0 or _looks_like_xml(sm_body))
+    )
+    security_txt_found = (
+        sts == 200
+        and _is_textual(sec_ct, allow_html=False)
+        and not _looks_like_challenge(sec_body)
+        and _is_security_txt(sec_body)
+    )
+    limitation = (
+        "well-known paths returned a WAF/bot-challenge page, not the real file"
+        if blocked_by_waf
+        else ""
+    )
+
     summary: dict[str, Any] = {
         "origin": origin,
         "robots_url": robots_url,
         "robots_http_status": rs,
+        "robots_content_type": robots_ct,
+        "robots_found": robots_found,
         "sitemap_url": sitemap_url,
         "sitemap_http_status": ss,
+        "sitemap_content_type": sitemap_ct,
+        "sitemap_found": sitemap_found,
         "sitemap_index_http_status": sis,
         "security_txt_url": sec_url,
         "security_txt_http_status": sts,
+        "security_txt_found": security_txt_found,
+        "blocked_by_waf": blocked_by_waf,
+        "limitation": limitation,
         "disallow_count": len(disallow),
         "allow_count": len(allow),
         "sitemap_loc_count": len(locs),

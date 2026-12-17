@@ -13,6 +13,7 @@ import { FindingDossier } from "@/components/scan/FindingDossier";
 import { ScanExecutiveHeader } from "@/components/scan/ScanExecutiveHeader";
 import { ServicesSection } from "@/components/scan/ServicesSection";
 import { SubdomainsSection } from "@/components/scan/SubdomainsSection";
+import { ReportDownloads } from "@/components/scan/ReportDownloads";
 
 const FINDINGS_ANCHOR = "findings";
 const LEAKS_ANCHOR = "dark-web";
@@ -250,8 +251,14 @@ export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
         </Reveal>
       )}
 
+      {isUnlocked && !sample && (
+        <Reveal className="pt-2">
+          <ReportDownloads scanId={scan.id} tier={scan.tier} />
+        </Reveal>
+      )}
+
       <Reveal className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-        {isUnlocked && !sample && (
+        {isUnlocked && sample && (
           <a
             href={`/api/scans/${scan.id}/report`}
             download

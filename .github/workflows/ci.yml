@@ -169,6 +169,28 @@ jobs:
           npm ci 2>/dev/null || npm install
           npm audit --audit-level=high
 
+  # Ragnarøk client frontend: type-check, lint and the vitest unit suite
+  # (tier access, the dark-web paywall projection, canonical-payload guards,
+  # tier mapping). Node 22 matches the app's Dockerfile base image.
+  ragnarok-frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ragnarok-frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install deps
+        run: npm ci 2>/dev/null || npm install
+      - name: Type-check
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: npm run test
+
   # ARG-045: Helm chart lint + render gate.
   # Lints all three environment overlays of `infra/helm/argus/`, renders the
   # production overlay (with fake digests for lint mode), and validates the

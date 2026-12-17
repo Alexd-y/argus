@@ -1,0 +1,501 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://svalbard.security/schema/ragnarok-2.1.0.schema.json",
+  "title": "Ragnarok external security assessment export",
+  "description": "Canonical machine schema (schemaVersion 2.1.0), generated from docs/develop/report-design-reference/sample_report.json. The customer-facing report.json reproduces exactly the structure of the sample: every object has a fixed key set (additionalProperties:false) and tier-projected exports emit null (objects) / [] (lists) for fields the tier does not grant. The single documented extension is the top-level `argus` object, which carries ARGUS rendering aids (Target Intelligence, Attack Surface, compliance roll-up, roadmap, hardening, upsell, methodology) and is the ONE place additionalProperties is permitted. Secrets are always redacted.",
+  "type": "object",
+  "required": ["agent", "report", "summary", "frameworks", "findings", "subdomains", "darkWeb"],
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "type": "object",
+      "required": ["name", "schemaVersion", "assessmentType"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "schemaVersion": { "type": "string", "const": "2.1.0" },
+        "assessmentType": { "type": "string" }
+      }
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "title",
+        "assessmentName",
+        "client",
+        "initiatedBy",
+        "startedAt",
+        "completedAt",
+        "durationSeconds",
+        "scope"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string" },
+        "assessmentName": { "type": "string" },
+        "client": {
+          "type": "object",
+          "required": ["name"],
+          "additionalProperties": false,
+          "properties": { "name": { "type": "string" } }
+        },
+        "initiatedBy": { "type": ["string", "null"] },
+        "startedAt": { "type": ["string", "null"] },
+        "completedAt": { "type": ["string", "null"] },
+        "durationSeconds": { "type": ["integer", "null"] },
+        "scope": {
+          "type": "object",
+          "required": ["domain", "hostsAssessed"],
+          "additionalProperties": false,
+          "properties": {
+            "domain": { "type": "string" },
+            "hostsAssessed": { "type": ["integer", "null"] }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "total",
+        "open",
+        "bySeverity",
+        "sourceDerived",
+        "syntheticDemo",
+        "subdomainsDiscovered",
+        "darkWebExposures",
+        "assessmentBasis",
+        "note"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "open": { "type": "integer", "minimum": 0 },
+        "bySeverity": {
+          "type": "object",
+          "required": ["critical", "high", "medium", "low", "info"],
+          "additionalProperties": false,
+          "properties": {
+            "critical": { "type": "integer", "minimum": 0 },
+            "high": { "type": "integer", "minimum": 0 },
+            "medium": { "type": "integer", "minimum": 0 },
+            "low": { "type": "integer", "minimum": 0 },
+            "info": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "sourceDerived": { "type": ["integer", "null"] },
+        "syntheticDemo": { "type": ["integer", "null"] },
+        "subdomainsDiscovered": { "type": ["integer", "null"] },
+        "darkWebExposures": { "type": ["integer", "null"] },
+        "assessmentBasis": { "type": ["string", "null"] },
+        "note": { "type": ["string", "null"] }
+      }
+    },
+    "frameworks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "type", "mappingBasis"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "type": { "type": ["string", "null"] },
+          "mappingBasis": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "subdomains": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["target", "discovered", "method", "hosts"],
+          "additionalProperties": false,
+          "properties": {
+            "target": { "type": ["string", "null"] },
+            "discovered": { "type": ["integer", "null"] },
+            "method": { "type": "array", "items": { "type": "string" } },
+            "hosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["hostname", "ipAddress", "source"],
+                "additionalProperties": false,
+                "properties": {
+                  "hostname": { "type": ["string", "null"] },
+                  "ipAddress": { "type": ["string", "null"] },
+                  "source": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "darkWeb": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["monitored", "query", "exposuresFound", "summary", "exposures"],
+          "additionalProperties": false,
+          "properties": {
+            "monitored": { "type": "boolean" },
+            "query": { "type": ["string", "null"] },
+            "exposuresFound": { "type": ["boolean", "null"] },
+            "summary": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "required": ["accounts", "sources", "plaintext", "hashed"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "accounts": { "type": ["integer", "null"] },
+                    "sources": { "type": ["integer", "null"] },
+                    "plaintext": { "type": ["integer", "null"] },
+                    "hashed": { "type": ["integer", "null"] }
+                  }
+                }
+              ]
+            },
+            "exposures": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "identity",
+                  "identityKind",
+                  "source",
+                  "breachedAt",
+                  "exposed",
+                  "secretKind",
+                  "algorithm",
+                  "secret",
+                  "severity",
+                  "notes"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": { "type": ["string", "null"] },
+                  "identity": { "type": ["string", "null"] },
+                  "identityKind": { "type": ["string", "null"] },
+                  "source": { "type": ["string", "null"] },
+                  "breachedAt": { "type": ["string", "null"] },
+                  "exposed": { "type": "array", "items": { "type": "string" } },
+                  "secretKind": { "type": ["string", "null"] },
+                  "algorithm": { "type": ["string", "null"] },
+                  "secret": { "type": ["string", "null"] },
+                  "severity": { "type": ["string", "null"] },
+                  "notes": { "type": ["string", "null"] }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "argus": {
+      "description": "The single documented extension key: ARGUS rendering aids projected into the document. Consumers written against sample_report.json ignore this object; it is the ONE place additionalProperties is permitted.",
+      "type": ["object", "null"]
+    }
+  },
+  "$defs": {
+    "idName": {
+      "type": "object",
+      "required": ["id", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": ["string", "null"] },
+        "name": { "type": ["string", "null"] }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "id",
+        "ragnarok",
+        "source",
+        "target",
+        "classification",
+        "evidence",
+        "remediation",
+        "assessment",
+        "timestamps",
+        "raw",
+        "metadata"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "ragnarok": {
+          "type": "object",
+          "required": [
+            "title",
+            "weaknessId",
+            "weaknessType",
+            "description",
+            "summary",
+            "severity",
+            "status",
+            "category",
+            "impact",
+            "recommendation",
+            "confidence",
+            "riskScore",
+            "isDuplicate",
+            "duplicateOf",
+            "falsePositiveProbability"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "title": { "type": "string" },
+            "weaknessId": { "type": "string", "pattern": "^RGN-[A-Z]+-[0-9]{4}$" },
+            "weaknessType": {
+              "type": ["string", "null"],
+              "enum": ["exposure", "vulnerability", "security-misconfiguration", null]
+            },
+            "description": { "type": ["string", "null"] },
+            "summary": { "type": ["string", "null"] },
+            "severity": { "type": "string", "enum": ["critical", "high", "medium", "low", "info"] },
+            "status": {
+              "type": ["string", "null"],
+              "enum": ["open", "fixed", "accepted_risk", "false_positive", null]
+            },
+            "category": {
+              "type": ["string", "null"],
+              "enum": [
+                "cloud-security",
+                "dns-domain-security",
+                "email-security",
+                "identity-exposure",
+                "network-exposure",
+                "transport-security",
+                "vulnerability-management",
+                "web-security",
+                null
+              ]
+            },
+            "impact": { "type": ["string", "null"] },
+            "recommendation": { "type": ["string", "null"] },
+            "confidence": {
+              "type": ["string", "null"],
+              "enum": ["high", "medium", "low", null]
+            },
+            "riskScore": { "type": "number", "minimum": 0, "maximum": 10 },
+            "isDuplicate": { "type": ["boolean", "null"] },
+            "duplicateOf": { "type": ["string", "null"] },
+            "falsePositiveProbability": { "type": ["number", "null"] }
+          }
+        },
+        "source": {
+          "type": "object",
+          "required": ["id", "name", "type", "provider", "version", "findingId", "scanId"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": ["string", "null"] },
+            "name": { "type": ["string", "null"] },
+            "type": { "type": ["string", "null"] },
+            "provider": { "type": ["string", "null"] },
+            "version": { "type": ["string", "null"] },
+            "findingId": { "type": ["string", "null"] },
+            "scanId": { "type": ["string", "null"] }
+          }
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "assetId",
+            "host",
+            "hostname",
+            "ipAddress",
+            "port",
+            "protocol",
+            "scheme",
+            "url",
+            "path",
+            "resource"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "assetId": { "type": ["string", "null"] },
+            "host": { "type": ["string", "null"] },
+            "hostname": { "type": ["string", "null"] },
+            "ipAddress": { "type": ["string", "null"] },
+            "port": { "type": ["integer", "string", "null"] },
+            "protocol": { "type": ["string", "null"] },
+            "scheme": { "type": ["string", "null"] },
+            "url": { "type": ["string", "null"] },
+            "path": { "type": ["string", "null"] },
+            "resource": { "type": ["string", "null"] }
+          }
+        },
+        "classification": {
+          "type": "object",
+          "required": ["owasp", "cwe", "wasc", "cve", "tags", "frameworkMappings", "impactTypes"],
+          "additionalProperties": false,
+          "properties": {
+            "owasp": { "type": "array", "items": { "$ref": "#/$defs/idName" } },
+            "cwe": { "type": "array", "items": { "$ref": "#/$defs/idName" } },
+            "wasc": { "type": "array", "items": { "$ref": "#/$defs/idName" } },
+            "cve": { "type": "array", "items": { "$ref": "#/$defs/idName" } },
+            "tags": { "type": "array", "items": { "type": "string" } },
+            "frameworkMappings": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "required": ["iso27001", "soc2"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "iso27001": { "type": "array", "items": { "$ref": "#/$defs/idName" } },
+                    "soc2": { "type": "array", "items": { "$ref": "#/$defs/idName" } }
+                  }
+                }
+              ]
+            },
+            "impactTypes": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "evidence": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": [
+                "summary",
+                "matcher",
+                "matchedAt",
+                "parameter",
+                "extractedResults",
+                "http",
+                "assessmentMethod"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "summary": { "type": ["string", "null"] },
+                "matcher": { "type": ["string", "null"] },
+                "matchedAt": { "type": ["string", "null"] },
+                "parameter": { "type": ["string", "null"] },
+                "extractedResults": { "type": "array", "items": { "type": "string" } },
+                "http": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["title", "request", "response", "timestamp"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "title": { "type": ["string", "null"] },
+                      "request": { "type": ["string", "null"] },
+                      "response": { "type": ["string", "null"] },
+                      "timestamp": { "type": ["string", "null"] }
+                    }
+                  }
+                },
+                "assessmentMethod": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          ]
+        },
+        "remediation": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": [
+                "solution",
+                "steps",
+                "suggestedOwner",
+                "validation",
+                "priorityRationale",
+                "references"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "solution": { "type": ["string", "null"] },
+                "steps": { "type": "array", "items": { "type": "string" } },
+                "suggestedOwner": { "type": ["string", "null"] },
+                "validation": { "type": ["string", "null"] },
+                "priorityRationale": { "type": ["string", "null"] },
+                "references": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["title", "url"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "title": { "type": ["string", "null"] },
+                      "url": { "type": ["string", "null"] }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "assessment": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": [
+                "findingType",
+                "complianceConclusion",
+                "auditorNote",
+                "managementResponse",
+                "riskAcceptance"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "findingType": { "type": ["string", "null"] },
+                "complianceConclusion": { "type": ["string", "null"] },
+                "auditorNote": { "type": ["string", "null"] },
+                "managementResponse": { "type": ["string", "null"] },
+                "riskAcceptance": { "type": ["string", "null"] }
+              }
+            }
+          ]
+        },
+        "timestamps": {
+          "type": "object",
+          "required": ["firstSeenAt", "lastSeenAt", "createdAt", "updatedAt", "resolvedAt"],
+          "additionalProperties": false,
+          "properties": {
+            "firstSeenAt": { "type": ["string", "null"] },
+            "lastSeenAt": { "type": ["string", "null"] },
+            "createdAt": { "type": ["string", "null"] },
+            "updatedAt": { "type": ["string", "null"] },
+            "resolvedAt": { "type": ["string", "null"] }
+          }
+        },
+        "raw": { "type": ["object", "null"] },
+        "metadata": {
+          "type": "object",
+          "required": ["schemaVersion", "normalizedBy", "synthetic", "labels"],
+          "additionalProperties": false,
+          "properties": {
+            "schemaVersion": { "type": ["string", "null"] },
+            "normalizedBy": { "type": ["string", "null"] },
+            "synthetic": { "type": ["boolean", "null"] },
+            "labels": {
+              "type": "object",
+              "required": ["controlAssessment", "iso27001", "soc2"],
+              "additionalProperties": false,
+              "properties": {
+                "controlAssessment": { "type": ["boolean", "null"] },
+                "iso27001": { "type": ["boolean", "null"] },
+                "soc2": { "type": ["boolean", "null"] }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

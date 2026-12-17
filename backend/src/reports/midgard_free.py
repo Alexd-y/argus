@@ -37,6 +37,7 @@ is structural rather than asserted after the fact.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -141,11 +142,21 @@ def finding_inventory(findings: list[Finding]) -> list[dict[str, Any]]:
 # finding's CWE + title. ``Finding`` carries no remediation field, so a teaser
 # "Recommended fix" is only shown when the finding matches one of these
 # non-exploit, config-hardening recipes. Order matters: first match wins.
-_SAFE_FIX_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
-    # (cwe substrings, title keyword substrings, fix text)
+#
+# TIER-MID-03 — each rule is (cwe_numbers, title_keywords, cwe_required, fix).
+# For the unambiguous rules (DMARC/DNSSEC/SPF/HSTS/CSP) a title keyword alone is a
+# safe signal, so ``cwe_required`` is False — the ~90% of production findings that
+# carry no CWE still resolve. Only the generic tls/ssl/cipher/protocol rule keeps
+# ``cwe_required`` True (the keywords are too broad to claim a specific fix without
+# a crypto CWE). CWE comparison is EXACT NUMBER equality, so CWE-16 never matches
+# CWE-160 and a generic CWE never over-claims.
+_CWE_NUM_RE = re.compile(r"(\d{1,6})")
+
+_SAFE_FIX_RULES: tuple[tuple[frozenset[str], tuple[str, ...], bool, str], ...] = (
     (
-        ("cwe-16", "cwe-358"),
+        frozenset({"16", "358"}),
         ("dmarc",),
+        False,
         "Publish an aggregate-reporting address and tighten the policy once "
         "reports are clean, e.g. `v=DMARC1; p=none; rua=mailto:dmarc@<domain>; "
         "fo=1`. Review aggregate reports for 2–4 weeks, confirm every "
@@ -153,53 +164,69 @@ _SAFE_FIX_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
         "`p=quarantine` and ultimately `p=reject`.",
     ),
     (
-        ("cwe-350", "cwe-349"),
+        frozenset({"350", "349"}),
         ("dnssec",),
+        False,
         "Enable DNSSEC at the authoritative DNS provider and publish the "
         "resulting DS record at the registrar so resolvers can validate the "
         "zone. Verify the chain of trust afterwards (e.g. with a DNSSEC "
         "analyzer) before relying on it.",
     ),
     (
-        ("cwe-693", "cwe-16", "cwe-1021"),
+        frozenset({"693", "16", "1021"}),
         ("spf",),
+        False,
         "Publish a single SPF record that authorises exactly the hosts that "
         "send mail for the domain and terminate it with `~all` (soft-fail) or "
         "`-all` (hard-fail) once the sender list is confirmed.",
     ),
     (
-        ("cwe-693", "cwe-16"),
+        frozenset({"693", "16"}),
         ("hsts", "strict-transport"),
+        False,
         "Add `Strict-Transport-Security: max-age=31536000; includeSubDomains` "
         "to every HTTPS response; add `preload` only once every subdomain is "
         "HTTPS-ready and you intend to commit to the preload list.",
     ),
     (
-        ("cwe-693", "cwe-1021", "cwe-16"),
+        frozenset({"693", "1021", "16"}),
         ("content-security-policy", "csp"),
+        False,
         "Deploy a Content-Security-Policy that pins the allowed script/style "
         "origins; start in `Content-Security-Policy-Report-Only` mode, review "
         "the reports, then enforce.",
     ),
     (
-        ("cwe-310", "cwe-326", "cwe-327"),
+        frozenset({"310", "326", "327"}),
         ("tls", "ssl", "cipher", "protocol"),
+        True,
         "Disable legacy TLS 1.0/1.1 and weak ciphers, serve only TLS 1.2+ with "
         "an ECDHE/AEAD cipher suite, and keep the certificate chain current.",
     ),
 )
 
 
+def _cwe_num(f: Finding) -> str | None:
+    """Bare CWE number (``'16'``) from ``CWE-16`` / ``16`` / ``cwe_16``; else None."""
+    raw = getattr(f, "cwe", None)
+    if not raw:
+        return None
+    m = _CWE_NUM_RE.search(str(raw))
+    return m.group(1) if m else None
+
+
 def _safe_fix_for(f: Finding) -> str | None:
-    cwe = (getattr(f, "cwe", None) or "").lower()
+    cwe_num = _cwe_num(f)
     title = (getattr(f, "title", None) or "").lower()
-    for cwes, keywords, fix in _SAFE_FIX_RULES:
-        cwe_hit = any(c in cwe for c in cwes) if cwes else False
-        kw_hit = any(k in title for k in keywords) if keywords else False
-        # A keyword hit is the strong signal; CWE alone is too broad to claim a
-        # specific config fix, so we require the title keyword to match.
-        if kw_hit and (cwe_hit or not cwes):
-            return fix
+    for cwe_numbers, keywords, cwe_required, fix in _SAFE_FIX_RULES:
+        if not any(k in title for k in keywords):
+            continue
+        cwe_hit = cwe_num is not None and cwe_num in cwe_numbers
+        # The generic tls/ssl rule needs a crypto CWE to confirm; the unambiguous
+        # rules accept the title keyword alone (CWE optional).
+        if cwe_required and not cwe_hit:
+            continue
+        return fix
     return None
 
 
@@ -217,36 +244,148 @@ def _is_safe_teaser_candidate(f: Finding) -> bool:
     return bool(_safe_evidence_for(f))
 
 
+# F3.8 / TIER-MID-03 — a teaser's evidence must read as a human observation (a DNS
+# record, a response header, certificate parameters), never a raw scanner token. A
+# duplicated tool token (a nuclei template id, a tool slug, a bare hash) leaking into
+# the one free sample is the defect these patterns close.
+_TOOL_TOKENS: frozenset[str] = frozenset(
+    {
+        "nuclei",
+        "dalfox",
+        "httpx",
+        "whatweb",
+        "testssl",
+        "sslyze",
+        "nmap",
+        "ffuf",
+        "sqlmap",
+        "nikto",
+        "wpscan",
+        "katana",
+        "subfinder",
+        "amass",
+        "spiderfoot",
+        "gowitness",
+        "dnsx",
+        "naabu",
+        "trivy",
+        "semgrep",
+        "gitleaks",
+    }
+)
+#: A bracketed template id / tag as emitted by nuclei et al.: ``[dns-saas]`` ``[info]``.
+_TEMPLATE_TAG_RE = re.compile(r"\[[a-z0-9][a-z0-9:_\-./]*\]")
+#: A multi-segment lowercase slug with >=2 separators, e.g. ``dns-saas-service-detection``.
+_SLUG_TOKEN_RE = re.compile(r"^[a-z0-9]+(?:[-:_/.][a-z0-9]+){2,}$")
+#: A long opaque alnum/base64 run that reads as a hash / token, not a word.
+_HASH_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=]{24,}$")
+
+
+def _is_token_style_evidence(text: str) -> bool:
+    """True when *text* is a raw tool token rather than a human-readable observation.
+
+    Prose (anything with internal whitespace and no scanner signature) is never
+    token-style, so a real sentence like "DMARC record not published" always
+    passes. A nuclei-style bracket tag, a line opening with a scanner name, a
+    multi-segment slug or a bare hash is rejected so it can never become the free
+    teaser's evidence (F3.8).
+    """
+    s = text.strip()
+    if not s:
+        return True
+    low = s.lower()
+    # A bracketed nuclei-style template id / tag anywhere → tool dump.
+    if _TEMPLATE_TAG_RE.search(low):
+        return True
+    # A line that opens with a known scanner name (`nuclei: ...`, `httpx ...`).
+    head = re.split(r"[\s:]+", low, maxsplit=1)[0]
+    if head in _TOOL_TOKENS:
+        return True
+    # Single-token values (no whitespace) that are machine artefacts.
+    if not any(ch.isspace() for ch in s):
+        if low in _TOOL_TOKENS:
+            return True
+        if _SLUG_TOKEN_RE.match(low):
+            return True
+        if _HASH_TOKEN_RE.match(s):
+            return True
+    return False
+
+
 def _safe_evidence_for(f: Finding) -> str:
     """Return a non-intrusive observation suitable as teaser evidence.
 
     Only safe, descriptive fields are considered — never ``proof_of_concept``,
     ``raw_request``/``raw_response``, ``tool_command`` or
     ``verification_command``. The result is a plain observation (a DNS record,
-    a response header, certificate parameters), not an attack.
+    a response header, certificate parameters), not an attack. A token-style
+    value (raw scanner output / template id / hash) is skipped so the free teaser
+    never duplicates a tool token into customer bytes (F3.8).
     """
     for attr in ("observed_impact", "tool_output_excerpt", "description"):
         val = getattr(f, attr, None)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
+        if isinstance(val, str):
+            s = val.strip()
+            if s and not _is_token_style_evidence(s):
+                return s
     return ""
+
+
+def _has_specific_kb_entry(f: Finding) -> bool:
+    """True when the remediation KB has a *specific* recipe for this finding.
+
+    Lazy import keeps midgard_free free of a hard dependency on the mapping layer
+    (and avoids any import cycle). Uses the stored category when present, else the
+    classifier, so the teaser fallback never returns a finding we cannot write a
+    real fix for.
+    """
+    from src.reports import ragnarok_mapping as _rm
+    from src.reports import remediation_kb as _kb
+
+    title = getattr(f, "title", "") or ""
+    category = getattr(f, "category", None) or _rm.category_slug(f)
+    _entry, specific = _kb.lookup(title, cwe=getattr(f, "cwe", None), category=category)
+    return bool(specific)
 
 
 def select_teaser_finding(findings: list[Finding]) -> Finding | None:
     """Deterministically choose the single finding to write up in full.
 
-    1. Prefer a safe configuration candidate (``_is_safe_teaser_candidate``).
-    2. Among candidates, pick the most urgent via ``_priority_key``.
-    3. If no safe candidate exists, fall back to the single most urgent finding
-       overall (its writeup then omits the "Recommended fix").
+    TIER-MID-03 — the teaser is NEVER an ``exploit_demonstrated`` finding (the free
+    sample must not expose a proven exploit):
+
+    1. A safe configuration candidate (``_is_safe_teaser_candidate``): a non-exploit
+       finding with a deterministic safe fix (the KB-style config recipe) and a safe,
+       non-token observation — most urgent wins. F3.8 — a value that reads as a raw
+       tool token is never accepted as that observation (see ``_safe_evidence_for``),
+       so a config finding whose only evidence is a scanner token is not a candidate.
+    2. Else a non-exploit finding that has a *specific* remediation KB entry, preferring
+       the LOWEST severity that still has one (a modest, fully-writeable sample rather
+       than the scariest headline).
+    3. Else the most urgent non-exploit finding (its writeup omits the fix).
+    4. Only if every finding is exploit_demonstrated: the most urgent overall.
 
     Pure and stable: a fixed finding set always yields the same id.
     """
     if not findings:
         return None
     candidates = [f for f in findings if _is_safe_teaser_candidate(f)]
-    pool = candidates or list(findings)
-    return sorted(pool, key=_priority_key)[0]
+    if candidates:
+        return sorted(candidates, key=_priority_key)[0]
+
+    non_exploit = [f for f in findings if not getattr(f, "exploit_demonstrated", False)]
+    kb_covered = [f for f in non_exploit if _has_specific_kb_entry(f)]
+    if kb_covered:
+        # Lowest severity that still has a KB recipe: reverse the severity rank, then
+        # fall back to the deterministic priority key for a stable tie-break.
+        def _lowest_sev_key(f: Finding) -> tuple[int, tuple[int, float, str, str]]:
+            sev_rank = _SEVERITY_RANK.get(_sev_key(getattr(f, "severity", None)), 99)
+            return (-sev_rank, _priority_key(f))
+
+        return sorted(kb_covered, key=_lowest_sev_key)[0]
+    if non_exploit:
+        return sorted(non_exploit, key=_priority_key)[0]
+    return sorted(findings, key=_priority_key)[0]
 
 
 def build_teaser_writeup(f: Finding | None) -> dict[str, Any] | None:
@@ -312,6 +451,102 @@ def _list_of_str(val: Any) -> list[str]:
     return out
 
 
+_ISO_DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_MONTH_NAMES = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
+def fmt_report_date(raw: Any) -> str:
+    """Human calendar date from an ISO string, deterministic (no wall-clock).
+
+    ``2026-12-07T08:05:58.729428+00:00`` -> ``7 December 2026``. A value with no
+    parsable date (a sentinel like ``Not collected``) is returned unchanged, and an
+    empty value stays empty so ``or SENTINEL`` fallbacks keep working.
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    m = _ISO_DATE_RE.search(s)
+    if not m:
+        return s
+    year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return s
+    return f"{day} {_MONTH_NAMES[month - 1]} {year}"
+
+
+# WhatWeb / httpx surface a lot of non-technology "plugins" (page metadata, response
+# headers, generic markup markers). These are not a tech stack and must not read as
+# one in the customer Web-stack list (REAL-MID-14 / REAL-VAL-21). Matched case-
+# insensitively on the display token.
+_META_TECH_NOISE = frozenset(
+    {
+        "html5",
+        "html",
+        "xhtml",
+        "http/1.0",
+        "http/1.1",
+        "http/2",
+        "http/3",
+        "https",
+        "ip",
+        "country",
+        "title",
+        "script",
+        "email",
+        "cookies",
+        "httponly",
+        "secure",
+        "uncommonheaders",
+        "meta",
+        "metagenerator",
+        "charset",
+        "viewport",
+        "open-graph-protocol",
+        "pingback",
+        "via",
+        "redirectlocation",
+        "x-ua-compatible",
+        "x-frame-options",
+        "x-content-type-options",
+        "x-xss-protection",
+        "x-powered-by",
+        "strict-transport-security",
+        "content-security-policy",
+        "hsts",
+        "frame",
+        "ssl",
+        "tls",
+        "probably-vue.js",
+    }
+)
+
+
+def _filter_meta_tech(techs: list[str]) -> list[str]:
+    """Drop WhatWeb/httpx meta-plugins and generic markup markers; dedupe (keep order)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in techs:
+        key = t.strip().lower()
+        if not key or key in _META_TECH_NOISE or key in seen:
+            continue
+        seen.add(key)
+        out.append(t)
+    return out
+
+
 def build_midgard_intel(
     jinja_context: dict[str, Any] | None,
     report_data: ReportData,
@@ -348,8 +583,9 @@ def build_midgard_intel(
     whois = {
         "registrar": registrar or INTEL_NOT_COLLECTED,
         "registrant_org": _nonempty_str(_own("whois_org")) or INTEL_NOT_COLLECTED,
-        "created": _nonempty_str(_own("whois_creation_date")) or INTEL_NOT_COLLECTED,
-        "expires": _nonempty_str(_own("whois_expiry_date")) or INTEL_NOT_COLLECTED,
+        "created": fmt_report_date(_nonempty_str(_own("whois_creation_date")))
+        or INTEL_NOT_COLLECTED,
+        "expires": fmt_report_date(_nonempty_str(_own("whois_expiry_date"))) or INTEL_NOT_COLLECTED,
         "name_servers": _list_of_str(_own("dns_ns_records")),
     }
 
@@ -394,8 +630,12 @@ def build_midgard_intel(
     ports = _ports_from_context(vc, recon)
 
     # --- Technology fingerprint -----------------------------------------
-    technologies = _list_of_str(recon.get("technologies")) or _list_of_str(
-        getattr(report_data, "technologies", None)
+    # WhatWeb/httpx surface meta-plugins (page metadata, response headers, generic
+    # markup markers) that are not a tech stack — drop them so the customer Web-stack
+    # list reads honestly (REAL-MID-14 / REAL-VAL-21e).
+    technologies = _filter_meta_tech(
+        _list_of_str(recon.get("technologies"))
+        or _list_of_str(getattr(report_data, "technologies", None))
     )
 
     # --- Subdomains ------------------------------------------------------
@@ -417,7 +657,10 @@ def build_midgard_intel(
         "dns": {"source": "recon:ownership_evidence(dig/dnspython)", "collected_at": collected_at},
         "email_auth": {"source": "recon:dns_security_findings", "collected_at": collected_at},
         "tls": {"source": "recon:ssl_tls_analysis(testssl)", "collected_at": collected_at},
-        "technologies": {"source": "recon:tech_profile(whatweb/httpx)", "collected_at": collected_at},
+        "technologies": {
+            "source": "recon:tech_profile(whatweb/httpx)",
+            "collected_at": collected_at,
+        },
         "subdomains": {"source": "recon:subdomain_enum", "collected_at": collected_at},
         "asn": {"source": "recon:asnmap", "collected_at": collected_at},
     }

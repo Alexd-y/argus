@@ -81,8 +81,21 @@ _PLACEHOLDER_TITLES: frozenset[str] = frozenset(
 _COVERAGE_TITLE_PREFIXES: tuple[str, ...] = (
     "whatweb_plugin",
     "whatweb plugin",
+    "technology fingerprint",
     "unknown finding",
 )
+
+# F7.1 / REAL-MID-09 — coverage/observation and pure-noise producer vuln_types.
+# Identified by ``vuln_type`` (not title) so the cleaned F7.2 titles still classify.
+#: Technology-fingerprint rows: coverage, not a vulnerability (route to tech stack).
+_COVERAGE_VULN_TYPES: frozenset[str] = frozenset(
+    {"whatweb_plugin", "whatweb", "tech_detect", "technology_fingerprint", "banner_grab"}
+)
+#: TLS observation rows are a vulnerability only when the check fails (low+ severity);
+#: a healthy handshake (info) is coverage.
+_TLS_OBSERVATION_VULN_TYPES: frozenset[str] = frozenset({"tls_probe", "tls", "ssl", "ssl_probe"})
+#: Pure parser artefacts carry no security meaning and are never findings.
+_PARSER_NOISE_VULN_TYPES: frozenset[str] = frozenset({"line_finding", "key_value_scan"})
 
 _MIN_MEANINGFUL_DESC = 15
 
@@ -171,6 +184,25 @@ def _normalize_title(title: Any) -> str:
     return stripped or raw
 
 
+#: A bare fetch of a URL (``curl -v 'https://x/'``) with no payload/data proves
+#: nothing — it is a locator, not evidence (REAL-MID-09). A reproducer counts only
+#: when it carries an attack payload (data, a script/alert, an injection marker, a
+#: traversal) beyond the plain GET.
+_BARE_FETCH_RE = re.compile(r"^\s*curl\s+-\S+\s+'?https?://\S+?'?\s*(?:#.*)?$", re.IGNORECASE)
+_PAYLOAD_MARKER_RE = re.compile(
+    r"(--data|\s-d\b|<script|alert\(|onerror=|union\s+select|'\s*or\s|\.\./|%3c|%27|sleep\()",
+    re.IGNORECASE,
+)
+
+
+def _is_evidence_command(cmd: str) -> bool:
+    c = (cmd or "").strip()
+    if not c:
+        return False
+    # A bare GET of the URL with no payload is a locator, not evidence.
+    return not (_BARE_FETCH_RE.match(c) and not _PAYLOAD_MARKER_RE.search(c))
+
+
 def _has_proof_of_concept(finding: dict[str, Any]) -> bool:
     poc = finding.get("proof_of_concept")
     if isinstance(poc, dict):
@@ -186,6 +218,37 @@ def _has_proof_of_concept(finding: dict[str, Any]) -> bool:
             )
         )
     return bool(_s(poc))
+
+
+def _has_substantive_evidence(finding: dict[str, Any]) -> bool:
+    """Evidence that rescues a COVERAGE/observation row (fingerprint, healthy TLS) from
+    being dropped as coverage: a real payload reproducer, raw request/response, or
+    structured TLS/tool evidence — NEVER a bare locator (url/parameter/matched_at) or a
+    plain-GET reproducer, and never the testssl observation line (REAL-MID-09).
+
+    This is deliberately stricter than :func:`_has_proof_of_concept`, which (for a
+    non-coverage finding such as a rate-limit heuristic) still treats a url locator as
+    a weak PoC so a genuine finding is not dropped.
+    """
+    poc = finding.get("proof_of_concept")
+    if isinstance(poc, dict):
+        if any(_is_evidence_command(_s(poc.get(k))) for k in ("curl_command", "command")):
+            return True
+        if any(
+            _s(poc.get(k))
+            for k in (
+                "javascript_code",
+                "raw_request",
+                "raw_response",
+                "payload",
+                "protocols",
+                "ciphers",
+                "vulnerabilities",
+                "observed_record",
+            )
+        ):
+            return True
+    return _has_evidence(finding)
 
 
 def _has_evidence(finding: dict[str, Any]) -> bool:
@@ -218,11 +281,24 @@ def evidence_quality_of(finding: dict[str, Any]) -> EvidenceQuality:
     # LLM meta-commentary about missing evidence is never a real finding.
     if _META_NOISE_RE.search(_s(finding.get("title"))):
         return EvidenceQuality.NONE
-    # Fingerprint/coverage signal (e.g. WhatWeb plugin hit): only real evidence
-    # keeps it as a finding; otherwise it is coverage, not a vulnerability.
-    if any(title_norm.startswith(p) for p in _COVERAGE_TITLE_PREFIXES) and not (
-        _has_proof_of_concept(finding) or _has_evidence(finding)
-    ):
+
+    # F7.1 — identify coverage / parser-noise rows by vuln_type (not title), so the
+    # cleaned F7.2 titles ("Technology fingerprint", "TLS/SSL configuration
+    # observation") still classify correctly.
+    vtype = (_s(finding.get("vuln_type")) or _s(finding.get("type"))).lower()
+    severity = _s(finding.get("severity")).lower()
+    # Pure parser artefacts (LINE_FINDING / KEY_VALUE_SCAN) carry no security meaning.
+    if vtype in _PARSER_NOISE_VULN_TYPES:
+        return EvidenceQuality.NONE
+    # Fingerprint / healthy-TLS observation: coverage, not a vulnerability, unless real
+    # evidence is attached. A locator-only PoC (url/parameter/matched_at) or a bare
+    # fetch command does NOT count as evidence (REAL-MID-09).
+    is_coverage = (
+        vtype in _COVERAGE_VULN_TYPES
+        or (vtype in _TLS_OBSERVATION_VULN_TYPES and severity in ("", "info", "informational"))
+        or any(title_norm.startswith(p) for p in _COVERAGE_TITLE_PREFIXES)
+    )
+    if is_coverage and not _has_substantive_evidence(finding):
         return EvidenceQuality.NONE
 
     has_poc = _has_proof_of_concept(finding)

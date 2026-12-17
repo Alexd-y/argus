@@ -1508,12 +1508,57 @@ class Settings(BaseSettings):
     # RPT / Valhalla — отображаемое имя исполнителя на титульном листе отчёта.
     # Env: REPORT_EXECUTOR_DISPLAY_NAME
     report_executor_display_name: str = "Ragnarok Security"
+    # ── Ragnarøk report brand (F1.6 / D4) ──────────────────────────────────
+    # Customer-visible product/company identity on every document cover, page
+    # footer and email. Defaults mirror the reference deliverables; tenant
+    # overrides are layered in ``build_ragnarok_context``. No brand literal may
+    # remain in the renderers — they read ``ctx["brand"]`` only. Env vars are the
+    # upper-cased field names (e.g. REPORT_BRAND_PRODUCT).
+    report_brand_product: str = "Ragnarøk"
+    report_brand_company: str = "Svalbard Security"
+    report_brand_website: str = "svalbard.ca"
+    report_brand_product_url: str = "ragnarok.svalbard.ca"
+    report_brand_email: str = "info@svalbard.ca"
+    report_brand_linkedin: str = "wearesvalbard"
+    report_brand_x: str = "@wearesvalbard"
+    report_brand_instagram: str = "@wearesvalbard"
+    #: Confidentiality paragraph printed on every cover; ``{client}`` is filled
+    #: with the resolved client name at render time.
+    report_brand_confidentiality: str = (
+        "This document contains confidential security assessment findings prepared "
+        "for {client} only. Distribution is restricted."
+    )
     # Phase 14.3 — require every factual report paragraph to carry a [CL-…]/[E-…]
     # evidence reference (enforced by prose_gate). Default False: references are
     # minted (evidence_references) but not yet emitted into free LLM prose, so
     # enforcing would block current reports. Operators who emit references can opt in.
     # Env: REPORT_REQUIRE_PROSE_REFERENCES
     report_require_prose_references: bool = False
+    # F1.8 — legacy per-format generators (generate_pdf/html/json/md/csv) on the
+    # customer tiers (Midgard/Asgard). The Ragnarøk nine-file bundle (F1.2) is now
+    # the sole customer deliverable and downloads serve its stored bytes; the legacy
+    # single-file objects only duplicate those full_report rows. Kept TRUE for one
+    # release (no behaviour change) so an operator can disable them before the code
+    # is deleted; Valhalla is never gated here (its canonical/companion CSVs depend
+    # on this path). Env: REPORT_LEGACY_CUSTOMER_FORMATS_ENABLED
+    report_legacy_customer_formats_enabled: bool = True
+    # F6.1 — fail-closed release gate on the nine-file Ragnarøk customer bundle, for
+    # EVERY tier (schema validity, nine-file completeness, cross-format parity,
+    # tier-leak / forbidden-string scan, three PDFs ≥ 2 pages). When enabled (default),
+    # any blocker marks the report ``failed`` and suppresses the customer email — a
+    # report the pipeline cannot certify never reaches the customer (rule 3). Blockers
+    # are always computed and logged; this flag only controls enforcement, so an
+    # operator can watch the gate before switching it to fail-closed in a new
+    # environment. Env: RAGNAROK_RELEASE_GATE_ENABLED
+    ragnarok_release_gate_enabled: bool = True
+    # F6.4 — HMAC-SHA256 secret for the signed customer document links in the bundle
+    # email (``scan_id|document|format|exp``, 7-day TTL). When empty the email omits
+    # the document links and carries only the results-page link (never dead links).
+    # Env: REPORT_LINK_SIGNING_KEY
+    report_link_signing_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("REPORT_LINK_SIGNING_KEY", "report_link_signing_key"),
+    )
     # VA-007 — after vuln findings, exploitation phase may enqueue Celery sqlmap (policy + approval)
     va_exploit_aggressive_enabled: bool = False
     # ── Self-hosted stack feature flags (PROMPT-selfhosted-stack-DETAILED Part IV) ──
@@ -1521,17 +1566,17 @@ class Settings(BaseSettings):
     # execution mode + scope + tool-approval policy still gate intrusiveness and
     # egress (WRB-001). A scanner whose binary/service is absent skips gracefully.
     # Env var = UPPER_SNAKE of the field name.
-    scanner_nuclei_enabled: bool = True            # Env: SCANNER_NUCLEI_ENABLED
-    dast_zap_enabled: bool = True                  # Env: DAST_ZAP_ENABLED
-    dast_burp_enabled: bool = True                 # Env: DAST_BURP_ENABLED (free Dastardly default)
-    osint_spiderfoot_enabled: bool = True          # Env: OSINT_SPIDERFOOT_ENABLED
+    scanner_nuclei_enabled: bool = True  # Env: SCANNER_NUCLEI_ENABLED
+    dast_zap_enabled: bool = True  # Env: DAST_ZAP_ENABLED
+    dast_burp_enabled: bool = True  # Env: DAST_BURP_ENABLED (free Dastardly default)
+    osint_spiderfoot_enabled: bool = True  # Env: OSINT_SPIDERFOOT_ENABLED
     # SpiderFoot external/active modules hit third-party APIs — still scope-gated.
     spiderfoot_external_modules_enabled: bool = True  # Env: SPIDERFOOT_EXTERNAL_MODULES_ENABLED
-    nuclei_selfhosted_oast_enabled: bool = True    # Env: NUCLEI_SELFHOSTED_OAST_ENABLED
-    monitoring_wazuh_enabled: bool = True          # Env: MONITORING_WAZUH_ENABLED (service, API-only)
-    auth_keycloak_oidc_enabled: bool = True        # Env: AUTH_KEYCLOAK_OIDC_ENABLED (OIDC overlay)
-    secrets_bitwarden_enabled: bool = True         # Env: SECRETS_BITWARDEN_ENABLED (vault, API-only)
-    lab_pihole_dns_enabled: bool = True            # Env: LAB_PIHOLE_DNS_ENABLED (lab DNS evidence)
+    nuclei_selfhosted_oast_enabled: bool = True  # Env: NUCLEI_SELFHOSTED_OAST_ENABLED
+    monitoring_wazuh_enabled: bool = True  # Env: MONITORING_WAZUH_ENABLED (service, API-only)
+    auth_keycloak_oidc_enabled: bool = True  # Env: AUTH_KEYCLOAK_OIDC_ENABLED (OIDC overlay)
+    secrets_bitwarden_enabled: bool = True  # Env: SECRETS_BITWARDEN_ENABLED (vault, API-only)
+    lab_pihole_dns_enabled: bool = True  # Env: LAB_PIHOLE_DNS_ENABLED (lab DNS evidence)
     # VA-002 — append LLM-suggested active-scan argv after deterministic plan (requires LLM keys)
     va_ai_plan_enabled: bool = False
     # Char caps for VA-pipeline LLM prompts (src/recon/vulnerability_analysis/
@@ -1614,6 +1659,10 @@ class Settings(BaseSettings):
     recon_deep_max_hosts: int = 5
     recon_deep_max_ports_per_host: int = 40
     recon_deep_timeout_sec: int | None = None
+    # REAL-VAL-07 / F7-E2b — bounded per-subdomain web-layer probe (security headers)
+    # on the deep/full profile, so discovered subdomains are actually web-tested, not
+    # only port-scanned. Cheap, sandbox-free; capped to keep deep-scan cost bounded.
+    recon_subdomain_header_max_hosts: int = 3
     recon_js_analysis: bool = True
     # RECON-007 — JS / query-param harvest (caps + optional linkfinder / unfurl CLI)
     recon_js_max_merged_urls: int = 20000

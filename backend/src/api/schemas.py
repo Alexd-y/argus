@@ -1048,6 +1048,14 @@ class Finding(BaseModel):
     severity: str
     title: str
     description: str
+    # Stable Ragnarøk identity computed when the Finding is built (F2.0 / MAP-WID-07):
+    # category and weakness_id are derived from stable inputs BEFORE tier projection
+    # (which strips the description) and carried through unchanged, so a weakness keeps
+    # the same id/category across tiers, formats and re-scans. first_seen_at backs the
+    # "First Seen" column (falls back to timestamp_utc / scan completion).
+    category: str | None = None
+    weakness_id: str | None = None
+    first_seen_at: str | None = None
     cwe: str | None = None
     cvss: float | None = None
     cvss_score: float | None = Field(default=None, ge=0.0, le=10.0)
@@ -1067,6 +1075,11 @@ class Finding(BaseModel):
     applicability_notes: str | None = None
     adversarial_score: float | None = None
     dedup_status: str | None = None
+    # MAP-STAT-17 — canonical operational state carried through to the renderer so
+    # ragnarok.status reflects the lifecycle (open | fixed | accepted_risk |
+    # false_positive) and summary.open is computed from it, not hardcoded len().
+    lifecycle: str | None = None
+    false_positive: bool = False
     # VHL-PROVABLE-001 — provability partition: provable-from-raw findings go in the
     # main report; unconfirmed ones are listed separately with the reason below.
     is_provable: bool = True

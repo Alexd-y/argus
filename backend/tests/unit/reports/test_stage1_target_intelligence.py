@@ -114,10 +114,12 @@ def test_asn_from_real_asnmap_summary_shape() -> None:
     assert _primary_asn_fields(None) == ("", "", "")
 
 
-def test_email_auth_unknown_when_dns_security_step_absent() -> None:
-    # When the DNS-security recon step did not run (no dns_security_findings key),
-    # email-auth must report "Unknown" — never falsely claim SPF/DMARC/DKIM/DNSSEC
-    # are present/signed for records that were never checked.
+def test_email_auth_not_assessed_when_dns_security_step_absent() -> None:
+    # When the DNS-security recon step did not run (no posture, no
+    # dns_security_findings key), email-auth must report the literal "Not assessed"
+    # — never "Unknown", and never falsely claim SPF/DMARC/DKIM/DNSSEC are
+    # present/signed for records that were never checked (REAL-MID-07, spec §3:
+    # an uncollected value renders "Not assessed").
     class _NoDnsSec:
         tool_results = {"whois": {"stdout": ""}, "dig": {"stdout": ""}}
         technologies: list[str] = []
@@ -126,8 +128,34 @@ def test_email_auth_unknown_when_dns_security_step_absent() -> None:
 
     rr = build_stage1_recon_results("example.com", _NoDnsSec())
     assert rr["email_auth"] == {
-        "dnssec": "Unknown",
-        "spf": "Unknown",
-        "dmarc": "Unknown",
-        "dkim": "Unknown",
+        "dnssec": "Not assessed",
+        "spf": "Not assessed",
+        "dmarc": "Not assessed",
+        "dkim": "Not assessed",
+    }
+
+
+def test_email_auth_from_posture_prefers_structured_status() -> None:
+    # When a structured email_auth_posture was collected (every profile incl.
+    # quick), the panel reflects the probe outcome directly — present/signed/
+    # weak/missing — rather than inferring from finding titles (REAL-MID-07).
+    class _WithPosture:
+        tool_results = {
+            "email_auth_posture": {
+                "dnssec": {"status": "missing", "record": ""},
+                "spf": {"status": "present", "record": "v=spf1 -all"},
+                "dmarc": {"status": "weak", "record": "v=DMARC1; p=none"},
+                "dkim": {"status": "not_assessed", "record": ""},
+            }
+        }
+        technologies: list[str] = []
+        assets = ["example.com"]
+        subdomains: list[str] = []
+
+    rr = build_stage1_recon_results("example.com", _WithPosture())
+    assert rr["email_auth"] == {
+        "dnssec": "Missing",
+        "spf": "Present",
+        "dmarc": "Present",  # weak record is still Present on the panel
+        "dkim": "Not assessed",
     }

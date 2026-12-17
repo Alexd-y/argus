@@ -45,6 +45,48 @@ def test_default_when_unknown():
     assert "CC7.1" in _control_ids(m, "soc2")
 
 
+def test_category_fallback_when_no_cwe_or_vuln_type():
+    # MAP-FW-08 — ~90% of Ragnarøk findings carry no CWE; without the category
+    # step they all collapse onto the generic default. Each slug must resolve to
+    # a distinct, named control set.
+    cases = {
+        "network-exposure": ("A.8.20", "CC6.6"),
+        "transport-security": ("A.8.24", "CC6.7"),
+        "email-security": ("A.8.24", "CC6.6"),
+        "web-security": ("A.8.9", "CC6.1"),
+        "dns-domain-security": ("A.8.20", "CC6.6"),
+        "cloud-security": ("A.8.3", "CC6.1"),
+        "identity-exposure": ("A.8.5", "CC6.1"),
+        "vulnerability-management": ("A.8.8", "CC7.1"),
+    }
+    for slug, (iso_id, soc_id) in cases.items():
+        m = map_finding_frameworks({"category": slug})
+        assert iso_id in _control_ids(m, "iso27001"), slug
+        assert soc_id in _control_ids(m, "soc2"), slug
+        assert all(c["control_name"] for c in m), f"{slug} has an unnamed control"
+
+
+def test_cwe_wins_over_category():
+    # A finding that carries both a CWE and a category resolves by CWE.
+    m = map_finding_frameworks({"cwe": "CWE-89", "category": "web-security"})
+    assert "A.8.25" in _control_ids(m, "iso27001")
+
+
+def test_unknown_category_falls_to_default():
+    m = map_finding_frameworks({"category": "no-such-slug"})
+    assert "A.8.8" in _control_ids(m, "iso27001")
+    assert "CC7.1" in _control_ids(m, "soc2")
+
+
+def test_skip_default_suppresses_last_resort_mapping():
+    # F2.7 — with skip_default, a finding that matches no CWE/vuln_type/category
+    # contributes no mapping at all (used for info observations).
+    assert map_finding_frameworks({"category": "no-such-slug"}, skip_default=True) == []
+    # A specific match still resolves even with skip_default set.
+    m = map_finding_frameworks({"cwe": "CWE-79"}, skip_default=True)
+    assert "A.8.25" in _control_ids(m, "iso27001")
+
+
 def test_metadata_annotates_compliance():
     f = {"title": "SQL injection", "cwe": "CWE-89", "severity": "high"}
     apply_default_finding_metadata(f)

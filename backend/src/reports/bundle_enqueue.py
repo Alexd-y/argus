@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import String, cast, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -194,37 +194,119 @@ async def _gc_prior_reports(session: AsyncSession, tenant_id: str, scan_id: str)
     return len(ids)
 
 
+# Legacy multi-tier set — retained for the admin "render any tier" operator tool
+# (passed explicitly to ``enqueue_generate_all_bundle(tiers=...)``). Customer and
+# post-scan bundles render exactly ONE tier (see ``report_tier_for_scan``).
 GENERATE_ALL_REPORT_TIERS: tuple[str, ...] = ("midgard", "asgard", "valhalla")
 
-# The Valhalla tier is delivered as ONE report per format in EXACTLY these four
-# formats (provable-report contract): json / pdf / xml / html — never csv or md,
-# so a scan never shows duplicate/extra Valhalla artifacts. Other tiers keep
-# whatever formats the caller asked for.
+# The three human-facing documents every tier renders (§1 deliverable matrix):
+# Fix Actions, Executive Summary, Full Report. ``pdf`` and ``html`` are split into
+# one file per document; machine formats use ``full_report``.
+ReportDocument = Literal["fix_actions", "executive_summary", "full_report"]
+REPORT_DOCUMENTS: tuple[ReportDocument, ...] = (
+    "fix_actions",
+    "executive_summary",
+    "full_report",
+)
+
+# Per-tier customer bundle shape (§1) — identical for every tier now. 3 PDF + 3 HTML
+# (one per document) + one each of the machine formats. ``xml`` stays available on
+# demand (``download?format=xml``) but is NOT part of the default bundle. This
+# replaces the old per-tier VALHALLA_REPORT_FORMATS pin.
+TIER_BUNDLE: dict[str, int] = {"pdf": 3, "html": 3, "json": 1, "md": 1, "csv": 1}
+TIER_BUNDLE_FORMATS: tuple[str, ...] = ("pdf", "html", "json", "md", "csv")
+
+# Canonical scan_profile → report tier binding (§0.1 / §1). Exactly one tier is
+# rendered per scan.
+TIER_FOR_PROFILE: dict[str, str] = {
+    "quick": "midgard",
+    "light": "asgard",
+    "deep": "valhalla",
+}
+#: Fail-closed default tier for unknown/legacy scan profiles (cheapest tier — a
+#: scan that did not resolve to a paid profile must never generate paid content).
+DEFAULT_REPORT_TIER = "midgard"
+
+# Deprecated alias (kept one release for importers): the bundle no longer pins a
+# separate Valhalla format set — ``TIER_BUNDLE_FORMATS`` applies to all tiers.
 VALHALLA_REPORT_FORMATS: tuple[str, ...] = ("json", "pdf", "xml", "html")
 
 # Scan.options key — idempotency for automatic generate-all after successful scan completion.
 POST_SCAN_GENERATE_ALL_BUNDLE_OPTION_KEY = "_argus_post_scan_generate_all_bundle_id"
 
 
-def _scan_skips_valhalla_tier(scan: Scan) -> bool:
-    """Quick scans skip the active-injection assessment phase, so the Valhalla
-    tier (``provable findings only``) always fails ``validate_report_data`` for
-    injection findings (``xss_finding_but_injection_not_assessed`` /
-    ``sqli_finding_but_injection_not_assessed``). Enqueuing it produces guaranteed
-    ``generation_status='failed'`` rows and error-log noise for no artifact, so
-    skip it for quick scans and let asgard/midgard represent the results.
+def report_tier_for_scan(scan: Scan) -> str:
+    """The single report tier for ``scan``, bound to its canonical scan_profile.
+
+    R-01: exactly one tier per scan — ``quick→midgard``, ``light→asgard``,
+    ``deep→valhalla``. An unknown / legacy / empty profile fails CLOSED to the
+    cheapest tier (midgard) and logs ``report_tier_unknown_profile`` so paid
+    content is never generated for a scan that did not resolve to a paid profile.
     """
-    for attr in ("execution_mode", "scan_profile", "scan_mode"):
-        if str(getattr(scan, attr, "") or "").strip().lower() == "quick":
-            return True
-    return False
+    profile = str(getattr(scan, "scan_profile", "") or "").strip().lower()
+    tier = TIER_FOR_PROFILE.get(profile)
+    if tier is None:
+        logger.warning(
+            "report_tier_unknown_profile",
+            extra={
+                "event": "report_tier_unknown_profile",
+                "scan_id": getattr(scan, "id", None),
+                "scan_profile": profile or None,
+            },
+        )
+        return DEFAULT_REPORT_TIER
+    return tier
 
 
 def report_tiers_for_scan(scan: Scan) -> tuple[str, ...]:
-    """Tier set to generate for ``scan`` (drops Valhalla for quick scans)."""
-    if _scan_skips_valhalla_tier(scan):
-        return tuple(t for t in GENERATE_ALL_REPORT_TIERS if t != "valhalla")
-    return GENERATE_ALL_REPORT_TIERS
+    """Tier set to generate for ``scan`` — exactly ONE tier (§1, R-01)."""
+    return (report_tier_for_scan(scan),)
+
+
+async def assert_report_tier_entitled(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    scan_id: str | None,
+    tier: str,
+) -> str:
+    """Fail-closed customer tier gate (EXP-DL-08 / REAL-PIPE-10).
+
+    Raise ``HTTPException(403)`` when the scan is missing/unresolvable OR the
+    requested ``tier`` is not the one bound to the scan's profile
+    (``report_tier_for_scan``). A customer endpoint can therefore never render or
+    generate another tier's report, and a report whose scan was deleted
+    (``scan_id`` set null) is denied rather than served ungated. Returns the
+    entitled tier string on success. Any-tier rendering stays admin-only.
+    """
+    from fastapi import HTTPException  # local import: keep fastapi out of worker import path
+
+    want = str(tier or "").strip().lower()
+    if not scan_id:
+        raise HTTPException(
+            status_code=403,
+            detail="This report is not available: no scan is linked to it.",
+        )
+    scan = (
+        await session.execute(
+            select(Scan).where(
+                cast(Scan.id, String) == scan_id,
+                cast(Scan.tenant_id, String) == tenant_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if scan is None:
+        raise HTTPException(
+            status_code=403,
+            detail="This report is not available for the scan's plan.",
+        )
+    entitled = report_tier_for_scan(scan)
+    if want != entitled:
+        raise HTTPException(
+            status_code=403,
+            detail="This report tier is not available for the scan's plan.",
+        )
+    return entitled
 
 
 async def enqueue_generate_all_bundle(
@@ -234,6 +316,7 @@ async def enqueue_generate_all_bundle(
     formats: list[str],
     *,
     set_post_scan_idempotency_flag: bool = False,
+    tiers: list[str] | None = None,
 ) -> tuple[str, list[str]] | None:
     """
     Create one Report row per (tier × format), same ordering as POST .../generate-all.
@@ -265,20 +348,51 @@ async def enqueue_generate_all_bundle(
         opts[POST_SCAN_GENERATE_ALL_BUNDLE_OPTION_KEY] = bundle_id
         scan.options = opts
 
+    # Customer / post-scan bundle → exactly one tier (R-01). The admin "render any
+    # tier" operator tool may pass an explicit ``tiers`` list to override this.
+    selected_tiers = list(tiers) if tiers is not None else list(report_tiers_for_scan(scan))
+
+    # F1.5 — seed the customer bundle row(s) with the finalize anchor's
+    # summary/technologies so the row carries real severity counts and the web
+    # summary is right even before the render pipeline finishes.
+    anchor_summary: dict[str, Any] = {}
+    anchor_tech: Any = None
+    try:
+        anchor_rows = (
+            await session.execute(
+                select(ReportModel).where(
+                    cast(ReportModel.scan_id, String) == scan_id,
+                    cast(ReportModel.tenant_id, String) == tenant_id,
+                )
+            )
+        ).scalars().all()
+        for r in anchor_rows:
+            if (r.report_metadata or {}).get("role") == "anchor":
+                anchor_summary = dict(r.summary or {})
+                anchor_tech = r.technologies
+                break
+    except Exception:  # noqa: BLE001 — seeding is best-effort; the pipeline recomputes
+        logger.debug("bundle_anchor_summary_copy_failed", exc_info=True)
+
     report_ids: list[str] = []
     meta_extra = "post_scan_complete" if set_post_scan_idempotency_flag else None
-    for tier in report_tiers_for_scan(scan):
-        # ONE report row per tier, carrying ALL its formats in requested_formats —
-        # the pipeline renders every requested format from a single row, so a scan
-        # ends with exactly one report_id per tier instead of one per (tier×format).
-        # Valhalla is pinned to its four-format contract (json/pdf/xml/html);
-        # dict.fromkeys dedups while preserving order for the other tiers.
-        tier_formats = (
-            list(VALHALLA_REPORT_FORMATS) if tier == "valhalla" else list(dict.fromkeys(formats))
-        )
+    for tier in selected_tiers:
+        # ONE report row per tier, carrying ALL its bundle formats in
+        # requested_formats and the three documents in report_metadata["documents"].
+        # The pipeline renders every (format × document) from this single row, so a
+        # scan ends with exactly one report_id per tier. The bundle shape is now
+        # tier-independent (§1): the five bundle formats, constrained from whatever
+        # the caller requested; pdf/html are split into the three documents at
+        # render time. ``xml`` is download-on-demand, not part of the bundle.
+        requested = [f for f in (formats or []) if f in TIER_BUNDLE_FORMATS]
+        tier_formats = list(dict.fromkeys(requested)) or list(TIER_BUNDLE_FORMATS)
         rid = str(uuid.uuid4())
         report_ids.append(rid)
-        md: dict[str, Any] = {"bundle_id": bundle_id, "generate_all": True}
+        md: dict[str, Any] = {
+            "bundle_id": bundle_id,
+            "generate_all": True,
+            "documents": list(REPORT_DOCUMENTS),
+        }
         if meta_extra:
             md["source"] = meta_extra
         session.add(
@@ -288,10 +402,11 @@ async def enqueue_generate_all_bundle(
                 scan_id=scan_id,
                 target=scan.target_url,
                 tier=tier,
+                document="full_report",
                 generation_status="pending",
                 requested_formats=tier_formats,
-                summary={},
-                technologies=None,
+                summary=dict(anchor_summary),
+                technologies=anchor_tech,
                 report_metadata=md,
             )
         )

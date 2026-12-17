@@ -76,7 +76,10 @@ def _assert_ti_complete(ti: dict) -> None:
     assert ti["tls"]["sans"] == ["*.svalbard.ca", "svalbard.ca"]
     assert ti["tls"]["not_after"].startswith("2027-01-14")
     assert ti["tls"]["protocols"] == ["TLS 1.2", "TLS 1.3"]
-    assert ti["technologies"] == ["Vercel", "Html5"]
+    # REAL-MID-14a / REAL-VAL-21e — the WhatWeb meta-plugin "Html5" is filtered out of
+    # the Web-stack list; the real technology (Vercel) survives.
+    assert ti["technologies"] == ["Vercel"]
+    assert "Html5" not in ti["technologies"]
     assert ti["subdomains"] == ["www.svalbard.ca", "mail.svalbard.ca"]
 
 
@@ -85,17 +88,23 @@ def test_midgard_ti_fully_populated_from_one_context() -> None:
 
 
 def test_asgard_ti_parity_with_midgard() -> None:
-    # Asgard must carry the SAME Target-Intelligence block as Midgard, field-for-field.
+    # Asgard must carry the SAME Target-Intelligence block as Midgard, field-for-field
+    # — EXCEPT the internal ``_provenance`` map, which asgard deliberately strips
+    # (it carries ``recon:<tool>`` source strings the A-G4 "No internals" release gate
+    # forbids in customer bytes; see asgard_paid.build_asgard_payload).
     midgard_ti = build_midgard_intel(_CTX, _RD())
     payload = build_asgard_payload(_RD(), _CTX)
     assert "target_intelligence" in payload, "Asgard lost its Target Intelligence block"
     _assert_ti_complete(payload["target_intelligence"])
-    assert payload["target_intelligence"] == midgard_ti  # exact parity
+    assert "_provenance" not in payload["target_intelligence"]  # internal metadata stripped
+    midgard_public = {k: v for k, v in midgard_ti.items() if k != "_provenance"}
+    assert payload["target_intelligence"] == midgard_public  # parity on customer fields
 
 
 def test_asgard_tls_rows_reflect_the_certificate() -> None:
     payload = build_asgard_payload(_RD(), _CTX)
     rows = {r["check"]: r for r in payload["tls_analysis"]["rows"]}
-    assert rows["Certificate Issuer"]["result"].startswith("YR1")
+    # REAL-MID-14c — the issuer is reordered to lead with the recognizable CA.
+    assert rows["Certificate Issuer"]["result"] == "Let's Encrypt (YR1)"
     assert rows["Certificate Subject"]["result"] == "*.svalbard.ca"
     assert "TLS 1.2" in rows["Negotiated protocols"]["result"]

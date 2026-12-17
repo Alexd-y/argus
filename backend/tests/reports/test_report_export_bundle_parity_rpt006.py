@@ -33,6 +33,7 @@ from src.services.reporting import (
     build_report_export_payload,
     build_scan_artifacts_section_context,
 )
+
 from tests.weasyprint_skips import WSP_REASON, WSP_SKIP
 
 _RPT006_CVE = "CVE-2021-44228"

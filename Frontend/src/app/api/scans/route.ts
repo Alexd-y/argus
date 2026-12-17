@@ -50,6 +50,7 @@ export async function POST(req: NextRequest) {
           target: trimmedTarget,
           email: trimmedEmail,
           tier,
+          darkWebMonitoring: includesDarkWebMonitoring(tier, Boolean(darkWebMonitoring)),
           engagementId: typeof body.engagement_id === "string" ? body.engagement_id : undefined,
           labLeaseId: typeof body.lab_lease_id === "string" ? body.lab_lease_id : undefined,
           correlationId: req.headers.get("x-correlation-id") ?? undefined,

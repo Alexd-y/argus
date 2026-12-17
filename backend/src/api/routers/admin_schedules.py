@@ -795,25 +795,28 @@ def _ensure_kill_switch_clear(tenant_id: str) -> None:
     on dispatch and will fail-closed there. Surfacing 503 from run-now
     would be confusing for the operator who explicitly asked to fire NOW.
     """
-    from src.policy.kill_switch import (
-        KillSwitchUnavailableError,
-        get_kill_switch_service,
-    )
+    from src.policy.kill_switch import get_kill_switch_service
 
-    try:
-        ks = get_kill_switch_service()
-        if ks.is_blocked(tenant_id).blocked:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=_DETAIL_KILL_SWITCH_ACTIVE,
-            )
-    except KillSwitchUnavailableError:
+    ks = get_kill_switch_service()
+    # Fast-path fail-OPEN on an unreachable store: ``is_blocked`` is a fail-open
+    # read, and this fast check deliberately proceeds when the store is down —
+    # the worker dispatch (``_kill_switch_block_reason`` in src/tasks) is the
+    # authoritative gate and fails CLOSED there. Checking ``.available``
+    # explicitly (audit C3) replaces a dead ``except KillSwitchUnavailableError``
+    # that never fired because the read never raises.
+    if not ks.available:
         logger.warning(
             "admin.scan_schedule.run_now.kill_switch_unavailable",
             extra={
                 "event": "argus.admin.scan_schedule.run_now.kill_switch_unavailable",
                 "tenant_id_hash": tenant_hash(tenant_id),
             },
+        )
+        return
+    if ks.is_blocked(tenant_id).blocked:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_DETAIL_KILL_SWITCH_ACTIVE,
         )
 
 

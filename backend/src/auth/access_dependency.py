@@ -35,6 +35,7 @@ from src.auth.abac import (
     AccessRequest,
     ResourceType,
     Role,
+    check_device_posture,
 )
 from src.core.auth import AuthContext, get_optional_auth
 from src.core.config import settings
@@ -99,6 +100,24 @@ def require_access(
             resource_id = str(request.path_params.get(resource_id_param, ""))
 
         role = _resolve_role(auth)
+        # Posture is derived from real request signals, not assumed. ``mfa_verified``
+        # comes from the token's amr/mfa claim (see AuthContext); ``device_trusted``
+        # from a UA + client-IP posture check. Standard single-factor tokens leave
+        # mfa_verified False, so the engine's MFA-required branch now fires for a
+        # genuine reason instead of being dead code. Both still only gate when
+        # ``abac_enforce`` is on; advisory mode merely logs the gap.
+        # Defensive extraction: a real starlette Request always carries
+        # ``headers``/``client``, but test stubs and non-HTTP callers may not —
+        # a missing signal degrades to an untrusted device (posture check below),
+        # never an AttributeError.
+        headers = getattr(request, "headers", None)
+        user_agent = headers.get("user-agent", "") if headers is not None else ""
+        client = getattr(request, "client", None)
+        client_ip = getattr(client, "host", "") if client is not None else ""
+        device_trusted = check_device_posture(
+            user_agent=user_agent,
+            ip_address=client_ip,
+        )
         decision = _engine.evaluate(
             AccessRequest(
                 user_id=auth.user_id,
@@ -107,12 +126,8 @@ def require_access(
                 action=action,
                 resource_type=resource_type,
                 resource_id=resource_id,
-                # MFA / device posture are not yet plumbed through the request
-                # pipeline. Assume satisfied so advisory mode surfaces *role*
-                # gaps only, not MFA noise. Tighten once session posture is
-                # threaded through.
-                mfa_verified=True,
-                device_trusted=True,
+                mfa_verified=getattr(auth, "mfa_verified", False),
+                device_trusted=device_trusted,
             ),
         )
 
