@@ -94,6 +94,43 @@ def _quick_retry_allowed(options: dict, scan_id: str) -> bool:
     return seconds_until_deadline(deadline) > 0
 
 
+def _kill_switch_block_reason(tenant_id: str) -> str | None:
+    """Fail-closed emergency-stop check for the interactive scan path (audit C3).
+
+    Returns a short reason string when dispatch must be blocked (an active
+    global/tenant stop, or an unreachable kill-switch store), else ``None``.
+    Mirrors the fail-closed posture scheduling/scan_trigger.py uses for the
+    scheduled path, and is the authoritative gate admin run-now explicitly
+    defers to (``admin_schedules._ensure_kill_switch_clear``): the interactive
+    dispatch previously never consulted the kill switch at all.
+
+    Note KillSwitchService's split contract: ``is_blocked`` is a fail-OPEN
+    *read* (a transient Redis outage must not block every tenant globally), so a
+    dispatch gate that wants to fail CLOSED checks ``.available`` itself rather
+    than rely on ``is_blocked`` raising. Better to drop a scan than run one we
+    cannot emergency-stop. (Redis also backs the Celery broker, so if this task
+    is executing at all the store is almost always reachable.)
+    """
+    try:
+        from src.core.redis_client import get_redis
+        from src.policy.kill_switch import KillSwitchService
+
+        service = KillSwitchService(get_redis())
+        if not service.available:
+            return "unavailable"
+        verdict = service.is_blocked(tenant_id)
+        if verdict.blocked:
+            return verdict.scope.value if verdict.scope else "blocked"
+        return None
+    except Exception:
+        logger.warning(
+            "scan_phase.kill_switch_check_failed_fail_closed",
+            extra={"event": "scan_phase.kill_switch_check_failed_fail_closed"},
+            exc_info=True,
+        )
+        return "unavailable"
+
+
 @app.task(
     bind=True,
     name="argus.scan_phase",
@@ -131,6 +168,29 @@ def scan_phase_task(
                     return {"status": "cancelled", "scan_id": scan_id}
                 if current_status == "completed":
                     return {"status": "completed", "scan_id": scan_id}
+                ks_reason = _kill_switch_block_reason(tenant_id)
+                if ks_reason is not None:
+                    logger.info(
+                        "scan_phase.skipped_kill_switch",
+                        extra={
+                            "event": "scan_phase.skipped_kill_switch",
+                            "scan_id": scan_id,
+                            "reason": ks_reason,
+                        },
+                    )
+                    await session.execute(
+                        update(Scan)
+                        .where(cast(Scan.id, String) == scan_id)
+                        .values(
+                            status="failed",
+                            error_message=(
+                                "Scan blocked by an active emergency stop (kill switch)."
+                            ),
+                        )
+                    )
+                    await session.commit()
+                    await notify_scan_finished(tenant_id)
+                    return {"status": "skipped_kill_switch", "scan_id": scan_id}
                 wait_timeout = _scan_wait_timeout_seconds(
                     options if isinstance(options, dict) else {}
                 )

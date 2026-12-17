@@ -23,6 +23,13 @@ class AuthContext:
     when present; standard user tokens do not carry one yet, so it defaults to
     ``None`` and the ABAC advisory dependency falls back to
     ``settings.abac_default_role``.
+
+    ``mfa_verified`` reflects whether the presented credential proved a
+    second factor. It is derived from the token's ``amr`` (RFC 8176
+    authentication-method references) or a boolean ``mfa`` claim. Standard
+    single-factor tokens and API keys leave it ``False`` so the ABAC engine's
+    MFA-required branch is driven by a *real* signal instead of a hardcoded
+    assumption (F-M05 follow-up).
     """
 
     def __init__(
@@ -31,11 +38,32 @@ class AuthContext:
         tenant_id: str,
         is_api_key: bool = False,
         role: str | None = None,
+        mfa_verified: bool = False,
     ):
         self.user_id = user_id
         self.tenant_id = tenant_id
         self.is_api_key = is_api_key
         self.role = role
+        self.mfa_verified = mfa_verified
+
+
+# RFC 8176 authentication-method reference values that denote a second factor.
+_MFA_AMR_VALUES = {"mfa", "otp", "totp", "hwk", "swk", "sms", "pin", "fido", "webauthn"}
+
+
+def _claim_proves_mfa(payload: dict) -> bool:
+    """Decide whether a decoded JWT payload proves multi-factor authentication.
+
+    Honours a boolean ``mfa`` claim and the standard ``amr`` list (RFC 8176).
+    Anything else — including a missing claim — is treated as single-factor,
+    so the ABAC MFA gate fails closed rather than on an assumption.
+    """
+    if payload.get("mfa") is True:
+        return True
+    amr = payload.get("amr")
+    if isinstance(amr, (list, tuple)):
+        return any(str(method).strip().lower() in _MFA_AMR_VALUES for method in amr)
+    return False
 
 
 def _decode_jwt(token: str) -> dict | None:
@@ -134,6 +162,7 @@ async def get_optional_auth(
                     tenant_id=tenant_id,
                     is_api_key=False,
                     role=role,
+                    mfa_verified=_claim_proves_mfa(payload),
                 )
 
         # Service clients (e2e harness, nginx gateway) are documented to send

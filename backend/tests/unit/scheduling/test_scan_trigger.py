@@ -120,16 +120,20 @@ def _build_session_factory() -> tuple[MagicMock, MagicMock, AsyncMock]:
 
 
 def _patch_kill_switch(verdict: KillSwitchVerdict | Exception) -> Any:
-    """Patch :func:`_build_kill_switch` so ``is_blocked`` returns / raises.
+    """Patch :func:`_build_kill_switch` to simulate a given backend state.
 
-    Pass an exception instance to simulate
-    :class:`KillSwitchUnavailableError`; pass a verdict to simulate a
-    healthy backend response.
+    Pass an exception instance to simulate an UNAVAILABLE emergency-stop store:
+    the service's ``.available`` is ``False`` and the scheduled dispatch gate
+    fails closed via that explicit check (``is_blocked`` itself is fail-open by
+    design, so the gate must not rely on it raising). Pass a verdict to simulate
+    a healthy backend response.
     """
     ks = MagicMock()
     if isinstance(verdict, Exception):
+        ks.available = False
         ks.is_blocked = MagicMock(side_effect=verdict)
     else:
+        ks.available = True
         ks.is_blocked = MagicMock(return_value=verdict)
     return patch.object(scan_trigger, "_build_kill_switch", return_value=ks)
 

@@ -16,6 +16,7 @@ import httpx
 
 from src.llm.adapters import _get_key
 from src.llm.errors import LLMAllProvidersFailedError
+from src.llm_gateway.redaction import redact_for_cloud_egress
 
 logger = logging.getLogger(__name__)
 
@@ -448,6 +449,10 @@ async def _call_route(
     if not key:
         raise RuntimeError(f"Provider not configured: {route_env_key}")
 
+    # NOTE (audit C1): ``prompt`` / ``system_prompt`` arrive already scrubbed —
+    # the cloud-egress redaction runs once in the caller ``call_llm_for_task``,
+    # which is the true single chokepoint for BOTH cloud branches (_call_route
+    # and _call_gemini_route). Do not re-redact here.
     messages: list[dict[str, str]] = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
@@ -525,6 +530,30 @@ async def call_llm_for_task(
         route = ROUTING_TABLE[LLMTask.ORCHESTRATION]
 
     attempts = _merge_route_with_global_chain(_build_attempts(route))
+
+    # WRB-001 cloud-egress gate (audit C1): pentest *analysis* stays local (those
+    # tasks raised above or never reach here); everything that does reach this
+    # loop is a cloud provider, so the content (reports / OSINT / rotation
+    # members) must be scrubbed of secrets and email PII before it leaves the
+    # host. Redact ONCE here — this loop is the single chokepoint for every
+    # task-router cloud branch (_call_route AND _call_gemini_route), so a new
+    # provider route cannot silently bypass the gate the way the Gemini fallback
+    # did when redaction lived inside _call_route alone.
+    _red_prompt = redact_for_cloud_egress(prompt)
+    _red_system = redact_for_cloud_egress(system_prompt) if system_prompt else None
+    _red_n = _red_prompt.redactions_applied + (_red_system.redactions_applied if _red_system else 0)
+    if _red_n:
+        logger.info(
+            "cloud_egress_redacted",
+            extra={
+                "event": "cloud_egress_redacted",
+                "task": task.value,
+                "redactions": _red_n,
+            },
+        )
+    prompt = _red_prompt.text
+    if _red_system is not None:
+        system_prompt = _red_system.text
 
     last_error: Exception | None = None
     skipped_no_key: list[str] = []

@@ -499,6 +499,17 @@ class KillSwitchService:
         1. Global stop wins — returns immediately when set.
         2. Per-tenant throttle (active + non-expired).
         3. Otherwise ``KillSwitchVerdict(blocked=False)``.
+
+        Read-path semantics are **fail-open** by deliberate, tested design (see
+        ``TestFailOpenClosedSemantics.test_read_path_fails_open_when_redis_unavailable``):
+        when the emergency-stop store is offline, ``get_global`` /
+        ``get_tenant_throttle`` return ``None`` and this returns
+        ``blocked=False`` so a transient Redis outage cannot halt every tenant's
+        scans platform-wide. (The write path — ``set_global`` / ``clear_global`` —
+        fails closed instead, refusing to silently no-op a halt.) Callers that
+        want to consult the switch on dispatch therefore get a plain verdict and
+        must choose their own posture; see ``_kill_switch_block_reason`` in
+        ``src/tasks`` (audit C3), which follows this same fail-open contract.
         """
         global_state = self.get_global()
         if global_state is not None:

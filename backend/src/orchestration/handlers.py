@@ -3830,56 +3830,15 @@ async def run_exploit_attempt(
         execution_mode=effective_mode,
     )
 
-    if not exploit_out.exploits and findings:
-        # Analysis-only ReAct fallback. No sandbox tool executor is wired here —
-        # the tool-execution path already ran above via ``execute_exploitation``.
-        # We run the loop in EXPLICIT analysis-only mode (require_tools=False),
-        # so it never claims executed actions and its output is not evidence-
-        # backed; it must not be promoted to a confirmed exploit.
-        try:
-            from src.orchestration.react_agent import ReActAgent
-
-            async def _react_llm(system_prompt, user_prompt, scan_id=None, phase=None):
-                return await llm_facade.call_llm_with_escalation(
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    task=LLMTask.EXPLOIT_GENERATION,
-                    scan_id=scan_id,
-                    phase=phase or "react_exploit_fallback",
-                    execution_mode=effective_mode,
-                    scan_options=opts,
-                )
-
-            _react = ReActAgent(
-                task_description="Find exploitable paths for reported vulnerabilities",
-                max_iterations=int((opts or {}).get("react_max_iterations", 5)),
-            )
-            for _finding in findings[:5]:
-                _react.add_observation(f"Finding: {json.dumps(_finding, default=str)[:500]}")
-            _react_result = await _react.run(
-                system_prompt=(
-                    "You are an exploitation analyst. Analyse only; do not claim "
-                    "actions you did not perform."
-                ),
-                llm_caller=_react_llm,
-                tool_executor=None,
-                scan_id=scan_id,
-                require_tools=False,
-            )
-            logger.info(
-                "react_exploit_fallback_completed",
-                extra={
-                    "scan_id": scan_id,
-                    "stop_reason": _react_result.stop_reason,
-                    "evidence_backed": _react_result.evidence_backed,
-                    "iterations": _react_result.iterations,
-                },
-            )
-        except Exception as _react_exc:  # noqa: BLE001
-            logger.warning(
-                "react_exploit_fallback_failed",
-                extra={"scan_id": scan_id, "error": str(_react_exc)},
-            )
+    # NOTE (C7): there is deliberately no analysis-only ReAct fallback here.
+    # Real tool-driven exploitation runs above via ``execute_exploitation``
+    # (sandbox tools + WRB re-assessment); the genuine Thought→Action→Observation
+    # tool-ReAct lives on the cairn orchestration path. A ReAct loop with
+    # ``tool_executor=None`` can only ever produce an LLM narrative that is NOT
+    # evidence-backed, and ARGUS's provability contract forbids promoting such a
+    # narrative to a confirmed exploit — so running one would spend WhiteRabbitNeo
+    # tokens on an output we must discard. It was removed rather than left as a
+    # log-only vestige.
 
     for _exploit in exploit_out.exploits or []:
         _sev = str(_exploit.get("severity", "")).lower()

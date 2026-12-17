@@ -202,6 +202,22 @@ def _legacy_admin_key_check(admin_key: str | None) -> None:
     expected = settings.admin_api_key
     if not expected:
         if settings.debug:
+            # Dev convenience: an unset ADMIN_API_KEY under DEBUG leaves the
+            # legacy shim fully open. This is unreachable in production — the
+            # config guard forces ADMIN_AUTH_MODE=session there (SystemExit
+            # otherwise), so require_admin never falls through to this shim —
+            # but emit a loud warning so a misconfigured staging/dev box does
+            # not silently expose admin. (C5)
+            logger.warning(
+                "admin_legacy_key_bypass_debug",
+                extra={
+                    "event": "argus.auth.admin.legacy_key_bypass_debug",
+                    "remediation": (
+                        "Set ADMIN_API_KEY or ADMIN_AUTH_MODE=session to close "
+                        "the open legacy X-Admin-Key path."
+                    ),
+                },
+            )
             return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

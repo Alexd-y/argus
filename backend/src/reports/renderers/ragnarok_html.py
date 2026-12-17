@@ -1792,9 +1792,19 @@ def _html_to_pdf_bytes(html_doc: str, *, document: str, tier: str, completed: st
         backends.append(_pb.ChromiumBackend())
     if getattr(_pb, "WeasyPrintBackend", None) and _pb.WeasyPrintBackend.is_available():
         backends.append(_pb.WeasyPrintBackend())
+    # C9 — final rung mirrors the legacy ``weasyprint → latex`` fallback chain
+    # (see pdf_backend.get_active_backend) so a host that has neither Chromium
+    # nor WeasyPrint (minimal CI / Windows runner without Cairo/Pango) but does
+    # have ``latexmk`` still produces *a* PDF instead of a hard
+    # PdfBackendUnavailable. There are no Ragnarok-specific LaTeX templates, so
+    # LatexBackend takes its Phase-1 path (HTML → plain text → minimal preamble):
+    # a legible, un-styled document, surfaced through the ``report_pdf_backend_
+    # fallback`` warning below — not a styled report, but better than no artifact.
+    if getattr(_pb, "LatexBackend", None) and _pb.LatexBackend.is_available():
+        backends.append(_pb.LatexBackend())
     if not backends:
         raise _pb.PdfBackendUnavailable(
-            "No PDF backend available (need chromium/playwright or WeasyPrint)"
+            "No PDF backend available (need chromium/playwright, WeasyPrint, or latexmk)"
         )
 
     with tempfile.TemporaryDirectory() as td:

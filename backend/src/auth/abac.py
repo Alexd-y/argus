@@ -8,6 +8,7 @@ device posture checks, session watermarking.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import time
 import uuid
@@ -314,13 +315,43 @@ def generate_session_watermark(request: AccessRequest) -> str:
     return hashlib.blake2b(raw.encode(), digest_size=16).hexdigest()
 
 
+def device_fingerprint(user_agent: str, ip_address: str) -> str:
+    """Stable device id derived from the request's UA + client IP.
+
+    Not a cryptographic device-attestation — a deterministic fingerprint an
+    operator can pre-register in ``known_device_ids`` to build an allow-list.
+    """
+    return hashlib.blake2b(
+        f"{user_agent.strip()}|{ip_address.strip()}".encode(), digest_size=16
+    ).hexdigest()
+
+
 def check_device_posture(
     user_agent: str = "",
     ip_address: str = "",
-    known_device_ids: set[str] | None = None,  # noqa: ARG001
+    known_device_ids: set[str] | None = None,
 ) -> bool:
-    """Basic device posture check."""
-    return bool(user_agent and ip_address)
+    """Device-posture heuristic for sensitive actions.
+
+    A request passes when it carries a non-empty User-Agent *and* a parseable
+    client IP. When the caller supplies an allow-list of ``known_device_ids``
+    the request's :func:`device_fingerprint` must be a member — the hook an
+    operator with a real device inventory plugs into. Absent that inventory
+    the check degrades to the presence test: deliberately permissive so the
+    control is advisory-grade (surfaces header-less / spoofed-shape callers)
+    rather than a hard gate, until richer posture signals exist.
+    """
+    ua = (user_agent or "").strip()
+    ip = (ip_address or "").strip()
+    if not ua or not ip:
+        return False
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if known_device_ids:
+        return device_fingerprint(ua, ip) in known_device_ids
+    return True
 
 
 MFA_VERIFICATION_TIMEOUT = 300

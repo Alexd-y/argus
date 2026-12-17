@@ -38,9 +38,12 @@ class SourceAnalyzer:
     4. Attempts taint path identification
     5. Discovers API endpoints and auth patterns
 
-    This is the ARGUS equivalent of Shannon's Pre-Reconnaissance agent,
-    but uses pattern-based static analysis instead of LLM-based code review.
-    A future iteration will add LLM-assisted deep analysis.
+    This is the ARGUS equivalent of Shannon's Pre-Reconnaissance agent.
+    It combines pattern-based static analysis (tree-sitter sinks/sources/taint/
+    framework detection) with an LLM-assisted deep review (``_llm_deep_review``,
+    LLMTask.THREAT_MODELING) whose sinks/taint-paths/auth-gaps are merged into
+    the result. Runs only when a repository path is available; for URL-only
+    targets (no ``repo_path``) the phase is skipped by design.
     """
 
     def __init__(self, input_data: SourceAnalysisInput) -> None:
