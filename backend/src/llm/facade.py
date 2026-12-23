@@ -57,7 +57,13 @@ from src.llm.schemas import (
     LlmResponseEnvelope,
     LlmResponseStatus,
 )
-from src.llm.task_router import _TASK_TO_ROLE, LLMTask, check_tier_escalation
+from src.llm.task_router import (
+    _TASK_TO_ROLE,
+    LLMTask,
+    LLMTaskResponse,
+    call_analysis_cloud_chain,
+    check_tier_escalation,
+)
 from src.llm.task_router import call_llm_for_task as _task_router_call
 from src.llm.telemetry import record_llm_invocation
 from src.orchestration.agent_contracts import AgentUsage
