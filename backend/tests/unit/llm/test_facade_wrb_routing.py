@@ -143,8 +143,9 @@ class TestCallLlmUnifiedWrbRouting:
             wrb._base_url = orig_url
 
     @pytest.mark.asyncio
-    async def test_pentest_task_raises_on_wrb_failure(self):
-        """Pentest tasks MUST raise when WRB fails — no cloud fallback."""
+    async def test_pentest_task_falls_back_to_cloud_chain_on_wrb_failure(self):
+        """B1 (plan §4/§5.8): WRB failure no longer fails closed — the
+        analysis cloud chain (DeepSeek → Kimi → OpenRouter Qwen3) takes over."""
         from src.llm.facade import call_llm_unified
         from src.llm.whiterabbitneo_adapter import get_whiterabbitneo_adapter
 
@@ -162,19 +163,58 @@ class TestCallLlmUnifiedWrbRouting:
                     "httpx.AsyncClient.post",
                     new=AsyncMock(return_value=mock_fail),
                 ),
-                pytest.raises(RuntimeError, match="WhiteRabbitNeo unavailable"),
+                patch(
+                    "src.llm.facade._call_via_analysis_chain", new_callable=AsyncMock
+                ) as mock_chain,
+                patch(
+                    "src.llm.facade._call_via_task_router", new_callable=AsyncMock
+                ) as mock_task_router,
+            ):
+                mock_chain.return_value = "chain-out"
+                result = await call_llm_unified("system", "user", task=LLMTask.ORCHESTRATION)
+
+            assert result == "chain-out"
+            mock_chain.assert_awaited_once()
+            mock_task_router.assert_not_called()
+        finally:
+            wrb._base_url = orig_url
+
+    @pytest.mark.asyncio
+    async def test_pentest_task_fails_closed_when_chain_gated_off(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """B1 gate: ``llm_cloud_disabled`` → WRB failure fails closed again."""
+        from src.llm.facade import call_llm_unified
+        from src.llm.whiterabbitneo_adapter import get_whiterabbitneo_adapter
+
+        monkeypatch.setattr(settings, "llm_cloud_disabled", True)
+        wrb = get_whiterabbitneo_adapter()
+        orig_url = wrb._base_url
+        try:
+            wrb._base_url = "http://wrb:8000/v1"
+
+            mock_fail = MagicMock()
+            mock_fail.status_code = 500
+            mock_fail.raise_for_status.side_effect = Exception("WRB down")
+
+            with (
+                patch(
+                    "httpx.AsyncClient.post",
+                    new=AsyncMock(return_value=mock_fail),
+                ),
+                pytest.raises(RuntimeError, match="Cloud chain is not permitted"),
             ):
                 await call_llm_unified("system", "user", task=LLMTask.ORCHESTRATION)
         finally:
             wrb._base_url = orig_url
 
     @pytest.mark.asyncio
-    async def test_pentest_task_fails_closed_when_wrb_not_configured(self):
-        """WRB not configured → pentest analysis must fail closed, never cloud.
+    async def test_pentest_task_uses_cloud_chain_when_wrb_not_configured(self):
+        """B1: unconfigured WRB → pentest analysis walks the cloud chain.
 
-        NEW-ROUTING-01: previously an unconfigured WRB silently routed every
-        task to a cloud provider, leaking pentest analysis off-box. Analysis
-        tasks must now raise instead of falling back.
+        NEW-ROUTING-01 history: an unconfigured WRB once failed closed (WRB-001).
+        Plan §4/§5.8 lifts that: the chain takes over; the legacy task-router
+        cloud path stays out of it (chain-only accounting).
         """
         from src.llm.facade import call_llm_unified
         from src.llm.whiterabbitneo_adapter import get_whiterabbitneo_adapter
@@ -185,12 +225,19 @@ class TestCallLlmUnifiedWrbRouting:
             wrb._base_url = ""  # not configured
 
             with (
-                patch("src.llm.facade._call_via_task_router", new_callable=AsyncMock) as mock_cloud,
-                pytest.raises(RuntimeError, match="not configured"),
+                patch(
+                    "src.llm.facade._call_via_analysis_chain", new_callable=AsyncMock
+                ) as mock_chain,
+                patch(
+                    "src.llm.facade._call_via_task_router", new_callable=AsyncMock
+                ) as mock_task_router,
             ):
-                await call_llm_unified("system", "user", task=LLMTask.ORCHESTRATION)
+                mock_chain.return_value = "chain-out"
+                result = await call_llm_unified("system", "user", task=LLMTask.ORCHESTRATION)
 
-            mock_cloud.assert_not_called()
+            assert result == "chain-out"
+            mock_chain.assert_awaited_once()
+            mock_task_router.assert_not_called()
         finally:
             wrb._base_url = orig_url
 
@@ -232,3 +279,42 @@ class TestTokenCounting:
         enc1 = _tiktoken_enc
         _count_tokens_tiktoken("second call")
         assert _tiktoken_enc is enc1  # cached
+
+
+class TestAnalysisCloudChainGate:
+    """B1 gate semantics for ``_analysis_cloud_chain_allowed`` (plan §5.8)."""
+
+    def test_production_is_allowed(self, monkeypatch: pytest.MonkeyPatch):
+        from src.llm import facade
+
+        monkeypatch.setattr(settings, "llm_cloud_disabled", False)
+        assert facade._analysis_cloud_chain_allowed(None, None) is True
+
+    def test_llm_cloud_disabled_blocks_everywhere(self, monkeypatch: pytest.MonkeyPatch):
+        from src.llm import facade
+
+        monkeypatch.setattr(settings, "llm_cloud_disabled", True)
+        assert facade._analysis_cloud_chain_allowed(None, None) is False
+        assert facade._analysis_cloud_chain_allowed("lab_unrestricted", None) is False
+
+    def test_lab_unrestricted_scan_option_override(self, monkeypatch: pytest.MonkeyPatch):
+        from src.llm import facade
+
+        monkeypatch.setattr(settings, "llm_cloud_disabled", False)
+        assert (
+            facade._analysis_cloud_chain_allowed("lab_unrestricted", {"lab_cloud_allowed": False})
+            is False
+        )
+        assert (
+            facade._analysis_cloud_chain_allowed("lab_unrestricted", {"lab_cloud_allowed": True})
+            is True
+        )
+
+    def test_lab_unrestricted_falls_back_to_settings(self, monkeypatch: pytest.MonkeyPatch):
+        from src.llm import facade
+
+        monkeypatch.setattr(settings, "llm_cloud_disabled", False)
+        monkeypatch.setattr(settings, "lab_cloud_allowed", False)
+        assert facade._analysis_cloud_chain_allowed("lab_unrestricted", None) is False
+        monkeypatch.setattr(settings, "lab_cloud_allowed", True)
+        assert facade._analysis_cloud_chain_allowed("lab_unrestricted", None) is True

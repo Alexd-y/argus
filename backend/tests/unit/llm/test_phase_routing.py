@@ -39,6 +39,10 @@ class TestFacadePhaseRouteExecution:
         monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
         from src.llm import facade
 
+        # B1: the phase-route cloud primary is health-gated; tests must not
+        # depend on live provider probes.
+        monkeypatch.setattr(facade, "_any_cloud_provider_healthy", lambda: True)
+
         with (
             patch.object(facade, "_call_via_task_router", new_callable=AsyncMock) as cloud,
             patch.object(facade, "_call_via_whiterabbitneo", new_callable=AsyncMock) as wrb_call,
@@ -57,6 +61,7 @@ class TestFacadePhaseRouteExecution:
         monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
         from src.llm import facade
 
+        monkeypatch.setattr(facade, "_any_cloud_provider_healthy", lambda: True)
         wrb = facade._get_wrb_adapter()
         orig = wrb._base_url
         wrb._base_url = "http://wrb:8000/v1"
@@ -77,3 +82,37 @@ class TestFacadePhaseRouteExecution:
             wrb_call.assert_awaited_once()
         finally:
             wrb._base_url = orig
+
+    async def test_phase_route_cloud_fallback_uses_analysis_chain(self, monkeypatch):
+        """B1: exploitation route (wrb→cloud) with WRB down and no cloud keys
+        configured must walk the analysis cloud chain, not fail closed."""
+        monkeypatch.setenv("ARGUS_PHASE_ROUTING_ENABLED", "true")
+        phase_routing.reset_cache()
+        from src.llm import facade
+        from src.llm.whiterabbitneo_adapter import get_whiterabbitneo_adapter
+
+        wrb = get_whiterabbitneo_adapter()
+        orig_url = wrb._base_url
+        wrb._base_url = "http://wrb:8000/v1"
+        try:
+            with (
+                patch.object(
+                    facade, "_call_via_whiterabbitneo", new_callable=AsyncMock
+                ) as wrb_call,
+                patch.object(
+                    facade, "_call_via_analysis_chain", new_callable=AsyncMock
+                ) as chain_call,
+                patch.object(facade, "_call_via_task_router", new_callable=AsyncMock) as cloud,
+                patch.object(facade, "_any_cloud_key_configured", lambda: False),
+                patch.object(facade, "_any_cloud_provider_healthy", lambda: True),
+            ):
+                wrb_call.side_effect = RuntimeError("wrb down")
+                chain_call.return_value = "chain-out"
+                out = await facade.call_llm_unified(
+                    "sys", "usr", task=LLMTask.EXPLOIT_GENERATION, phase="exploitation"
+                )
+            assert out == "chain-out"
+            chain_call.assert_awaited_once()
+            cloud.assert_not_called()
+        finally:
+            wrb._base_url = orig_url

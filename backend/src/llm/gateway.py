@@ -520,6 +520,10 @@ class UnifiedLlmGateway:
             "messages": messages,
             "temperature": 0.3,
         }
+        # B1: disable hidden chain-of-thought on OpenRouter hybrid-reasoning
+        # models (same rule as task_router._call_route; OpenRouter-specific).
+        if record.base_url and "openrouter.ai" in record.base_url:
+            payload["reasoning"] = {"enabled": False}
         url = f"{record.base_url.rstrip('/')}/chat/completions"
         headers = {"Content-Type": "application/json"}
         api_key = _get_key(record.env_key) if record.env_key else None

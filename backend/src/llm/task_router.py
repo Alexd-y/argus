@@ -61,10 +61,12 @@ class LLMTask(Enum):
     CAIRN_DIRECTIVE = "cairn_directive"
 
 
-#: Cairn blackboard tasks are pentest analysis: WhiteRabbitNeo-only, never cloud
-#: (WRB-001). They are intentionally absent from the cloud ``ROUTING_TABLE`` and the
-#: cloud ``call_llm_for_task`` fails closed for them instead of defaulting to a cloud
-#: route. They run via ``WrbAgentDriver`` (local WRB) in the Cairn worker.
+#: Cairn blackboard tasks are pentest analysis: WhiteRabbitNeo-only, never cloud.
+#: (The WRB-001 label was lifted for scan-pipeline analysis tasks by plan §4/§5.8,
+#: but Cairn keeps its own local-only invariant: tasks run via ``WrbAgentDriver``
+#: in the Cairn worker and have no cloud contract.) They are intentionally absent
+#: from the cloud ``ROUTING_TABLE`` and the cloud ``call_llm_for_task`` fails
+#: closed for them instead of defaulting to a cloud route.
 WRB_ONLY_TASKS: frozenset[LLMTask] = frozenset(
     {
         LLMTask.CAIRN_BOOTSTRAP,
@@ -454,6 +456,14 @@ async def _call_route(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    # B1 (plan §4/§5.8): OpenRouter hybrid-reasoning models (Qwen3, DeepSeek-R1
+    # family, Kimi K2 thinking) burn the token budget on hidden chain-of-thought
+    # unless explicitly disabled. The `reasoning: {enabled: false}` control is
+    # OpenRouter-specific — other providers ignore or reject unknown fields —
+    # so scope it to the OpenRouter base URL. The WRB-local equivalent
+    # (chat_template_kwargs.enable_thinking) lives in whiterabbitneo_adapter.
+    if "openrouter.ai" in route_base_url:
+        payload["reasoning"] = {"enabled": False}
 
     url = f"{route_base_url.rstrip('/')}/v1/chat/completions"
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -496,6 +506,21 @@ def _build_attempts(route: LLMRoute) -> list[tuple[str, str, str]]:
     return attempts
 
 
+def _build_task_attempts(task: LLMTask, route: LLMRoute) -> list[tuple[str, str, str]]:
+    """Route attempts + task-specific tail (B1).
+
+    OSINT never merges the general cloud chain: its only extra fallback is
+    Perplexity sonar — the plan-§4 chain's "Perplexity-OSINT" tail — so OSINT
+    cannot leak into OpenAI/DeepSeek/Gemini/Kimi-direct slots. All other tasks
+    keep the existing merge behaviour.
+    """
+    attempts = _build_attempts(route)
+    if task == LLMTask.PERPLEXITY_OSINT:
+        attempts.append(("PERPLEXITY_API_KEY", "https://api.perplexity.ai", "sonar"))
+        return attempts
+    return _merge_route_with_global_chain(attempts)
+
+
 async def call_llm_for_task(
     task: LLMTask,
     prompt: str,
@@ -510,8 +535,9 @@ async def call_llm_for_task(
     """
     route = ROUTING_TABLE.get(task)
     if route is None:
-        # WRB-001 fail-closed: Cairn analysis tasks must never reach a cloud provider.
-        # Never silently default them to the ORCHESTRATION cloud route.
+        # Fail-closed: Cairn analysis tasks must never reach a cloud provider
+        # (WRB-001 label lifted, invariant kept — see WRB_ONLY_TASKS). Never
+        # silently default them to the ORCHESTRATION cloud route.
         if task in WRB_ONLY_TASKS:
             raise RuntimeError(
                 f"{task.value} is WhiteRabbitNeo-only (WRB-001); the cloud task router "
@@ -519,7 +545,7 @@ async def call_llm_for_task(
             )
         route = ROUTING_TABLE[LLMTask.ORCHESTRATION]
 
-    attempts = _merge_route_with_global_chain(_build_attempts(route))
+    attempts = _build_task_attempts(task, route)
 
     last_error: Exception | None = None
     skipped_no_key: list[str] = []
@@ -560,6 +586,89 @@ async def call_llm_for_task(
 
     msg = (
         f"All providers failed for task {task.value}: "
+        f"{type(last_error).__name__ if last_error else 'no providers configured'}"
+    )
+    if skipped_no_key:
+        msg += ". Skipped (no or empty API key): " + ", ".join(skipped_no_key)
+    raise LLMAllProvidersFailedError(msg)
+
+
+# --- B1: uncensored cloud fallback chain for pentest analysis (plan §4/§5.8) ---
+# WRB-001 (local-only analysis) is lifted: when WRB fails or is unconfigured,
+# analysis tasks walk an explicit cloud chain instead of failing closed. Order
+# is deliberate (plan W1 gate): DeepSeek first (cheapest uncensored), Kimi via
+# OpenRouter second, OpenRouter Qwen3-32B last as the general-purpose slot.
+# Model IDs are env-overridable so OpenRouter slug drift (kimi-k2 was delisted
+# for kimi-k2.5) never requires a code change. The abliterated-model slot
+# (plan §10) waits on the B2 benchmark: "if 33B benchmark is weak".
+_ANALYSIS_CHAIN_DEFAULTS: tuple[tuple[str, str, str], ...] = (
+    ("DEEPSEEK_API_KEY", "https://api.deepseek.com", "deepseek-chat"),
+    ("OPENROUTER_API_KEY", "https://openrouter.ai/api", "moonshotai/kimi-k2.5"),
+    ("OPENROUTER_API_KEY", "https://openrouter.ai/api", "qwen/qwen3-32b"),
+)
+_ANALYSIS_CHAIN_MODEL_OVERRIDES: tuple[str, ...] = (
+    "ARGUS_ANALYSIS_CHAIN_DEEPSEEK_MODEL",
+    "ARGUS_ANALYSIS_CHAIN_KIMI_MODEL",
+    "ARGUS_ANALYSIS_CHAIN_OPENROUTER_MODEL",
+)
+
+
+def _analysis_chain_attempts() -> list[tuple[str, str, str]]:
+    """Ordered (env_key, base_url, model) chain, honouring per-slot env overrides."""
+    attempts: list[tuple[str, str, str]] = []
+    for index, (env_key, base_url, default_model) in enumerate(_ANALYSIS_CHAIN_DEFAULTS):
+        override = (os.environ.get(_ANALYSIS_CHAIN_MODEL_OVERRIDES[index]) or "").strip()
+        attempts.append((env_key, base_url, override or default_model))
+    return attempts
+
+
+async def call_analysis_cloud_chain(
+    prompt: str,
+    system_prompt: str | None = None,
+    *,
+    max_tokens: int = 2000,
+    temperature: float = 0.2,
+) -> LLMTaskResponse:
+    """Walk the B1 analysis cloud chain sequentially (WRB failure path).
+
+    Same skip-on-missing-key / failover-on-error semantics as
+    ``call_llm_for_task``, but with the explicit plan-§4 order instead of the
+    per-task routing table + global-chain merge. Raises
+    ``LLMAllProvidersFailedError`` when every slot is keyless or fails.
+    """
+    last_error: Exception | None = None
+    skipped_no_key: list[str] = []
+    seen_skip: set[str] = set()
+    for env_key, base_url, model in _analysis_chain_attempts():
+        if not _get_key(env_key):
+            if env_key not in seen_skip:
+                seen_skip.add(env_key)
+                skipped_no_key.append(env_key)
+            continue
+        try:
+            return await _call_route(
+                route_env_key=env_key,
+                route_base_url=base_url,
+                model=model,
+                prompt=prompt,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        except Exception as e:
+            last_error = e
+            logger.warning(
+                "analysis_cloud_chain_attempt_failed",
+                extra={
+                    "event": "analysis_cloud_chain_attempt_failed",
+                    "provider": env_key,
+                    "model": model,
+                    "error_type": type(e).__name__,
+                },
+            )
+
+    msg = (
+        "Analysis cloud chain exhausted: "
         f"{type(last_error).__name__ if last_error else 'no providers configured'}"
     )
     if skipped_no_key:

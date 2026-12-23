@@ -1,22 +1,25 @@
 """Unified LLM entry point — single source of truth for all LLM calls in ARGUS.
 
-WhiteRabbitNeo V3 7B is the primary AI for ALL pentest analysis tasks.
-Cloud providers (DeepSeek, OpenAI, Perplexity) serve only as supplements
-for report formatting and OSINT enrichment.
+WhiteRabbitNeo (32B AWQ, local GPU) is the primary AI for ALL pentest analysis
+tasks. Cloud providers (DeepSeek, Kimi, OpenRouter, Perplexity) serve as report
+supplements, OSINT enrichment, and the B1 analysis fallback chain.
 
-Routing logic:
-  - Pentest tasks (ORCHESTRATION, THREAT_MODELING, …) → WhiteRabbitNeo ONLY.
-    If WRB is unavailable OR not configured, these tasks fail closed (RuntimeError);
-    cloud fallback is never permitted (local-only confidentiality invariant).
+Routing logic (plan §4/§5.8; WRB-001 local-only invariant lifted):
+  - Pentest tasks (ORCHESTRATION, THREAT_MODELING, …) → WhiteRabbitNeo first.
+    If WRB is unavailable OR not configured, the analysis cloud chain
+    (DeepSeek → Kimi → OpenRouter Qwen3) takes over when permitted by
+    ``_analysis_cloud_chain_allowed`` (kill-switch / LAB gate); tasks fail
+    closed only when the cloud chain is gated off.
   - Report tasks (REPORT_SECTION, EXECUTIVE_SUMMARY, COST_SUMMARY) → WRB first, cloud fallback
-  - OSINT tasks (PERPLEXITY_OSINT) → Perplexity directly (WRB has no internet)
+  - OSINT tasks (PERPLEXITY_OSINT) → Perplexity directly, then OpenRouter (no chain leak)
   - No task specified → legacy generic router
 
 BKL-006: eliminates the three-way split between router / task_router / llm_config.
 FIX-004: integrates ScanCostTracker — every LLM call records token usage when scan_id is provided.
 LLM-004/M-3: token counting via response.usage primary, tiktoken cl100k_base fallback.
 AUD4-003/M-1: deprecation warning when task=None; tiktoken only as fallback.
-WRB-001: WhiteRabbitNeo-first routing for all pentest analysis tasks.
+B1: analysis cloud chain (DeepSeek → Kimi → OpenRouter Qwen3) replaces the
+WRB-001 fail-closed for analysis tasks; WRB remains primary.
 """
 
 from __future__ import annotations
@@ -475,6 +478,30 @@ async def _call_via_unified_gateway(
             phase=phase,
         )
 
+    # B1: analysis tasks — the WRB-001 fail-closed is replaced by the explicit
+    # cloud chain when the lab/kill-switch gate permits it (plan §4/§5.8).
+    if envelope.status == LlmResponseStatus.PROVIDER_ERROR and _analysis_cloud_chain_allowed(
+        execution_mode, scan_options
+    ):
+        logger.info(
+            "unified_gateway_provider_error_cloud_chain",
+            extra={
+                "event": "unified_gateway_provider_error_cloud_chain",
+                "task": task.value,
+                "phase": phase,
+                "error_code": envelope.result.get("error_code", "provider_error"),
+            },
+        )
+        return await _call_via_analysis_chain(
+            task,
+            system_prompt,
+            user_prompt,
+            scan_id=scan_id,
+            phase=phase,
+            scan_options=scan_options,
+            execution_mode=execution_mode,
+        )
+
     if scan_id and envelope.usage:
         model_label = envelope.model or envelope.alias or "unified_gateway"
         _record_llm_cost(
@@ -521,6 +548,71 @@ def _any_cloud_provider_healthy() -> bool:
     from src.llm.health_gate import provider_healthy
 
     return any(_get_key(env) and provider_healthy(base, env) for base, env in _CLOUD_HEALTH_PROBES)
+
+
+def _analysis_cloud_chain_allowed(
+    execution_mode: str | None,
+    scan_options: dict | None,
+) -> bool:
+    """Whether the B1 analysis cloud chain may run for this request.
+
+    Mirrors :func:`src.llm.unified_router._resolve_lab_cloud_allowed` so all
+    cloud paths agree (plan §5.8): ``settings.llm_cloud_disabled`` kills every
+    cloud call; for ``lab_unrestricted`` scans ``lab_cloud_allowed`` (env
+    ``LAB_CLOUD_ALLOWED`` / scan-option override, default ``True``) gates it;
+    production and quick scans are unrestricted here.
+
+    Note: ``ExecutionMode.LAB_UNRESTRICTED`` is the lab mode; a *restricted*
+    lab scan runs in production mode and is gated by the kill-switch config
+    instead (plan §5 item 3).
+    """
+    if getattr(settings, "llm_cloud_disabled", False):
+        return False
+    mode = _resolve_execution_mode(execution_mode, scan_options)
+    if mode == ExecutionMode.LAB_UNRESTRICTED:
+        return _resolve_lab_cloud_allowed(mode, scan_options)
+    return True
+
+
+async def _call_via_analysis_chain(
+    task: LLMTask,
+    system_prompt: str | None,
+    user_prompt: str,
+    *,
+    scan_id: str | None,
+    phase: str,
+    scan_options: dict | None = None,
+    execution_mode: str | None = None,
+) -> str:
+    """B1 cloud fallback for analysis tasks: DeepSeek → Kimi → OpenRouter Qwen3.
+
+    Replaces the WRB-001 fail-closed (plan §4/§5.8). Same cost/telemetry
+    accounting as :func:`_call_via_task_router` (shared
+    :func:`_finalize_cloud_response`). Raises ``LLMAllProvidersFailedError``
+    when every chain slot is keyless or fails.
+    """
+    _t0 = time.perf_counter()
+    logger.warning(
+        "analysis_cloud_chain_start",
+        extra={
+            "event": "analysis_cloud_chain_start",
+            "task_type": task.value,
+            "execution_mode": _resolve_execution_mode(execution_mode, scan_options).value,
+        },
+    )
+    response = await call_analysis_cloud_chain(
+        user_prompt,
+        system_prompt=system_prompt,
+    )
+    return _finalize_cloud_response(
+        response,
+        task=task,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        scan_id=scan_id,
+        phase=phase,
+        started=_t0,
+    )
 
 
 def _count_tokens_tiktoken(text: str) -> int:
@@ -693,6 +785,7 @@ async def _execute_quick_route(
     scan_id: str | None,
     phase: str,
     scan_options: dict | None,
+    execution_mode: str | None = None,
 ) -> str:
     """Quick-mode routing: Qwythos planner/reporter, WRB critic, small fingerprint/triage.
 
@@ -754,7 +847,31 @@ async def _execute_quick_route(
                         "error_type": type(exc).__name__,
                     },
                 )
+                # B1: WRB failure previously failed the quick scan closed here
+                # (no cloud path at all). Route the critic through the cloud
+                # chain when quick mode permits cloud (opt-in via scan_options,
+                # same gate as the qwythos-fallback cloud reporter above).
+                if cloud_ok:
+                    return await _call_via_analysis_chain(
+                        LLMTask.QUICK_CRITIC,
+                        system_prompt,
+                        user_prompt,
+                        scan_id=scan_id,
+                        phase=phase,
+                        scan_options=scan_options,
+                        execution_mode=execution_mode,
+                    )
                 raise RuntimeError("wrb_unavailable:quick_critic") from exc
+        if cloud_ok:
+            return await _call_via_analysis_chain(
+                LLMTask.QUICK_CRITIC,
+                system_prompt,
+                user_prompt,
+                scan_id=scan_id,
+                phase=phase,
+                scan_options=scan_options,
+                execution_mode=execution_mode,
+            )
         raise RuntimeError("wrb_unavailable:quick_critic")
 
     if task in _QUICK_SMALL_TASKS:
@@ -868,6 +985,32 @@ async def _call_via_task_router(
                 estimated=False,
             )
         )
+    return _finalize_cloud_response(
+        response,
+        task=task,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        scan_id=scan_id,
+        phase=phase,
+        started=_t0,
+    )
+
+
+def _finalize_cloud_response(
+    response: LLMTaskResponse,
+    *,
+    task: LLMTask,
+    system_prompt: str | None,
+    user_prompt: str,
+    scan_id: str | None,
+    phase: str,
+    started: float,
+) -> str:
+    """Shared tail for cloud paths: usage recording + cost + invocation ledger.
+
+    B1: factored out of ``_call_via_task_router`` so the analysis cloud chain
+    (``_call_via_analysis_chain``) records cost/telemetry identically.
+    """
     prompt_tok = response.prompt_tokens
     completion_tok = response.completion_tokens
     if not prompt_tok and not completion_tok:
@@ -890,7 +1033,7 @@ async def _call_via_task_router(
         response_text=response.text,
         prompt_tokens=int(prompt_tok or 0),
         completion_tokens=int(completion_tok or 0),
-        latency_ms=int((time.perf_counter() - _t0) * 1000),
+        latency_ms=int((time.perf_counter() - started) * 1000),
         scan_id=scan_id,
         phase=phase,
     )
@@ -924,6 +1067,8 @@ async def _execute_phase_route(
     *,
     scan_id: str | None,
     phase: str,
+    scan_options: dict | None = None,
+    execution_mode: str | None = None,
 ) -> str:
     """Execute a phase-routed LLM call: primary (cloud|wrb) with optional fallback.
 
@@ -1023,9 +1168,24 @@ async def _execute_phase_route(
         increment_llm_fallback()
         if route.fallback == "cloud":
             if not _any_cloud_key_configured():
-                raise
-            text = await _run_cloud()
-            chosen_alias = f"{route.primary_alias}->cloud_fallback"
+                # B1: no configured cloud primary — walk the analysis cloud
+                # chain when the gate permits it (plan §4/§5.8).
+                if _analysis_cloud_chain_allowed(execution_mode, scan_options):
+                    text = await _call_via_analysis_chain(
+                        task,
+                        system_prompt,
+                        user_prompt,
+                        scan_id=scan_id,
+                        phase=phase,
+                        scan_options=scan_options,
+                        execution_mode=execution_mode,
+                    )
+                    chosen_alias = f"{route.primary_alias}->cloud_chain_fallback"
+                else:
+                    raise
+            else:
+                text = await _run_cloud()
+                chosen_alias = f"{route.primary_alias}->cloud_fallback"
         elif route.fallback == "qwythos":
             text = await _run_qwythos()
             chosen_alias = f"{route.primary_alias}->qwythos_fallback"
@@ -1304,6 +1464,7 @@ async def _call_llm_unified_impl(
             scan_id=scan_id,
             phase=phase,
             scan_options=scan_options,
+            execution_mode=execution_mode,
         )
         _safety_check_response(result, task.value)
         return result
@@ -1320,6 +1481,8 @@ async def _call_llm_unified_impl(
             task,
             scan_id=scan_id,
             phase=phase,
+            scan_options=scan_options,
+            execution_mode=execution_mode,
         )
         _safety_check_response(result, task.value)
         return result
@@ -1402,6 +1565,28 @@ async def _call_llm_unified_impl(
                     )
                     _safety_check_response(result, task.value)
                     return result
+                # B1 (plan §4/§5.8): WRB-001 fail-closed replaced by the explicit
+                # cloud chain (DeepSeek → Kimi → OpenRouter Qwen3) when the gate
+                # permits it; analysis no longer dies on a WRB outage.
+                if _analysis_cloud_chain_allowed(execution_mode, scan_options):
+                    logger.info(
+                        "whiterabbitneo_fallback_to_cloud_chain",
+                        extra={
+                            "event": "whiterabbitneo_fallback_to_cloud_chain",
+                            "task": task.value,
+                        },
+                    )
+                    result = await _call_via_analysis_chain(
+                        task,
+                        system_prompt,
+                        user_prompt,
+                        scan_id=scan_id,
+                        phase=phase,
+                        scan_options=scan_options,
+                        execution_mode=execution_mode,
+                    )
+                    _safety_check_response(result, task.value)
+                    return result
                 net_hint = ""
                 if isinstance(exc, httpx.TimeoutException):
                     net_hint = (
@@ -1413,17 +1598,17 @@ async def _call_llm_unified_impl(
                 raise RuntimeError(
                     f"WhiteRabbitNeo unavailable for pentest task {task.value}. "
                     f"{net_hint}"
-                    "Cloud fallback is not permitted for analysis tasks. "
+                    "Cloud chain is not permitted here "
+                    "(llm_cloud_disabled=true or lab_cloud_allowed=false in LAB mode). "
                     "Ensure WRB container is running and responsive."
                 ) from exc
 
     # WRB not configured. Report-supplement tasks may still use cloud providers
-    # (formatting only — no sensitive pentest data). Analysis tasks MUST fail
-    # closed: silently shipping target details, discovered findings, or
-    # exploitation reasoning to a cloud provider would violate the local-only
-    # confidentiality invariant (WRB-001) that pentest analysis never leaves the
-    # box. Exploit/PoC tasks reach this point only when no cloud path applied
-    # earlier (no key, or ARGUS_EXPLOIT_LLM=wrb), so they fail closed too.
+    # (formatting only — no sensitive pentest data). Analysis tasks fall through
+    # to the B1 cloud chain below when the gate permits it; they fail closed
+    # only when the cloud chain is gated off (kill-switch / LAB flag).
+    # Exploit/PoC tasks reach this point only when no cloud path applied
+    # earlier (no key, or ARGUS_EXPLOIT_LLM=wrb).
     if _cloud_fallback_allowed(task):
         logger.info(
             "whiterabbitneo_not_configured_using_cloud_fallback",
@@ -1442,6 +1627,29 @@ async def _call_llm_unified_impl(
         _safety_check_response(result, task.value)
         return result
 
+    # B1 (plan §4/§5.8): unconfigured WRB no longer fails analysis closed —
+    # walk the cloud chain when the gate permits it.
+    if _analysis_cloud_chain_allowed(execution_mode, scan_options):
+        logger.info(
+            "whiterabbitneo_not_configured_cloud_chain",
+            extra={
+                "event": "whiterabbitneo_not_configured_cloud_chain",
+                "task": task.value,
+                "phase": phase,
+            },
+        )
+        result = await _call_via_analysis_chain(
+            task,
+            system_prompt,
+            user_prompt,
+            scan_id=scan_id,
+            phase=phase,
+            scan_options=scan_options,
+            execution_mode=execution_mode,
+        )
+        _safety_check_response(result, task.value)
+        return result
+
     logger.error(
         "whiterabbitneo_not_configured_fail_closed",
         extra={
@@ -1452,8 +1660,8 @@ async def _call_llm_unified_impl(
     )
     raise RuntimeError(
         f"WhiteRabbitNeo is not configured, but pentest analysis task "
-        f"{task.value} requires it. Cloud fallback is not permitted for "
-        f"analysis tasks — pentest analysis must stay local (WRB-001). "
+        f"{task.value} requires it. Cloud chain is not permitted here "
+        f"(llm_cloud_disabled=true or lab_cloud_allowed=false in LAB mode). "
         f"Set WHITERABBITNEO_URL so the local model is reachable."
     )
 

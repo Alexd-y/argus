@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from src.llm.errors import LLMAllProvidersFailedError
@@ -13,8 +13,12 @@ from src.llm.task_router import (
     WRB_ONLY_TASKS,
     LLMRoute,
     LLMTask,
+    LLMTaskResponse,
+    _analysis_chain_attempts,
+    _build_task_attempts,
     _call_route,
     _merge_route_with_global_chain,
+    call_analysis_cloud_chain,
     call_llm_for_task,
 )
 from src.orchestration.ai_prompts import _PHASE_TO_TASK
@@ -183,11 +187,14 @@ class TestRoutingTable:
         assert route.max_tokens == 500
 
     def test_perplexity_osint_route_same_provider_fallback(self):
+        # B1-era host routing: OSINT primary AND fallback both live on
+        # OpenRouter (Perplexity ran out of credits); _build_task_attempts
+        # appends the Perplexity sonar tail on top (see chain tests below).
         route = ROUTING_TABLE[LLMTask.PERPLEXITY_OSINT]
-        assert route.provider_env_key == "PERPLEXITY_API_KEY"
-        assert route.fallback_env_key == "PERPLEXITY_API_KEY"
-        assert route.model == "sonar-pro"
-        assert route.fallback_model == "sonar"
+        assert route.provider_env_key == "OPENROUTER_API_KEY"
+        assert route.fallback_env_key == "OPENROUTER_API_KEY"
+        assert route.model == "meta-llama/llama-3.3-70b-instruct"
+        assert route.fallback_model == "qwen/qwen-2.5-72b-instruct"
 
 
 class TestGlobalFallbackChain:
@@ -310,3 +317,131 @@ class TestCallRoute:
                 max_tokens=100,
                 temperature=0.3,
             )
+
+
+class TestAnalysisCloudChain:
+    """B1: explicit DeepSeek → Kimi → OpenRouter-Qwen3 chain (plan §4/§5.8)."""
+
+    def test_chain_attempt_order_and_models(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.delenv("ARGUS_ANALYSIS_CHAIN_DEEPSEEK_MODEL", raising=False)
+        monkeypatch.delenv("ARGUS_ANALYSIS_CHAIN_KIMI_MODEL", raising=False)
+        monkeypatch.delenv("ARGUS_ANALYSIS_CHAIN_OPENROUTER_MODEL", raising=False)
+        attempts = _analysis_chain_attempts()
+        assert [a[0] for a in attempts] == [
+            "DEEPSEEK_API_KEY",
+            "OPENROUTER_API_KEY",
+            "OPENROUTER_API_KEY",
+        ]
+        assert [a[2] for a in attempts] == [
+            "deepseek-chat",
+            "moonshotai/kimi-k2.5",
+            "qwen/qwen3-32b",
+        ]
+
+    def test_chain_model_env_overrides(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("ARGUS_ANALYSIS_CHAIN_KIMI_MODEL", "my/kimi")
+        attempts = _analysis_chain_attempts()
+        assert attempts[1][2] == "my/kimi"
+        # Untouched slots keep their defaults.
+        assert attempts[0][2] == "deepseek-chat"
+
+    def test_osint_attempts_append_perplexity_tail_without_chain_leak(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.delenv("LLM_PRIMARY_PROVIDER", raising=False)
+        route = ROUTING_TABLE[LLMTask.PERPLEXITY_OSINT]
+        attempts = _build_task_attempts(LLMTask.PERPLEXITY_OSINT, route)
+        assert attempts[-1] == ("PERPLEXITY_API_KEY", "https://api.perplexity.ai", "sonar")
+        env_keys = {a[0] for a in attempts}
+        # No general-chain leak: OSINT may only use its route keys + the tail.
+        assert env_keys <= {"OPENROUTER_API_KEY", "PERPLEXITY_API_KEY"}
+        assert "DEEPSEEK_API_KEY" not in env_keys
+        assert "OPENAI_API_KEY" not in env_keys
+        assert "GOOGLE_API_KEY" not in env_keys
+
+    @pytest.mark.asyncio
+    async def test_chain_raises_when_all_slots_keyless(self):
+        from src.llm import task_router as tr
+
+        with (
+            patch.object(tr, "_get_key", return_value=None),
+            pytest.raises(LLMAllProvidersFailedError, match="Analysis cloud chain exhausted"),
+        ):
+            await call_analysis_cloud_chain("probe")
+
+    @pytest.mark.asyncio
+    async def test_chain_skips_keyless_slot_and_uses_first_configured(self):
+        from src.llm import task_router as tr
+
+        def fake_get_key(env: str):
+            return "k" if env == "OPENROUTER_API_KEY" else None
+
+        with (
+            patch.object(tr, "_get_key", side_effect=fake_get_key),
+            patch.object(tr, "_call_route", new_callable=AsyncMock) as mock_route,
+        ):
+            mock_route.return_value = LLMTaskResponse(
+                text="ok",
+                provider="OPENROUTER_API_KEY",
+                model="moonshotai/kimi-k2.5",
+                prompt_tokens=1,
+                completion_tokens=2,
+            )
+            resp = await call_analysis_cloud_chain("probe")
+
+        assert resp.text == "ok"
+        # DeepSeek slot skipped (keyless) → first OpenRouter slot (Kimi) used.
+        assert mock_route.await_count == 1
+        kwargs = mock_route.call_args.kwargs
+        assert kwargs["route_env_key"] == "OPENROUTER_API_KEY"
+        assert kwargs["model"] == "moonshotai/kimi-k2.5"
+
+    @pytest.mark.asyncio
+    async def test_reasoning_disabled_injected_only_for_openrouter(self):
+        """OpenRouter hybrid-reasoning models need ``reasoning: {enabled: false}``;
+        other providers must not see the field (plan §4/§5.8)."""
+
+        def make_resp():
+            resp = MagicMock()
+            resp.json.return_value = {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+            }
+            resp.raise_for_status.return_value = None
+            return resp
+
+        from src.llm import task_router as tr
+
+        with (
+            patch.object(tr, "_get_key", return_value="fake-key"),
+            patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post,
+        ):
+            mock_post.return_value = make_resp()
+            await _call_route(
+                route_env_key="DEEPSEEK_API_KEY",
+                route_base_url="https://api.deepseek.com",
+                model="deepseek-chat",
+                prompt="p",
+                system_prompt=None,
+                max_tokens=10,
+                temperature=0.2,
+            )
+            payload = mock_post.call_args.kwargs["json"]
+            assert "reasoning" not in payload
+
+        with (
+            patch.object(tr, "_get_key", return_value="fake-key"),
+            patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post,
+        ):
+            mock_post.return_value = make_resp()
+            await _call_route(
+                route_env_key="OPENROUTER_API_KEY",
+                route_base_url="https://openrouter.ai/api",
+                model="qwen/qwen3-32b",
+                prompt="p",
+                system_prompt=None,
+                max_tokens=10,
+                temperature=0.2,
+            )
+            payload = mock_post.call_args.kwargs["json"]
+            assert payload.get("reasoning") == {"enabled": False}

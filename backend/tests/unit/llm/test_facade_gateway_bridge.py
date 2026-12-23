@@ -154,9 +154,45 @@ class TestFacadeGatewayFlagOn:
             )
 
     @pytest.mark.asyncio
-    async def test_provider_error_fail_closed_for_pentest(self, gateway_flag_on: None) -> None:
+    async def test_provider_error_falls_back_to_cloud_chain_for_pentest(
+        self, gateway_flag_on: None
+    ) -> None:
+        """B1: gateway PROVIDER_ERROR on an analysis task walks the cloud chain."""
         from src.llm.facade import call_llm_unified
 
+        envelope = LlmResponseEnvelope(
+            request_id="req-1",
+            status=LlmResponseStatus.PROVIDER_ERROR,
+            result={"error_code": "timeout"},
+        )
+        mock_gateway = AsyncMock()
+        mock_gateway.generate = AsyncMock(return_value=envelope)
+
+        with (
+            patch("src.llm.facade.get_unified_llm_gateway", return_value=mock_gateway),
+            patch(
+                "src.llm.facade._call_via_analysis_chain",
+                new_callable=AsyncMock,
+                return_value="chain-out",
+            ) as mock_chain,
+        ):
+            result = await call_llm_unified(
+                "system",
+                "user",
+                task=LLMTask.ORCHESTRATION,
+            )
+
+        assert result == "chain-out"
+        mock_chain.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_provider_error_fail_closed_for_pentest_when_chain_gated_off(
+        self, gateway_flag_on: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """B1 gate: ``llm_cloud_disabled`` → PROVIDER_ERROR fails closed again."""
+        from src.llm.facade import call_llm_unified
+
+        monkeypatch.setattr(settings, "llm_cloud_disabled", True)
         envelope = LlmResponseEnvelope(
             request_id="req-1",
             status=LlmResponseStatus.PROVIDER_ERROR,

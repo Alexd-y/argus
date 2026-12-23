@@ -11,13 +11,16 @@ _OPENAI_CHAT_URL = "/v1/chat/completions"
 # Provider configs: (env_key, base_url, default_model)
 # Kimi (Moonshot) and Gemini are served THROUGH OpenRouter: the direct Moonshot /
 # Google keys are unreliable here, while OPENROUTER_API_KEY is valid and fronts both
-# models (verified slugs: moonshotai/kimi-k2, google/gemini-2.5-flash).
+# models. Slugs re-verified against the live OpenRouter catalogue 2026-12-23:
+# kimi-k2 and gemini-2.5-flash were delisted; kimi-k2.5 and gemini-2.5-flash-lite
+# are the current equivalents (OpenRouter retires slugs regularly — check
+# https://openrouter.ai/api/v1/models before pinning a new one).
 _PROVIDERS: list[tuple[str, str, str]] = [
     ("OPENAI_API_KEY", "https://api.openai.com", "gpt-4o-mini"),
     ("DEEPSEEK_API_KEY", "https://api.deepseek.com", "deepseek-chat"),
     ("OPENROUTER_API_KEY", "https://openrouter.ai/api", "openai/gpt-4o-mini"),
-    ("OPENROUTER_API_KEY", "https://openrouter.ai/api", "moonshotai/kimi-k2"),
-    ("OPENROUTER_API_KEY", "https://openrouter.ai/api", "google/gemini-2.5-flash"),
+    ("OPENROUTER_API_KEY", "https://openrouter.ai/api", "moonshotai/kimi-k2.5"),
+    ("OPENROUTER_API_KEY", "https://openrouter.ai/api", "google/gemini-2.5-flash-lite"),
     ("PERPLEXITY_API_KEY", "https://api.perplexity.ai", "sonar"),
 ]
 
@@ -60,6 +63,10 @@ class OpenAICompatibleAdapter:
             "messages": messages,
             "temperature": 0.3,
         }
+        # B1: disable hidden chain-of-thought on OpenRouter hybrid-reasoning
+        # models (same rule as task_router._call_route; OpenRouter-specific).
+        if "openrouter.ai" in self._base_url:
+            payload["reasoning"] = {"enabled": False}
 
         url = f"{self._base_url}{_OPENAI_CHAT_URL}"
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
