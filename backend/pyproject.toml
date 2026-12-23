@@ -3,7 +3,9 @@ name = "argus-backend"
 version = "0.1.0"
 description = "ARGUS Backend — FastAPI pentest orchestration"
 readme = "README.md"
-requires-python = ">=3.12"
+# Cap <3.13: the dependency tree (latex extra et al.) does not resolve for
+# 3.13/3.14 yet; Dockerfile and CI are 3.12-only. Uncapping breaks `uv lock`.
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "boto3>=1.34.0",
     "botocore>=1.34.0",
@@ -79,18 +81,22 @@ dependencies = [
 mcp_extras = [
     "mcp-server-fetch>=2025.4.0",
 ]
-# ARG-048 — LaTeX Phase-2 (Cycle 5). Operators who select the LaTeX PDF
-# backend in production (``REPORT_PDF_BACKEND=latex``) need ``jinja2-latex``
-# installed to render the per-tier ``main.tex.j2`` templates. The runtime
-# image ships without LaTeX deps by default (Cairo/WeasyPrint is the
-# default backend), so this is gated behind an opt-in extras group:
-#   pip install '.[latex]'
-# CI mirrors this in the ``requires_latex`` job; dev environments get
-# ``jinja2-latex`` for free via the ``dev`` group below so the parity
-# tests in ``tests/integration/reports/test_latex_phase2_parity.py``
-# can import it without a separate install step.
+# ARG-048 — LaTeX Phase-2 (Cycle 5). The LaTeX PDF backend
+# (``REPORT_PDF_BACKEND=latex``) renders the per-tier ``main.tex.j2``
+# templates with the base ``jinja2`` dependency and shells out to
+# ``latexmk``; production needs system texlive, not a pip package (see
+# .github/workflows/pdfa-validation.yml). The historical ``jinja2-latex``
+# pin had no installable distribution on PyPI and made `uv lock`
+# unsatisfiable for every python version; it is removed and the extra kept
+# empty so ``pip install '.[latex]'`` keeps resolving. The runtime image
+# ships without LaTeX deps by default (Cairo/WeasyPrint is the default
+# backend).
 latex = [
-    "jinja2-latex>=0.11",
+    # jinja2-latex removed: no installable distribution on PyPI (404) and never
+    # imported — the LaTeX PDF backend shells out to ``latexmk`` directly (needs
+    # system texlive; see .github/workflows/pdfa-validation.yml). Extra kept
+    # empty so ``pip install '.[latex]'`` keeps resolving; the phantom pin
+    # broke `uv lock` (and pip install -r requirements-dev.txt, cf. dev notes).
 ]
 dev = [
     "pytest>=7.4.0",
