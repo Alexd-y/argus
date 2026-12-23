@@ -151,9 +151,12 @@ ec2_call() { # ec2_call start|stop
     *) past="started" ;;
   esac
   local out rc
+  rc=0
+  # set -e guard: a failing command substitution would otherwise exit the
+  # shell right here (the aws CLI returns 254 on retry-exhausted errors such
+  # as InsufficientInstanceCapacity) before the ERROR below can be logged.
   out=$(aws ec2 "${verb}-instances" --region "$AWS_REGION" \
-    --instance-ids "$GPU_INSTANCE_ID" 2>&1)
-  rc=$?
+    --instance-ids "$GPU_INSTANCE_ID" 2>&1) || rc=$?
   if [ "$rc" -eq 0 ]; then
     log "$past ${GPU_INSTANCE_ID}"
   else
