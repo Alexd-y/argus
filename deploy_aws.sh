@@ -21,7 +21,6 @@ cd "$SCRIPT_DIR"
 
 COMPOSE_FILE="infra/docker-compose.yml"
 ENV_FILE="infra/.env"
-DC=(docker compose -f "$COMPOSE_FILE")
 ALLOW_LAB_UNRESTRICTED="${ALLOW_LAB_UNRESTRICTED:-0}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-40}"
 HEALTH_SLEEP="${HEALTH_SLEEP:-3}"
@@ -35,13 +34,33 @@ ok()   { printf '\033[1;32m    OK: %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m    WARN: %s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
+# --- Container engine (pin Podman — the real host runtime) ------------------
+# The AWS host runs Podman rootless; snap-docker is installed but NOT running,
+# so a hard "docker" assumption drifts from reality. Prefer podman, fall back
+# to docker, allow an explicit override via ARGUS_ENGINE=docker|podman.
+ENGINE="${ARGUS_ENGINE:-}"
+if [ -z "$ENGINE" ]; then
+  if   command -v podman >/dev/null 2>&1; then ENGINE=podman
+  elif command -v docker >/dev/null 2>&1; then ENGINE=docker
+  else die "no container engine on PATH (need podman or docker)"; fi
+fi
+
+if [ "$ENGINE" = podman ]; then
+  if   podman compose version >/dev/null 2>&1;  then DC=(podman compose -f "$COMPOSE_FILE")
+  elif command -v podman-compose >/dev/null 2>&1; then DC=(podman-compose -f "$COMPOSE_FILE")
+  else die "podman present but no compose provider (install podman-compose or the compose plugin)"; fi
+else
+  docker compose version >/dev/null 2>&1 || die "docker compose v2 plugin required"
+  DC=(docker compose -f "$COMPOSE_FILE")
+fi
+
 # --- 0. Preconditions ------------------------------------------------------
-log "Checking prerequisites"
-command -v docker >/dev/null 2>&1 || die "docker not found on PATH"
-docker compose version >/dev/null 2>&1 || die "docker compose v2 plugin required"
+log "Checking prerequisites (engine=$ENGINE)"
+command -v "$ENGINE" >/dev/null 2>&1 || die "$ENGINE not found on PATH"
+"${DC[@]}" version >/dev/null 2>&1 || die "compose not usable for engine=$ENGINE"
 [ -f "$COMPOSE_FILE" ] || die "missing $COMPOSE_FILE — run this from the repo root"
 [ -f "$ENV_FILE" ]     || die "missing $ENV_FILE"
-ok "docker + compose + files present"
+ok "$ENGINE + compose + files present"
 
 # --- 2. Sanitize env (CRLF from Windows edits + trailing spaces) -----------
 log "Sanitizing $ENV_FILE (CRLF / trailing whitespace)"
@@ -135,7 +154,7 @@ ok "compose up issued"
 log "Waiting for backend to become healthy"
 backend_healthy=0
 for i in $(seq 1 "$HEALTH_RETRIES"); do
-  status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}nohealthcheck{{end}}' argus-backend 2>/dev/null || echo missing)"
+  status="$("$ENGINE" inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}nohealthcheck{{end}}' argus-backend 2>/dev/null || echo missing)"
   case "$status" in
     healthy)       backend_healthy=1; break ;;
     nohealthcheck) warn "backend has no healthcheck; skipping wait"; backend_healthy=1; break ;;
