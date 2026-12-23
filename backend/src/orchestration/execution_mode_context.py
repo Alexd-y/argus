@@ -27,6 +27,7 @@ from src.execution_mode.mode import (
 from src.execution_mode.policy_bridge import evaluate_with_execution_mode
 from src.execution_mode.runtime_context import bind_phase_execution_mode
 from src.recon.mcp.policy import evaluate_tool_approval_policy
+from src.security.verdict import SecurityVerdict
 
 logger = logging.getLogger(__name__)
 
@@ -629,6 +630,59 @@ def _target_in_lab_scope(target: str, allowed: list[str]) -> bool:
         if host_l == dom or host_l.endswith("." + dom):
             return True
     return False
+
+
+def evaluate_declared_scope(target: str, options: dict[str, Any] | None) -> SecurityVerdict:
+    """Gate ``target`` against the scan's DECLARED engagement scope → SecurityVerdict.
+
+    The declared scope is the operator's allow-list in scan options
+    (``lab_allowed_targets`` list and/or ``argus_lab_allowed_targets`` CSV —
+    CIDR/IP/domain entries). When that allow-list is non-empty, active tools must be
+    confined to it in EVERY execution mode: a declared scope is a hard engagement
+    boundary, not merely the lab private-IP bypass. When NO allow-list is declared,
+    ALLOWS (a scope-less scan is unrestricted — unchanged behaviour, so this never
+    breaks scans that do not set a scope). Fail-closed within a declared scope: an
+    empty/unparseable allow-list, or a mixed in/out-of-scope target string, denies.
+    """
+    if not isinstance(options, dict):
+        return SecurityVerdict.allow("no_declared_scope")
+
+    def _norm(value: Any) -> tuple[list[str], bool]:
+        """Return (entries, declared). An empty string/list/None is NOT a declared
+        scope (scope-less -> unrestricted; the API emits "" / [] for no scope, so
+        these must not deny). A NON-empty value with no usable entries, or an
+        unexpected shape (dict/number), is declared-but-unparseable -> fail-closed."""
+        if value is None:
+            return [], False
+        if isinstance(value, str):
+            entries = [t.strip() for t in value.replace(",", " ").split() if t.strip()]
+            return entries, bool(entries)
+        if isinstance(value, (list, tuple, set, frozenset)):
+            entries = [str(x).strip() for x in value if str(x).strip()]
+            return entries, bool(entries)
+        # present but an unexpected shape (dict/number/...) -> declared, unparseable
+        return [], True
+
+    entries_a, decl_a = _norm(options.get("lab_allowed_targets"))
+    entries_b, decl_b = _norm(options.get("argus_lab_allowed_targets"))
+    allowed = list(dict.fromkeys(entries_a + entries_b))
+    declared = decl_a or decl_b
+    if not declared:
+        return SecurityVerdict.allow("no_declared_scope")  # scope-less -> unrestricted
+    if not allowed:
+        # scope declared but empty/unparseable -> fail-closed
+        return SecurityVerdict.deny("SCOPE_UNPARSEABLE", "declared scope is empty or unparseable")
+    parts = [p.strip() for p in str(target or "").replace(",", " ").split() if p.strip()]
+    if parts and all(_target_in_lab_scope(p, allowed) for p in parts):
+        return SecurityVerdict.allow("in_declared_scope")
+    return SecurityVerdict.deny(
+        "OUT_OF_DECLARED_SCOPE", "target is outside the declared engagement scope"
+    )
+
+
+def target_in_declared_scope(target: str, options: dict[str, Any] | None) -> bool:
+    """Bool wrapper over :func:`evaluate_declared_scope` (back-compat for callers)."""
+    return evaluate_declared_scope(target, options).allowed
 
 
 def lab_authorized_target(

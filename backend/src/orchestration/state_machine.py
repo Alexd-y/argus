@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -35,6 +36,8 @@ from src.db.models import (
     ScanTimeline,
 )
 from src.findings.cvss_auto_score import CVSSAutoScorer
+from src.llm.invocation_outcome import OutcomeRecord, persist_invocation_outcomes
+from src.llm.telemetry import llm_telemetry_scope
 from src.mcp.services.notifications import (
     DiscordNotifier,
     GitHubIssuesNotifier,
@@ -75,6 +78,7 @@ from src.orchestration.exploit_verification_microvm import (
 )
 from src.orchestration.exploit_verify import verify_exploit_poc_async
 from src.orchestration.exploitation_queue import ExploitationQueue, ExploitHypothesis
+from src.orchestration.finding_adjudication import adjudicate_finding_tier
 from src.orchestration.handlers import (
     run_exploit_attempt,
     run_exploit_verify,
@@ -119,6 +123,8 @@ from src.orchestration.scope_integration import rules_of_engagement_to_prompt_co
 from src.orchestration.self_pentest import SelfPentestRunner
 from src.orchestration.tenant_isolation import TenantIsolationGuard
 from src.owasp_top10_2025 import parse_owasp_category
+from src.pipeline.contracts.evidence_scales import validation_for_tier
+from src.pipeline.contracts.finding_dto import EvidenceTier
 from src.policy.scan_queue import notify_scan_finished
 from src.quick.budget import QuickBudgetError
 from src.quick.cancellation import (
@@ -164,7 +170,7 @@ from src.reports.finding_metadata import (
     normalize_evidence_type,
     resolve_finding_cross_refs,
 )
-from src.storage.s3 import upload_finding_poc_json
+from src.storage.s3 import object_key_exists, upload_finding_poc_json
 from src.tools.executor import flush_tool_runs
 
 logger = logging.getLogger(__name__)
@@ -662,11 +668,13 @@ async def _materialise_finding_evidence(
     """
     poc_key: str | None = None
     screenshot_key: str | None = None
+    uploaded_poc: dict[str, Any] | None = None
     try:
         if poc_db:
             poc_key = await asyncio.to_thread(
                 upload_finding_poc_json, tenant_id, scan_id, finding_id, poc_db
             )
+            uploaded_poc = poc_db
             screenshot_key = (
                 str(poc_db.get("screenshot_key") or "").strip() if isinstance(poc_db, dict) else ""
             ) or None
@@ -684,6 +692,7 @@ async def _materialise_finding_evidence(
                     finding_id,
                     observation_poc,
                 )
+                uploaded_poc = observation_poc
     except Exception:
         logger.warning(
             "finding_evidence_upload_failed",
@@ -701,9 +710,25 @@ async def _materialise_finding_evidence(
     )
     if not rows:
         return
+    # Wave 2 (R-5.3.4 / criterion 4): every evidence row carries a checksum.
+    # The PoC JSON object is hashed with the SAME serialisation s3 used so the
+    # stored object matches (``upload_finding_poc_json`` →
+    # ``json.dumps(..., ensure_ascii=False, default=str)``). The screenshot's
+    # bytes are not available here (uploaded upstream), so its checksum is a
+    # follow-up; the row is still tagged with its EvidenceKind.
+    poc_sha256: str | None = None
+    if poc_key and uploaded_poc is not None:
+        try:
+            poc_sha256 = hashlib.sha256(
+                json.dumps(uploaded_poc, ensure_ascii=False, default=str).encode("utf-8")
+            ).hexdigest()
+        except (TypeError, ValueError):
+            poc_sha256 = None
     try:
         async with session.begin_nested():
             for _row in rows:
+                _is_poc = poc_key is not None and _row.object_key == poc_key
+                _checksum = poc_sha256 if _is_poc else None
                 await session.merge(
                     Evidence(
                         id=_row.id,
@@ -713,6 +738,9 @@ async def _materialise_finding_evidence(
                         object_key=_row.object_key,
                         content_type=_row.content_type,
                         description=_row.description,
+                        kind="parsed" if _is_poc else "screenshot",
+                        checksum_algorithm="sha256" if _checksum else None,
+                        checksum_value=_checksum,
                     )
                 )
     except Exception:
@@ -772,6 +800,53 @@ async def _materialise_scan_evidence(
     return len(findings)
 
 
+# Wave 5 (R-9.11) — finding sources whose proposals are LLM-origin and thus
+# attributed to the primary WRB model (WRB-001/WRB-002: pentest analysis and
+# Cairn both run on WhiteRabbitNeo). Tool/recon/heuristic sources are not
+# model-proposed and carry no producing model.
+_WRB_MODEL = "taico-ai/WhiteRabbitNeo-v3-7B"
+_LLM_ORIGIN_SOURCES = frozenset({"llm_deep_review", "cairn", "adaptive_loop"})
+
+
+def _resolve_finding_model(finding: dict) -> str:
+    """Best-effort producing-model attribution for a finding (R-9.11).
+
+    Prefers an explicit ``source_model`` a producer stamped; otherwise attributes
+    LLM-origin sources to WRB; tool-derived findings get no model.
+    """
+    explicit = str(finding.get("source_model") or "").strip()
+    if explicit:
+        return explicit
+    if str(finding.get("source") or "").strip() in _LLM_ORIGIN_SOURCES:
+        return _WRB_MODEL
+    return ""
+
+
+def _detection_demonstrated_summary(finding: dict[str, Any]) -> str:
+    """One-line exploit summary when the DETECTION tool itself already demonstrated
+    execution (so ``exploit_demonstrated`` is a fact), else ``""``.
+
+    Some detections ARE the demonstration and need no separate exploitation step:
+    * a headless-browser-verified XSS — the reflected verifier or the DOM-XSS sweep
+      actually executed the payload (a JS dialog fired with our canary); and
+    * a sqlmap finding, which the parser only emits once sqlmap confirmed
+      injectability (a parameter + a working payload).
+
+    This sets only the factual flag/summary; it never raises ``evidence_tier`` —
+    that stays the arbiter's artifact-driven verdict (see persist below).
+    """
+    poc = finding.get("proof_of_concept")
+    poc = poc if isinstance(poc, dict) else {}
+    if poc.get("verified_via_browser") is True or poc.get("browser_alert_text"):
+        return "Headless browser executed the payload (JS dialog fired with the canary)."
+    tool = str(poc.get("tool") or finding.get("source_tool") or "").lower()
+    if "sqlmap" in tool and (
+        poc.get("payload") or poc.get("replay_command") or finding.get("payload")
+    ):
+        return "sqlmap confirmed the injection with a working payload."
+    return ""
+
+
 async def _persist_report_and_findings(
     session: AsyncSession,
     tenant_id: str,
@@ -782,6 +857,37 @@ async def _persist_report_and_findings(
     recon_out: ReconOutput | None,
 ) -> None:
     """Persist Report and Findings to DB after reporting phase."""
+    # Idempotent re-finalize guard (resume / stuck-scan recovery path). When a
+    # scan is resumed with the reporting phase already marked complete,
+    # _finalize_scan runs again but the reporting handler does NOT re-run, so
+    # ctx.report_out is None. Without this guard two failures result:
+    #   (1) dereferencing ``report_out.report`` below raises AttributeError and
+    #       crashes the whole scan (observed: stuck scan re-driven by
+    #       recover_stuck fails at finalize);
+    #   (2) when report_out *is* present on a resume, a brand-new Report row
+    #       (random uuid PK) is persisted every time, so a scan that resumes N
+    #       times accumulates N duplicate reports.
+    # If a Report already exists for this scan, finalize has nothing to do.
+    existing_report_id = (
+        await session.execute(
+            select(Report.id).where(Report.scan_id == scan_id).limit(1)
+        )
+    ).scalars().first()
+    if existing_report_id is not None:
+        logger.info(
+            "persist_report_skipped_already_finalized",
+            extra={
+                "event": "persist_report_skipped_already_finalized",
+                "scan_id": scan_id,
+            },
+        )
+        return
+    if report_out is None:
+        # Reporting marked complete but its output was neither repopulated on
+        # resume nor previously persisted — reconstruct a minimal reporting
+        # output; the summary is rebuilt from the persisted findings below.
+        report_out = ReportingOutput(report={})
+
     report_id = str(uuid.uuid4())
     findings_raw = list(vuln_out.findings) if vuln_out and vuln_out.findings else []
     findings_raw = _unique_finding_dicts(findings_raw)
@@ -864,6 +970,7 @@ async def _persist_report_and_findings(
             orig_to_pk.setdefault(fid_raw, finding_pk)
 
     # Pass 2 — persist findings using the precomputed keys and rewritten refs.
+    _outcome_rows: list[OutcomeRecord] = []
     for row_index, f in enumerate(findings_raw):
         finding_pk = resolved_pks[row_index]
         poc_blob = f.get("proof_of_concept")
@@ -884,8 +991,71 @@ async def _persist_report_and_findings(
         rep_steps = clip_optional_text(f.get("reproducible_steps"), 16_000)
         app_notes = clip_optional_text(f.get("applicability_notes"), 8_000)
         f["finding_id"] = finding_pk
-        _et_raw = f.get("evidence_tier")
-        _et = int(_et_raw) if isinstance(_et_raw, (int, float)) and 1 <= int(_et_raw) <= 4 else None
+        # R-5.1.2 (wave 3, etap 4b): the artifact-driven arbiter is the source
+        # of truth for the evidence tier. It caps any tier the finding's
+        # collected artifacts (HAR/PCAP/screenshot + negative control + class
+        # bar) do not justify — cap-only, and only for findings in its domain
+        # (heuristic findings with no artifacts/class keep their tier). In
+        # shadow mode (``evidence_arbiter_enforced`` off) the verdict is still
+        # computed and logged, but the model tier is persisted unchanged.
+        _adj = None
+        try:
+            _adj = adjudicate_finding_tier(f, verify_artifact=object_key_exists)
+            _et = _adj.tier if settings.evidence_arbiter_enforced else _adj.model_tier
+            if _adj.applicable and _adj.model_tier != _adj.arbiter_tier:
+                logger.info(
+                    "evidence_arbiter_verdict",
+                    extra={
+                        "event": "evidence_arbiter_verdict",
+                        "scan_id": scan_id,
+                        "finding_id": finding_pk,
+                        "model_tier": _adj.model_tier,
+                        "arbiter_tier": _adj.arbiter_tier,
+                        "applied_tier": _et,
+                        "enforced": settings.evidence_arbiter_enforced,
+                        "reasons": list(_adj.reasons),
+                    },
+                )
+            if _adj.reasons:
+                f["evidence_tier_reasons"] = list(_adj.reasons)
+        except Exception:
+            # Tier adjudication must never break finding persistence: fall back
+            # to the finding's existing tier (honest wave-1 behaviour).
+            logger.warning(
+                "evidence_arbiter_failed",
+                extra={"scan_id": scan_id, "finding_id": finding_pk},
+                exc_info=True,
+            )
+            _et_raw = f.get("evidence_tier")
+            _et = (
+                int(_et_raw)
+                if isinstance(_et_raw, (int, float))
+                and not isinstance(_et_raw, bool)
+                and 1 <= int(_et_raw) <= 4
+                else None
+            )
+        # R-9.2 (wave 5): buffer the LLM-proposal → arbiter-verdict link for this
+        # finding; persisted in an isolated session after the loop so it can
+        # never break finding persistence.
+        if _adj is not None:
+            _outcome_rows.append(
+                OutcomeRecord(
+                    finding_id=finding_pk,
+                    vuln_class=str(
+                        f.get("category") or f.get("vuln_class") or f.get("owasp_category") or ""
+                    )[:64],
+                    phase=str(f.get("phase") or "")[:32],
+                    task=str(f.get("source_task") or f.get("task") or "")[:32],
+                    model=_resolve_finding_model(f)[:128],
+                    model_tier=_adj.model_tier,
+                    arbiter_tier=_adj.arbiter_tier,
+                    applicable=_adj.applicable,
+                )
+            )
+        # R-5.1.4: the ``validation`` (evidence-strength) axis is a pure
+        # derivation of the canonical tier (the arbiter's verdict), never an
+        # independent judgement. NULL only when no tier is known yet.
+        _validation = validation_for_tier(EvidenceTier(_et)).value if _et is not None else None
         _pa = f.get("payload_attempted")
         _ps = f.get("payload_successful")
         _tp = f.get("taint_path")
@@ -894,6 +1064,16 @@ async def _persist_report_and_findings(
         _adv = float(_adv) if isinstance(_adv, (int, float)) else None
         _eds = f.get("exploit_demonstrated")
         _es = str(f.get("exploit_summary", ""))[:2000] if f.get("exploit_summary") else None
+        # When the detection tool itself demonstrated execution (browser-verified
+        # XSS / sqlmap-confirmed injection) but the exploitation phase did not set
+        # the flag (e.g. its executor has no re-confirmation tool for a DOM sink),
+        # carry that fact through so exploit_demonstrated + the summary reach the
+        # report. Factual only — evidence_tier stays the arbiter's verdict.
+        if not _eds:
+            _det_summary = _detection_demonstrated_summary(f)
+            if _det_summary:
+                _eds = True
+                _es = _es or _det_summary
         _cvss_vec = str(f.get("cvss_vector", ""))[:100] if f.get("cvss_vector") else None
         _dedup = str(f.get("dedup_status", "unchecked"))[:20] if f.get("dedup_status") else None
         finding = Finding(
@@ -914,6 +1094,7 @@ async def _persist_report_and_findings(
             reproducible_steps=rep_steps,
             applicability_notes=app_notes,
             evidence_tier=_et,
+            validation=_validation,
             payload_attempted=_pa if isinstance(_pa, list) else None,
             payload_successful=_ps if isinstance(_ps, list) else None,
             taint_path=_tp if isinstance(_tp, list) else None,
@@ -924,6 +1105,16 @@ async def _persist_report_and_findings(
             cvss_vector=_cvss_vec,
             dedup_status=_dedup,
             compliance=f.get("compliance") if isinstance(f.get("compliance"), list) else None,
+            # R-18 evidence chain: persist the producing tool so a medium+ finding
+            # traces to a validator in the report (the Finding table has no dedicated
+            # tool_run_id/validator column, so it goes in the provenance JSONB). Only
+            # set when a producer is known — a finding with no source_tool honestly
+            # stays unattributed and the provability gate still flags it.
+            provenance=(
+                {"source_tool": str(f.get("source_tool"))}
+                if f.get("source_tool")
+                else None
+            ),
         )
         # Idempotent persist: stable UUID5 finding ids mean a phase retry / resume
         # can re-run this persist with the same ids. merge() upserts by primary
@@ -949,6 +1140,13 @@ async def _persist_report_and_findings(
                 "cwe": finding.cwe,
                 "cvss": finding.cvss,
             },
+        )
+
+    # Wave 5 (R-9.2): link each finding's LLM proposal to the arbiter verdict in
+    # an isolated session — best-effort analytics that never breaks persistence.
+    if _outcome_rows:
+        await persist_invocation_outcomes(
+            tenant_id=tenant_id, scan_id=scan_id, records=_outcome_rows
         )
 
 
@@ -1412,7 +1610,10 @@ async def _execute_phase(
 
     # --- Phase dispatch ---
     try:
-        with trace_phase(scan_id, phase_str):
+        with (
+            trace_phase(scan_id, phase_str),
+            llm_telemetry_scope(tenant_id=tenant_id, scan_id=scan_id, phase=phase_str),
+        ):
             output_data = await _dispatch_phase_handler(
                 phase=phase,
                 ctx=ctx,
@@ -1462,17 +1663,40 @@ async def _execute_phase(
             message=err_message,
             data=err_data,
         )
-        # Persist any tool-run provenance buffered before the failure.
-        with suppress(Exception):
+        # Persist any tool-run + evidence provenance buffered before the failure.
+        # Never fail the phase on a flush error, but surface it (R-5.3.4 / stage 4):
+        # the old silent ``suppress(Exception)`` hid lost provenance/evidence.
+        try:
             await flush_tool_runs(session, tenant_id, scan_id)
+        except Exception as _flush_exc:
+            logger.warning(
+                "tool_runs_flush_failed",
+                extra={
+                    "event": "argus.tool_run.flush_failed",
+                    "scan_id": scan_id,
+                    "phase": phase_str,
+                    "error_type": type(_flush_exc).__name__,
+                },
+            )
         await _update_scan_phase_status(session, scan_id, phase_str, "failed", progress)
         await session.commit()
         raise
 
-    # Persist buffered ToolRun provenance within this phase's transaction; the
-    # caller commits downstream. Best-effort — never fail a completed phase.
-    with suppress(Exception):
+    # Persist buffered ToolRun + evidence provenance within this phase's
+    # transaction; the caller commits downstream. Never fail a completed phase on
+    # a flush error, but surface it (R-5.3.4 / stage 4) instead of suppressing.
+    try:
         await flush_tool_runs(session, tenant_id, scan_id)
+    except Exception as _flush_exc:
+        logger.warning(
+            "tool_runs_flush_failed",
+            extra={
+                "event": "argus.tool_run.flush_failed",
+                "scan_id": scan_id,
+                "phase": phase_str,
+                "error_type": type(_flush_exc).__name__,
+            },
+        )
 
     return output_data
 
@@ -1540,7 +1764,11 @@ async def _dispatch_phase_source_analysis(
                                         "description": _bv.description,
                                         "source": "binary_analysis",
                                         "cwe": "",
-                                        "evidence_tier": 2,
+                                        # Binary analysis yields an artifact (the
+                                        # analysis) but no raw network exchange, so
+                                        # the honest tier is SUSPECTED — via the enum,
+                                        # not a magic number (R-5.1.2 arbiter rule).
+                                        "evidence_tier": int(EvidenceTier.SUSPECTED),
                                     }
                                 )
                             logger.info(
@@ -1611,6 +1839,45 @@ async def _dispatch_phase_recon(
         source_analysis=ctx.source_out,
     )
     ctx.recon_out = recon_out
+    # T1 — Dark Web Monitoring sweep over the domain + its emails (async, gated,
+    # best-effort; never blocks or breaks the RECON phase).
+    try:
+        from src.intel.dark_web.triggers import trigger_recon_sweep
+
+        trigger_recon_sweep(
+            scan_id=scan_id,
+            tenant_id=tenant_id,
+            target=target,
+            options=options,
+            recon_out=recon_out,
+        )
+    except Exception:  # noqa: BLE001 - defence in depth; trigger is already fail-safe
+        logger.debug("darkweb_t1_dispatch_noop", extra={"scan_id": scan_id})
+    # Persist the Stage-1 recon artifacts (recon_results.json / tech_profile.json /
+    # anomalies_structured.json) so the report data collector can read them and the
+    # Target Intelligence (WHOIS/DNS/ASN/email-auth), technology-profile and
+    # anomalies report sections populate. recon_out.tool_results is model-excluded
+    # (never reaches phase_outputs), so this must run here while it is in memory.
+    # Best-effort: an artifact hiccup must never fail the RECON phase.
+    try:
+        from src.orchestration.handlers import (
+            build_stage1_anomalies,
+            build_stage1_recon_results,
+            build_stage1_tech_profile,
+        )
+        from src.recon.stage1_storage import upload_stage1_json_objects
+
+        _domain = target.replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
+        upload_stage1_json_objects(
+            scan_id,
+            {
+                "recon_results.json": build_stage1_recon_results(_domain, recon_out),
+                "tech_profile.json": build_stage1_tech_profile(recon_out),
+                "anomalies_structured.json": build_stage1_anomalies(recon_out),
+            },
+        )
+    except Exception:  # noqa: BLE001 - artifact persistence must never break the scan
+        logger.warning("stage1_persist_failed", extra={"scan_id": scan_id})
     output_data = recon_out.model_dump()
     return output_data
 
@@ -1689,6 +1956,21 @@ async def _dispatch_phase_vuln_analysis(
         attack_surface=ctx.recon_out.attack_surface if ctx.recon_out else None,
     )
     ctx.vuln_out = vuln_out
+    # T2 — per-finding Dark Web Monitoring correlation (async, gated, best-effort).
+    # It only links observations into Finding.provenance; it never changes a
+    # finding's evidence_tier / confidence / verdict.
+    try:
+        from src.intel.dark_web.triggers import trigger_finding_correlation
+
+        trigger_finding_correlation(
+            scan_id=scan_id,
+            tenant_id=tenant_id,
+            target=target,
+            options=options,
+            vuln_out=vuln_out,
+        )
+    except Exception:  # noqa: BLE001 - defence in depth; trigger is already fail-safe
+        logger.debug("darkweb_t2_dispatch_noop", extra={"scan_id": scan_id})
     output_data = vuln_out.model_dump()
     return output_data
 
@@ -2025,6 +2307,64 @@ async def _dispatch_phase_exploitation(
         message=f"Completed {ExploitationSubPhase.EXPLOIT_VERIFY.value}",
         data={"tool": ExploitationSubPhase.EXPLOIT_VERIFY.value},
     )
+    # Block 1.6 — carry exploitation results back onto the vuln-analysis findings
+    # so the PoC / argv / tool-output and the exploit_demonstrated flag persist on
+    # the Finding row (state_machine persist reads ctx.vuln_out.findings) and reach
+    # every report tier. We set only FACTUAL fields here — that an exploit tool ran
+    # and reported success, plus its reproducible evidence. We deliberately do NOT
+    # raise evidence_tier from a "verified" status: the tier is the arbiter's
+    # artifact-driven verdict (see persist :1000-1002), and promoting it on the
+    # model/tool's self-report is exactly the over-claim wave 1 removed.
+    try:
+        _vuln_findings = (getattr(ctx.vuln_out, "findings", None) or []) if ctx.vuln_out else []
+        _find_by_id: dict[str, dict[str, Any]] = {}
+        for _vf in _vuln_findings:
+            if not isinstance(_vf, dict):
+                continue
+            _vfid = str(_vf.get("finding_id") or _vf.get("id") or "")
+            if _vfid:
+                _find_by_id[_vfid] = _vf
+        _merged_n = 0
+        for _exp in exploit_out.exploits or []:
+            if not isinstance(_exp, dict):
+                continue
+            _f = _find_by_id.get(str(_exp.get("finding_id") or ""))
+            if _f is None:
+                continue
+            _f["exploit_demonstrated"] = True
+            if not _f.get("exploit_summary"):
+                _f["exploit_summary"] = str(_exp.get("title") or _exp.get("description") or "")[
+                    :2000
+                ]
+            _poc = _f.get("proof_of_concept")
+            if not isinstance(_poc, dict):
+                _poc = {}
+            if not _poc.get("tool"):
+                _poc["tool"] = _exp.get("tool") or _exp.get("technique")
+            if _exp.get("payload_used") and not _poc.get("payload"):
+                _poc["payload"] = _exp.get("payload_used")
+            _replay = _exp.get("poc_curl") or _exp.get("exploit_payload")
+            if _replay and not _poc.get("replay_command"):
+                _poc["replay_command"] = _replay if isinstance(_replay, list) else [str(_replay)]
+            if _exp.get("stdout_preview") and not _poc.get("stdout"):
+                _poc["stdout"] = str(_exp.get("stdout_preview"))[:2000]
+            _f["proof_of_concept"] = _poc
+            if _exp.get("payload_attempted") and not _f.get("payload_attempted"):
+                _f["payload_attempted"] = _exp.get("payload_attempted")
+            if _exp.get("payload_successful") and not _f.get("payload_successful"):
+                _f["payload_successful"] = _exp.get("payload_successful")
+            _merged_n += 1
+        if _merged_n:
+            logger.info(
+                "exploit_results_merged_onto_findings",
+                extra={"scan_id": scan_id, "merged": _merged_n},
+            )
+    except Exception as _join_exc:  # never fail the phase on a best-effort merge
+        logger.warning(
+            "exploit_merge_onto_findings_failed",
+            extra={"scan_id": scan_id, "error": str(_join_exc)},
+        )
+
     ctx.exploit_out = exploit_out
     output_data = exploit_out.model_dump()
     return output_data
@@ -2324,7 +2664,11 @@ async def _finalize_scan(
                                 finding_id=f"self-pentest-{_spf.target}",
                                 title=_spf.vulnerability,
                                 severity=_spf.severity,
-                                evidence_tier=2,
+                                # TODO(wave-2) [R-5.1.2]: self-pentest findings carry no
+                                # collected EvidenceDTO artifacts yet, so the arbiter cannot
+                                # run here. Record the honest INFORMATIONAL floor rather than
+                                # a hardcoded tier (was ``evidence_tier=2``, unjustified).
+                                evidence_tier=int(EvidenceTier.INFORMATIONAL),
                             )
                         except Exception as _sp_ev_exc:
                             logger.warning(
@@ -2434,6 +2778,50 @@ async def _finalize_scan(
     await session.commit()
     with suppress(Exception):
         await _materialise_scan_evidence(session, tenant_id, scan_id)
+
+    # Wave 5 (R-9.5): emit the full-pipeline eval metric snapshot for this scan
+    # (arbiter confirmed/rejected + structured-parse rates) so the product metrics
+    # are observable beyond the Quick comparison report. Off by default; read-only;
+    # never fails scan completion.
+    if settings.eval_metrics_snapshot:
+        with suppress(Exception):
+            from src.eval.pipeline_metrics import build_scan_metrics
+
+            _eval_metrics = await build_scan_metrics(session, tenant_id, scan_id)
+            if _eval_metrics:
+                logger.info(
+                    "eval_metrics_snapshot",
+                    extra={
+                        "event": "eval_metrics_snapshot",
+                        "scan_id": scan_id,
+                        "metrics": _eval_metrics,
+                    },
+                )
+
+    # Wave 2 (R-5.6.2): form the evidence-base manifest once all evidence for the
+    # scan is materialised — a reproducible root hash over the evidence
+    # checksums, linked to a tamper-evident audit event. Best-effort: never fail
+    # scan completion on a manifest error.
+    try:
+        from src.evidence.manifest import build_and_persist_manifest
+        from src.policy.audit_db import build_production_audit_logger
+
+        await build_and_persist_manifest(
+            session,
+            tenant_id=tenant_id,
+            scan_id=scan_id,
+            audit_logger=build_production_audit_logger(),
+        )
+        await session.commit()
+    except Exception as _manifest_exc:
+        logger.warning(
+            "evidence_manifest_build_failed",
+            extra={
+                "event": "argus.evidence.manifest_failed",
+                "scan_id": scan_id,
+                "error_type": type(_manifest_exc).__name__,
+            },
+        )
 
     # Notification dispatch
     try:
@@ -2963,11 +3351,25 @@ async def run_scan_state_machine(
                 if phase == ScanPhase.VULN_ANALYSIS and ctx.vuln_out:
                     for _f in (ctx.vuln_out.findings or [])[:20]:
                         fid = str(_f.get("finding_id", _f.get("id", "")))
+                        # R-5.1.2 (wave 3, etap 4b): the audit chain records the
+                        # same arbiter-adjudicated tier that is persisted on the
+                        # Finding row (cap-only; min is idempotent, so a finding
+                        # adjudicated again at persistence yields the same tier).
+                        # In shadow mode the model tier is recorded unchanged.
+                        _adj = adjudicate_finding_tier(_f, verify_artifact=object_key_exists)
+                        _applied = (
+                            _adj.tier if settings.evidence_arbiter_enforced else _adj.model_tier
+                        )
+                        # 0/None is outside the valid 1..4 range — fall back to
+                        # the honest INFORMATIONAL floor.
+                        _tier = (
+                            _applied if _applied is not None else int(EvidenceTier.INFORMATIONAL)
+                        )
                         evidence_chain.add_finding_link(
                             finding_id=fid,
                             title=str(_f.get("title", _f.get("name", ""))),
                             severity=str(_f.get("severity", "info")),
-                            evidence_tier=int(_f.get("evidence_tier", 0)),
+                            evidence_tier=_tier,
                         )
                 elif phase == ScanPhase.EXPLOITATION and ctx.exploit_out:
                     for _e in (ctx.exploit_out.exploits or [])[:20]:
@@ -2980,8 +3382,12 @@ async def run_scan_state_machine(
                                 poc_hash=evidence_chain._hash_content(poc),
                             )
                 elif phase == ScanPhase.REPORTING and ctx.report_out:
+                    # Scan-level "report generated" anchor in the evidence chain.
+                    # add_remediation_link takes (finding_id, recommendation) — the
+                    # previous scan_id=/description= kwargs raised TypeError every
+                    # reporting phase (caught below, so the chain silently lost this link).
                     evidence_chain.add_remediation_link(
-                        scan_id=scan_id, description="Report generated"
+                        finding_id=scan_id, recommendation="Report generated"
                     )
             except Exception as _ec_link_exc:
                 logger.warning(

@@ -7,7 +7,9 @@ JSON/XML (parity test asserts this).
 
 from __future__ import annotations
 
+from src.reports.renderers._redact import redact_internal_paths
 from src.reports.report_document import ReportDocumentV1
+from src.reports.section_registry import iter_sections
 
 
 def _na(value: object) -> str:
@@ -61,17 +63,23 @@ def _render_severity_distribution_md(lines: list[str], doc: ReportDocumentV1) ->
 
 
 def _cvss_cell(f) -> str | None:  # noqa: ANN001 - ReportFinding
-    """CVSS table cell: score + vector, or a heuristic marker; None when absent (C-20/C-27)."""
+    """CVSS table cell: score + vector, or a heuristic marker; None when absent (C-20/C-27).
+
+    Emits the vector even when the numeric score is absent so a vector-only finding
+    does not drop the vector in Markdown while XML/HTML keep it (content-parity).
+    """
     score = f.cvss_score
-    if score is None:
+    if score is None and not f.cvss_vector:
         return None
     if f.cvss_vector:
         ver = f.cvss_version or "CVSS"
-        return (
-            f"{score} ({ver}/{f.cvss_vector})"
+        prefix = f"{score} " if score is not None else ""
+        body = (
+            f"({ver}/{f.cvss_vector})"
             if ":" not in str(f.cvss_vector)
-            else f"{score} ({f.cvss_vector})"
+            else f"({f.cvss_vector})"
         )
+        return f"{prefix}{body}"
     return f"{score} (severity_basis: heuristic — no vector)"
 
 
@@ -97,6 +105,11 @@ def _render_finding_md(lines: list[str], f, index: int) -> None:  # noqa: ANN001
         f"### {index:02d} · {f.severity.upper()} · {f.verification_status} — {_esc_md(f.title)}"
     )
     lines.append(f"`{f.finding_id}`")
+    # Cross-cutting observation identity + first-contact provenance (R-6.2.1).
+    if f.observation_id:
+        lines.append(f"- Observation: `{_esc_md(f.observation_id)}`")
+    if f.provenance:
+        lines.append(f"- Provenance: `{_esc_md(f.provenance)}`")
     lines.append("")
     # Metrics table — only rows that carry a value.
     lines.append("| | |")
@@ -136,6 +149,16 @@ def _render_finding_md(lines: list[str], f, index: int) -> None:  # noqa: ANN001
         )
     _mrow(lines, "Валидатор", f.validator_id)
     _mrow(lines, "Сырой артефакт", f.raw_artifact_ref)
+    # Forensic data (R-6.4): fingerprint, taint path, sanitised payloads.
+    _mrow(lines, "Fingerprint", f.fingerprint_key)
+    if f.taint_path:
+        lines.append("| Taint path | " + _esc_md(" → ".join(f.taint_path)) + " |")
+    _mrow(lines, "Payload (попытка)", f.payload_attempted)
+    _mrow(lines, "Payload (успех)", f.payload_successful)
+    # Exploitation outcome (C2): proven-exploitable marker + one-line summary.
+    if f.exploit_demonstrated:
+        lines.append("| Эксплуатация | подтверждена |")
+    _mrow(lines, "Итог эксплуатации", f.exploit_summary)
     if f.wstg_test_ids:
         lines.append("| WSTG | " + ", ".join(f"`{w}`" for w in f.wstg_test_ids) + " |")
     if f.evidence_ids:
@@ -289,6 +312,21 @@ def _render_unconfirmed_md(lines: list[str], doc: ReportDocumentV1) -> None:
         lines.append(
             f"- `{f.finding_id}` {f.title} — `{f.severity}` / `{f.verification_status}`"
             + (f" (downgraded: {f.downgrade_reason})" if f.downgrade_reason else "")
+        )
+    lines.append("")
+
+
+def _render_dark_web_md(lines: list[str], doc: ReportDocumentV1) -> None:
+    if not doc.dark_web_monitoring:
+        return
+    lines.append(f"## Dark Web Exposure ({len(doc.dark_web_monitoring)})")
+    lines.append("")
+    for r in doc.dark_web_monitoring:
+        extra = [x for x in (r.source_ref, r.confidence, r.summary) if x]
+        suffix = (" — " + " · ".join(extra)) if extra else ""
+        lines.append(
+            f"- **{r.exposure_type}** `{r.severity}` / `{r.source_network}` "
+            f"(tier {r.evidence_tier}){suffix}"
         )
     lines.append("")
 
@@ -544,6 +582,7 @@ def render_markdown(doc: ReportDocumentV1) -> str:
     for i, f in enumerate(doc.findings, 1):
         _render_finding_md(lines, f, i)
 
+    _render_dark_web_md(lines, doc)
     _render_unconfirmed_md(lines, doc)
     _render_test_executions_md(lines, doc)
     _render_attack_narrative_md(lines, doc)
@@ -561,7 +600,9 @@ def render_markdown(doc: ReportDocumentV1) -> str:
     lines.append("## Coverage")
     lines.append("")
     if doc.tested_capabilities:
-        lines.append("- tested_capabilities: " + ", ".join(f"`{c}`" for c in doc.tested_capabilities))
+        lines.append(
+            "- tested_capabilities: " + ", ".join(f"`{c}`" for c in doc.tested_capabilities)
+        )
     if doc.not_assessed_capabilities:
         lines.append(
             "- not_assessed_capabilities: "
@@ -571,9 +612,7 @@ def render_markdown(doc: ReportDocumentV1) -> str:
         lines.append("_not_assessed_")
     for c in doc.coverage:
         reason = f" (reason: `{c.reason_code}`)" if c.reason_code else ""
-        ev = (
-            " · evidence: " + ", ".join(f"`{e}`" for e in c.evidence_ids) if c.evidence_ids else ""
-        )
+        ev = " · evidence: " + ", ".join(f"`{e}`" for e in c.evidence_ids) if c.evidence_ids else ""
         lines.append(f"- `{c.capability_id}`: `{c.status}`{reason}{ev}")
     lines.append("")
 
@@ -681,7 +720,26 @@ def render_markdown(doc: ReportDocumentV1) -> str:
             lines.append(f"- `{ve.code}` {ve.finding_id or ''}: {ve.message}")
         lines.append("")
 
-    return "\n".join(lines).rstrip() + "\n"
+    _render_section_coverage_md(lines, doc)
+
+    return redact_internal_paths("\n".join(lines).rstrip() + "\n")
+
+
+def _render_section_coverage_md(lines: list[str], doc: ReportDocumentV1) -> None:
+    """Section Coverage (Wave 4 / Stage 2) — the canonical section registry, walked.
+
+    Every registry section is listed with an explicit status: ``present`` when it holds
+    data, else its declared ``empty_status`` (``no_findings`` / ``llm_not_generated`` …).
+    A section with no data is *reported*, never silently omitted — the machine-checkable
+    four-format completeness guarantee the registry exists to provide.
+    """
+    lines.append("## Section Coverage")
+    lines.append("")
+    lines.append("| Section | Status |")
+    lines.append("|---|---|")
+    for st in iter_sections(doc):
+        lines.append(f"| {_esc_md(st.title)} | `{'present' if st.present else st.status}` |")
+    lines.append("")
 
 
 __all__ = ["render_markdown"]

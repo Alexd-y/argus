@@ -36,6 +36,15 @@ class Settings(BaseSettings):
     dev_login_bypass_enabled: bool = False
     api_keys: list[str] = Field(default_factory=list)
     log_level: str = "INFO"
+    # Log rendering: "json" = one NDJSON object per record (includes every
+    # structured ``extra={...}`` field — the operator stream for Loki/CloudWatch
+    # and the machine-parseable sink for e.g. evidence_arbiter_verdict). "console"
+    # = human-readable lines that still APPEND the extra fields (key=value) so the
+    # numbers are visible in a plain ``podman logs``. Env: ARGUS_LOG_FORMAT.
+    log_format: Literal["json", "console"] = Field(
+        default="json",
+        validation_alias=AliasChoices("ARGUS_LOG_FORMAT", "log_format"),
+    )
     version: str = "0.1.0"
     environment: str = Field(
         default="development",
@@ -69,6 +78,32 @@ class Settings(BaseSettings):
     budget_ledger_enabled: bool = Field(
         default=False,
         validation_alias=AliasChoices("BUDGET_LEDGER_ENABLED", "budget_ledger_enabled"),
+    )
+    # When a scan declares an engagement scope (lab_allowed_targets /
+    # argus_lab_allowed_targets), confine active sandbox tools to it in EVERY mode:
+    # an out-of-scope target is denied at the tool choke point. Scope-less scans are
+    # unaffected. Operators can disable the confine here if it misfires.
+    scan_scope_enforcement: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("SCAN_SCOPE_ENFORCEMENT", "scan_scope_enforcement"),
+    )
+    # GC prior report rows + MinIO objects when a new generate-all bundle is enqueued,
+    # so a scan keeps only its latest bundle (no N× report_id/object accumulation).
+    report_gc_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("REPORT_GC_ENABLED", "report_gc_enabled"),
+    )
+    # Hard cap for the report-generation LLM path (cloud reasoner). Report workers
+    # have no scan ledger (the registry is process-local to the scan worker), so a
+    # bounded, isolated in-memory ledger is registered per report run under these
+    # caps. 0 = deny the paid cloud report call (falls back to the local model).
+    report_ledger_max_cost_usd: float = Field(
+        default=0.5,
+        validation_alias=AliasChoices("REPORT_LEDGER_MAX_COST_USD", "report_ledger_max_cost_usd"),
+    )
+    report_ledger_max_tokens: int = Field(
+        default=200000,
+        validation_alias=AliasChoices("REPORT_LEDGER_MAX_TOKENS", "report_ledger_max_tokens"),
     )
     # Distributed concurrency leases (§8). Conservative defaults — do NOT raise
     # target load automatically. 0 = unbounded (lease not enforced for that pool).
@@ -186,6 +221,18 @@ class Settings(BaseSettings):
             "whiterabbitneo_max_context_tokens",
         ),
     )
+    # Completion-token budget for WRB phase calls. The local 7B truncates its
+    # JSON (finish_reason=="length") when this is too small for a rich
+    # vuln_analysis, impoverishing the findings. Raised from the old hardcoded
+    # 4096 so the analysis is not cut off; the adapter still clamps it to fit the
+    # real context window (needs a matching WHITERABBITNEO_MAX_CONTEXT_TOKENS and
+    # the backing server's --ctx-size). Env: WHITERABBITNEO_MAX_TOKENS.
+    whiterabbitneo_max_tokens: int = Field(
+        default=8192,
+        ge=512,
+        le=32768,
+        validation_alias=AliasChoices("WHITERABBITNEO_MAX_TOKENS", "whiterabbitneo_max_tokens"),
+    )
     # External LLM Gateway URL (optional — uses in-process routing when unset)
     llm_gateway_url: str = Field(
         default="",
@@ -246,6 +293,18 @@ class Settings(BaseSettings):
             "ARGUS_SCAN_SCHEMA_ENFORCEMENT",
             "argus_scan_schema_enforcement",
         ),
+    )
+    # Number of JSON-fixer re-prompts when a phase LLM returns unparseable JSON
+    # (a small local GGUF model intermittently emits malformed/truncated output).
+    # Each retry re-asks the model to repair its own output; the final attempt
+    # uses a stricter JSON-only re-prompt. 0 disables retries. Env:
+    # ARGUS_JSON_FIXER_RETRIES. Kept on WRB only (WRB-001 — no cloud fallback for
+    # pentest analysis).
+    argus_json_fixer_retries: int = Field(
+        default=2,
+        ge=0,
+        le=5,
+        validation_alias=AliasChoices("ARGUS_JSON_FIXER_RETRIES", "argus_json_fixer_retries"),
     )
     # Adaptive planner→critic→executor→verifier loop (overhaul §6). When true,
     # eligible scan work is driven by the runtime AssetGraph feedback loop
@@ -317,6 +376,32 @@ class Settings(BaseSettings):
             "valhalla_release_blockers_enabled",
         ),
     )
+    # artifact_ledger_enforced — Wave 4 / R-6.1.2 per-artifact accounting ledger. When
+    # on, the report pipeline reconciles every stored artifact (Evidence rows, tool-run
+    # outputs) against what the report references and records a ledger row per artifact
+    # (presented | excluded | unprocessed). Any ``unprocessed`` artifact — one the scan
+    # collected but the report silently dropped — becomes a release blocker folded into
+    # the Valhalla honest-draft gate. The ledger is always built + persisted + logged;
+    # this flag only controls whether ``unprocessed`` blocks the release. Staged like the
+    # other completeness gates; default True (fail-closed on silent artifact loss).
+    artifact_ledger_enforced: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "ARGUS_ARTIFACT_LEDGER_ENFORCED",
+            "artifact_ledger_enforced",
+        ),
+    )
+    # artifact_ledger_size_limit_bytes — artifacts larger than this are accounted as an
+    # explicit ``size_limit`` exclusion rather than silently dropped (R-6.1.1). 0 disables
+    # the size rule. Default 0 (off) — size capping is a tenant/profile decision.
+    artifact_ledger_size_limit_bytes: int = Field(
+        default=0,
+        ge=0,
+        validation_alias=AliasChoices(
+            "ARGUS_ARTIFACT_LEDGER_SIZE_LIMIT",
+            "artifact_ledger_size_limit_bytes",
+        ),
+    )
     # valhalla_legacy_pdf — Phase 1 (formats prompt). The canonical snapshot bundle
     # (ReportDocumentV1 → renderers → ``canonical_pdf``) is the single source of truth
     # for every Valhalla format including PDF. The legacy ``generators.generate_pdf`` /
@@ -329,6 +414,23 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices(
             "ARGUS_VALHALLA_LEGACY_PDF",
             "valhalla_legacy_pdf",
+        ),
+    )
+    # valhalla_single_artifact_per_format — ship EXACTLY ONE file per format for the
+    # Valhalla tier (json/xml/html/pdf), rendered with the user-facing "secreport"
+    # Jinja design (valhalla_secreport_base.html.j2). The canonical ReportDocumentV1
+    # snapshot stays the provability record but is kept IN-MEMORY only: the release
+    # gate, content parity and the verification kit are all computed in-memory, so
+    # provability is unaffected while the duplicate ``canonical_<fmt>`` and
+    # ``valhalla_llm_<fmt>`` objects are no longer persisted (the verification kit +
+    # llm manifest are still stored). The Jinja PDF becomes the single Valhalla PDF.
+    # Default True — a scan then yields one json/xml/html/pdf each, not three
+    # divergent variants. Set False to restore the canonical_* / valhalla_llm_* set.
+    valhalla_single_artifact_per_format: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "ARGUS_VALHALLA_SINGLE_ARTIFACT_PER_FORMAT",
+            "valhalla_single_artifact_per_format",
         ),
     )
     # valhalla_senior_poc_gate_enabled — §15.2 per-class confirmation bar. When on, a
@@ -438,6 +540,25 @@ class Settings(BaseSettings):
     greynoise_api_key: str | None = None
     otx_api_key: str | None = None
 
+    # Dark Web Monitoring (DWM) provider keys — all optional, off-by-default.
+    # A source whose key is unset is skipped (gated via DataSourceClient.is_available).
+    ahmia_base_url: str | None = None
+    dehashed_username: str | None = None
+    dehashed_api_key: str | None = None
+    leakcheck_api_key: str | None = None
+    psbdmp_api_key: str | None = None
+    telegram_api_id: str | None = None
+    telegram_api_hash: str | None = None
+    # Hidden-network crawling (W-8) runs ONLY in the isolated argus-darkweb-collector
+    # sandbox (egress via Tor SOCKS / I2P SAM). Off unless the proxies are configured.
+    darkweb_tor_socks: str | None = None
+    darkweb_i2p_sam: str | None = None
+    # Entitlement allowlist (comma-separated tenant ids, or "*" for all). Operators use
+    # this to grant DWM in dev / to tenants without a paid-plan Subscription row. The
+    # entitlement gate is otherwise resolved server-side from the paid Subscription /
+    # ScanQuota tier and FAILS CLOSED (deny) when a tenant's entitlement is unknown.
+    dark_web_entitled_tenants: str | None = None
+
     # MinIO/S3 (Phase 7 — reports, screenshots). Env: MINIO_ENDPOINT, MINIO_ACCESS_KEY, etc.
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "argus"
@@ -445,6 +566,8 @@ class Settings(BaseSettings):
     minio_bucket: str = "argus"
     # Dedicated bucket for generated report files (presigned/download); stage artifacts stay in minio_bucket / stage buckets.
     minio_reports_bucket: str = "argus-reports"
+    # Dedicated bucket for Dark Web Monitoring raw records (encrypted; PII-minimised, pre-signed TTL access).
+    minio_darkweb_bucket: str = "argus-darkweb"
     minio_secure: bool = False
     # External URL for presigned links in reports (replaces internal Docker hostname).
     # When unset, presigned URLs are returned as-is (dev mode).
@@ -616,6 +739,19 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices(
             "EXEC_BROKER_MAX_OUTPUT_BYTES", "exec_broker_max_output_bytes"
         ),
+    )
+    # Wave 2 (R-5.3.1): evidence-capture size limits. Per-artifact cap and a
+    # cumulative per-tool-run cap; oversize artifacts are truncated (with the
+    # fact recorded), never silently dropped.
+    evidence_max_artifact_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        ge=0,
+        validation_alias=AliasChoices("EVIDENCE_MAX_ARTIFACT_BYTES", "evidence_max_artifact_bytes"),
+    )
+    evidence_max_run_bytes: int = Field(
+        default=50 * 1024 * 1024,
+        ge=0,
+        validation_alias=AliasChoices("EVIDENCE_MAX_RUN_BYTES", "evidence_max_run_bytes"),
     )
     exec_broker_max_timeout_sec: float = Field(
         default=600.0,
@@ -868,6 +1004,36 @@ class Settings(BaseSettings):
         # an explicit falsey token disables the check.
         if v is None or v == "":
             return True
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            return v.strip().lower() in ("true", "1", "yes", "on")
+        return bool(v)
+
+    # F-M04 (companion): opt-OUT switch for the Ed25519 prompt-catalog startup
+    # verification driven by ``main._verify_prompt_catalog`` (see main.lifespan).
+    # The secure default is False → the signed prompt catalog is verified on
+    # every boot (fail-closed). Operators may skip it on a dev box with
+    # ARGUS_SKIP_PROMPT_VERIFICATION=true; unset/empty stays secure (verify ON).
+    # Declared here because main.py has referenced ``settings.skip_prompt_
+    # verification`` since the F-M04 hardening (58ebc22) without a backing field,
+    # which made every fresh-image boot abort with AttributeError.
+    skip_prompt_verification: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ARGUS_SKIP_PROMPT_VERIFICATION",
+            "SKIP_PROMPT_VERIFICATION",
+            "skip_prompt_verification",
+        ),
+    )
+
+    @field_validator("skip_prompt_verification", mode="before")
+    @classmethod
+    def coerce_skip_prompt_verification(cls, v: object) -> bool:
+        # Fail-closed: unset/empty resolves to the secure default (do NOT skip →
+        # verify). Only an explicit truthy token disables verification.
+        if v is None or v == "":
+            return False
         if isinstance(v, bool):
             return v
         if isinstance(v, str):
@@ -1199,10 +1365,87 @@ class Settings(BaseSettings):
     active_scan_max_capture_bytes: int = 4 * 1024 * 1024
     # OWASP-004 — VA active scan phase (dalfox/ffuf/sqlmap); sqlmap off by default
     sqlmap_va_enabled: bool = False
+    # sqlmap depth for the VA active-injection pass. 1/1 is conservative (fast,
+    # finds trivial injections); raise toward 5/3 for a thorough "maximum
+    # pentest" sweep on an authorized lab target (more params/places/techniques,
+    # slower). Env: SQLMAP_VA_LEVEL (1..5) / SQLMAP_VA_RISK (1..3).
+    sqlmap_va_level: int = Field(
+        default=1, ge=1, le=5, validation_alias=AliasChoices("SQLMAP_VA_LEVEL", "sqlmap_va_level")
+    )
+    sqlmap_va_risk: int = Field(
+        default=1, ge=1, le=3, validation_alias=AliasChoices("SQLMAP_VA_RISK", "sqlmap_va_risk")
+    )
+    # HTTP codes sqlmap must NOT abort on (``--ignore-code``). A login answers a
+    # failed attempt with 401/403; without ignoring them sqlmap bails before
+    # testing the injection that flips the code to 200 — so auth-bypass SQLi goes
+    # undetected. Empty disables. Env: SQLMAP_VA_IGNORE_CODES.
+    sqlmap_va_ignore_codes: str = Field(
+        default="401,403",
+        validation_alias=AliasChoices("SQLMAP_VA_IGNORE_CODES", "sqlmap_va_ignore_codes"),
+    )
     # Block 1.2/1.3 — gate evidence-less placeholder findings ("unknown finding",
     # fingerprint-only hits) and collapse duplicates before reporting. Env:
     # FINDING_EVIDENCE_GATE_ENABLED. Disable only to debug raw producer output.
     finding_evidence_gate_enabled: bool = True
+    # Wave 3 (R-5.1.2) — let the artifact-driven evidence arbiter adjudicate
+    # each finding's EvidenceTier at persistence, capping any tier the collected
+    # artifacts do not justify (cap-only; in-domain findings only). When False
+    # the arbiter still runs in *shadow* (verdict computed and logged) but the
+    # model-assigned tier is persisted unchanged — use shadow to measure the
+    # before/after distribution before enforcing. Env: EVIDENCE_ARBITER_ENFORCED.
+    evidence_arbiter_enforced: bool = True
+    # Wave 5 (R-9.1/R-9.3) — capture the full prompt/response TEXT of each LLM
+    # invocation (not just hashes) into object storage for the training dataset.
+    # Off by default: text capture is governed by tenant policy + retention and
+    # widens the data-leak surface, so it is strictly opt-in. When on, text is
+    # redacted (src/evidence/redaction.py) BEFORE it ever reaches storage, hashed
+    # over the redacted bytes, and only the object key is kept on the telemetry
+    # row — target data never leaves the perimeter. Env: LLM_TELEMETRY_STORE_TEXT.
+    llm_telemetry_store_text: bool = False
+    # Wave 5 — per-tenant authorization for text capture (R-9.3: "governed by
+    # tenant policy"). The switch above is only the master kill-switch; capture
+    # additionally requires the tenant to be explicitly allow-listed here.
+    # Comma-separated tenant ids; "*" opts in every tenant (single-tenant / lab
+    # deployments). Empty (default) = capture for NO tenant (fail-closed), so
+    # flipping the global flag alone never starts storing any tenant's text.
+    # Env: LLM_TELEMETRY_TEXT_TENANT_ALLOWLIST.
+    llm_telemetry_text_tenant_allowlist: str = ""
+    # Wave 5 (R-9.4) — persist the FULL multi-step ReAct reasoning trace (not just
+    # the summary scalars) so the most valuable part — the intermediate steps — is
+    # available for analysis and possible training. Off by default: it adds a DB
+    # write per ReAct run. The scalar metadata row is cheap; the step CONTENT is
+    # stored only when text capture is also authorized for the tenant (reuses the
+    # redact-then-store path above). Env: REACT_TRACE_PERSIST.
+    react_trace_persist: bool = False
+    # Wave 5 (R-9.5) — at scan finalisation, compute the full-pipeline eval metric
+    # snapshot (arbiter confirmed/rejected rates + structured-parse rates) and emit
+    # it as a structured log line so the product metrics are observable beyond the
+    # Quick comparison report. Off by default. Env: EVAL_METRICS_SNAPSHOT.
+    eval_metrics_snapshot: bool = False
+    # Wave 5 (R-9.9) — enforce structured output (a JSON schema) on the primary
+    # WRB/local path instead of relying on post-hoc regex parsing. The exact
+    # request field is server-dependent, so the dialect is explicit:
+    #   "off"         — send no structured-output field (default; safe everywhere);
+    #   "json_object" — response_format={"type":"json_object"} (generic JSON mode);
+    #   "guided_json" — vLLM guided decoding (adds guided_json=<schema>);
+    #   "llama_schema"— llama.cpp server (response_format={"type":"json_object",
+    #                   "schema":<schema>}).
+    # Keep "off" until the deployment confirms its server accepts the chosen
+    # dialect (a wrong field can 400 the request). Env: LLM_STRUCTURED_OUTPUT_MODE.
+    llm_structured_output_mode: str = "off"
+    # Wave 5 (R-9.16/R-9.18) — the active fine-tuned model variant selected by
+    # routing. Empty = use the base model. Switching this value is the rollback /
+    # promotion mechanism: it is CONFIG, not code, so a variant can be rolled back
+    # without downtime. A variant is only eligible once it passed the reference set
+    # (R-9.17; see src/llm/model_variants.ReferenceGate). Env: LLM_ACTIVE_MODEL_VARIANT.
+    llm_active_model_variant: str = ""
+    # Wave 5 (R-9.13) — apply self-consistency (multi-sample majority vote) to the
+    # exploitability verdict, which feeds a finding's provability. Off by default:
+    # it multiplies the LLM cost of that decision. When on, the verdict is drawn
+    # self_consistency_samples times at rising temperatures and decided by consensus.
+    # Env: SELF_CONSISTENCY_TIER_DECISIONS / SELF_CONSISTENCY_SAMPLES.
+    self_consistency_tier_decisions: bool = False
+    self_consistency_samples: int = 3
     # Block 2 — run DNS/email-security recon (SPF/DMARC/DKIM, DNSSEC, AXFR,
     # subdomains, breach) in the recon phase. Env: DNS_SECURITY_RECON_ENABLED.
     dns_security_recon_enabled: bool = True
@@ -1231,6 +1474,15 @@ class Settings(BaseSettings):
     xss_max_payloads_per_param: int = 50
     # XSS_VERIFICATION_ENABLED — headless Playwright XSS verification (T3).
     xss_verification_enabled: bool = True
+    # VA_DOM_XSS_SWEEP_ENABLED — proactive headless-browser DOM-XSS sweep over SPA
+    # sinks (hash-route / query) with canary payloads, independent of server
+    # reflection. Catches client-side DOM XSS (e.g. Angular bypassSecurityTrustHtml)
+    # that the reflection-gated verifier cannot. On by default; same Chromium as the
+    # reflected-XSS verifier (no new dependency).
+    va_dom_xss_sweep_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("VA_DOM_XSS_SWEEP_ENABLED", "va_dom_xss_sweep_enabled"),
+    )
     # XSS_PLAYWRIGHT_TIMEOUT or XSS_PLAYWRIGHT_TIMEOUT_MS (milliseconds).
     xss_playwright_timeout_ms: int = Field(
         default=5000,
@@ -1261,6 +1513,22 @@ class Settings(BaseSettings):
     va_exploit_aggressive_enabled: bool = False
     # VA-002 — append LLM-suggested active-scan argv after deterministic plan (requires LLM keys)
     va_ai_plan_enabled: bool = False
+    # Char caps for VA-pipeline LLM prompts (src/recon/vulnerability_analysis/
+    # pipeline.py): ``va_prompt_truncate_chars`` trims the per-task bundle JSON,
+    # ``va_prompt_max_chars`` the larger full-model JSON. Previously referenced
+    # but NOT declared here → AttributeError whenever that staged-prompt path ran
+    # (a latent crash). Declared fail-safe; the WRB adapter still trims the final
+    # prompt to the real context window. Env: VA_PROMPT_TRUNCATE_CHARS / VA_PROMPT_MAX_CHARS.
+    va_prompt_truncate_chars: int = Field(
+        default=24000,
+        ge=1000,
+        validation_alias=AliasChoices("VA_PROMPT_TRUNCATE_CHARS", "va_prompt_truncate_chars"),
+    )
+    va_prompt_max_chars: int = Field(
+        default=48000,
+        ge=1000,
+        validation_alias=AliasChoices("VA_PROMPT_MAX_CHARS", "va_prompt_max_chars"),
+    )
     va_active_scan_tool_timeout_sec: float = 120.0
     # Slow-CPU headroom: a single global multiplier applied to every active-scan
     # tool timeout (and the MCP runner's default injection timeout). On CPU-only
@@ -1314,15 +1582,18 @@ class Settings(BaseSettings):
     # When true, forces passive mode regardless of recon_mode.
     recon_passive_only: bool = False
     recon_active_depth: int = 1
-    recon_enable_content_discovery: bool = False
-    recon_deep_port_scan: bool = False
+    # Recon extras default ON ("run everything"): a declared scope confines targets,
+    # but which recon STEPS run is no longer reduced by config. Operators can still
+    # turn an individual extra off via its env var.
+    recon_enable_content_discovery: bool = True
+    recon_deep_port_scan: bool = True
     # RECON-005 — optional naabu + nmap -sV deep scan (full mode + RECON_DEEP_PORT_SCAN only)
     recon_deep_naabu_enabled: bool = True
     recon_deep_naabu_top_ports: int = 500
     recon_deep_max_hosts: int = 5
     recon_deep_max_ports_per_host: int = 40
     recon_deep_timeout_sec: int | None = None
-    recon_js_analysis: bool = False
+    recon_js_analysis: bool = True
     # RECON-007 — JS / query-param harvest (caps + optional linkfinder / unfurl CLI)
     recon_js_max_merged_urls: int = 20000
     recon_js_max_js_urls: int = 200
@@ -1331,7 +1602,7 @@ class Settings(BaseSettings):
     recon_js_linkfinder_enabled: bool = True
     recon_js_unfurl_enabled: bool = False
     recon_js_unfurl_max_urls: int = 10
-    recon_screenshots: bool = False
+    recon_screenshots: bool = True
     # RECON-008 — asnmap (apex) + gowitness caps (full mode + flags; passive has no optional steps)
     recon_asnmap_enabled: bool = True
     # asnmap requires a ProjectDiscovery Cloud (PDCP) API key; without it the tool
@@ -1368,6 +1639,49 @@ class Settings(BaseSettings):
     shodan_enrichment_enabled: bool = Field(
         default=True,
         validation_alias=AliasChoices("SHODAN_ENRICHMENT_ENABLED", "shodan_enrichment_enabled"),
+    )
+    # Dark Web Monitoring global kill-switch. OFF by default — one of three gates
+    # (also: per-scan opt-in + per-tenant entitlement). No DWM egress without all three.
+    dark_web_monitoring_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ARGUS_DARK_WEB_MONITORING_ENABLED", "dark_web_monitoring_enabled"
+        ),
+    )
+    # Free, keyless DWM sources (§6). Each runs ONLY inside an already triple-gated
+    # sweep; these flags let an operator disable that source's network egress without
+    # turning off DWM entirely. Default on — they are free CT-log / Shodan-InternetDB
+    # queries that feed subdomain + exposed-service observations.
+    dwm_ct_logs_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("DWM_CT_LOGS_ENABLED", "dwm_ct_logs_enabled"),
+    )
+    dwm_shodan_internetdb_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "DWM_SHODAN_INTERNETDB_ENABLED", "dwm_shodan_internetdb_enabled"
+        ),
+    )
+    # Scheduled DWM re-sweep (§6). OFF by default — when on, a beat task re-enqueues a
+    # sweep for each recently-monitored (tenant, target) so exposures are tracked over
+    # time. Every re-enqueued sweep still re-checks all three authoritative gates.
+    dwm_scheduled_resweep_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "DWM_SCHEDULED_RESWEEP_ENABLED", "dwm_scheduled_resweep_enabled"
+        ),
+    )
+    dwm_resweep_lookback_days: int = Field(
+        default=7,
+        validation_alias=AliasChoices("DWM_RESWEEP_LOOKBACK_DAYS", "dwm_resweep_lookback_days"),
+    )
+    dwm_resweep_max_targets: int = Field(
+        default=50,
+        validation_alias=AliasChoices("DWM_RESWEEP_MAX_TARGETS", "dwm_resweep_max_targets"),
+    )
+    dwm_resweep_interval_hours: int = Field(
+        default=24,
+        validation_alias=AliasChoices("DWM_RESWEEP_INTERVAL_HOURS", "dwm_resweep_interval_hours"),
     )
     perplexity_intel_enabled: bool = Field(
         default=True,

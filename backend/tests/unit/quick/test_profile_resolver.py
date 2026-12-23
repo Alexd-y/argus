@@ -38,12 +38,12 @@ def _tenant(**overrides) -> TenantQuickLimits:
 @pytest.mark.parametrize(
     ("profile", "wall_clock", "ai_budget", "reserve_percent"),
     [
-        (QuickProfileName.COMPACT, 300, 30, 15),
-        (QuickProfileName.BALANCED, 900, 90, 20),
-        (QuickProfileName.EXTENDED, 1800, 180, 25),
-        ("compact", 300, 30, 15),
-        ("balanced", 900, 90, 20),
-        ("extended", 1800, 180, 25),
+        (QuickProfileName.COMPACT, 7200, 30, 15),
+        (QuickProfileName.BALANCED, 14400, 90, 20),
+        (QuickProfileName.EXTENDED, 36000, 180, 25),
+        ("compact", 7200, 30, 15),
+        ("balanced", 14400, 90, 20),
+        ("extended", 36000, 180, 25),
     ],
 )
 def test_compact_balanced_extended_wall_clock_defaults(

@@ -59,6 +59,9 @@ from src.reports.report_quality_gate import (
     score_evidence_quality,
     validation_status_for_quality,
 )
+from src.reports.section_catalog import (
+    LEGACY_VALHALLA_SECTION_ORDER as _VALHALLA_REPORT_SECTION_ORDER,
+)
 from src.storage.s3 import get_finding_poc_screenshot_presigned_url
 
 logger = logging.getLogger(__name__)
@@ -126,37 +129,8 @@ _VHL_AI_ZERO_DAY = "zero_day_potential"
 _VHL_AI_ROADMAP = "prioritization_roadmap"
 _VHL_AI_HARDENING = "hardening_recommendations"
 
-# Valhalla-tier report section rendering order.
-# Sections are emitted in this sequence by the HTML/PDF generator.
-# Reordering affects the final report layout; adding a new section here
-# also requires a corresponding template partial and context builder entry.
-_VALHALLA_REPORT_SECTION_ORDER: tuple[str, ...] = (
-    "title_meta",
-    "executive_summary_counts",
-    "owasp_compliance",
-    "robots_sitemap",
-    "tech_stack",
-    "outdated_components",
-    "emails",
-    "ssl_tls",
-    "ssl_tls_table_rows",
-    "headers",
-    "security_headers_table_rows",
-    "dependencies",
-    "risk_matrix",
-    "critical_vulns",
-    "full_valhalla",
-    "evidence_inventory",
-    "tool_health_summary",
-    "threat_modeling_ref",
-    "findings",
-    "exploit_chains_text",
-    "remediation_stages_text",
-    "zero_day_text",
-    "conclusion_text",
-    "hibp_pwned_password_summary",
-    "appendices",
-)
+# Valhalla-tier report section rendering order (_VALHALLA_REPORT_SECTION_ORDER) is declared
+# once in src.reports.section_catalog (Wave 4 / Stage 2) and imported at module top.
 
 
 # Human-readable titles for AI section keys when rendered as prose (MD/HTML).
@@ -205,6 +179,13 @@ class EvidenceEntry:
     finding_id: str
     object_key: str
     description: str | None
+    # R-16 integrity/provenance — carried from the persisted evidence row through to
+    # the canonical snapshot's evidence references (the release gate blocks when a ref
+    # has no sha256 / collected_at_utc). Defaulted so older callers keep working.
+    sha256: str | None = None
+    created_at: Any = None
+    kind: str | None = None
+    content_type: str | None = None
 
 
 @dataclass
@@ -236,6 +217,9 @@ class ReportData:
     remediation: str | list[str] = field(default_factory=list)
     raw_artifacts: list[dict[str, Any]] = field(default_factory=list)
     hibp_pwned_password_summary: dict[str, Any] | None = None
+    #: Dark Web Monitoring summary (DarkWebReport.to_summary_dict()). None in the
+    #: free Midgard tier; kept in Asgard (exec-level counts) and Valhalla (full).
+    dark_web_monitoring: dict[str, Any] | None = None
 
 
 def summary_dict_to_report_summary(summary: dict[str, Any] | None) -> ReportSummary:
@@ -387,6 +371,7 @@ def _finding_row_to_schema(row: FindingRow) -> Finding:
         evidence_classification=_effective_evidence_classification(row),
         is_provable=bool(getattr(row, "is_provable", True)),
         unconfirmed_reason=getattr(row, "unconfirmed_reason", None),
+        provenance=getattr(row, "provenance", None),
     )
 
 
@@ -491,6 +476,10 @@ def build_report_data_from_scan_report(
                 finding_id=str(e.finding_id),
                 object_key=str(e.object_key),
                 description=getattr(e, "description", None),
+                sha256=getattr(e, "sha256", None),
+                created_at=getattr(e, "created_at", None),
+                kind=getattr(e, "kind", None),
+                content_type=getattr(e, "content_type", None),
             )
             for e in getattr(data, "evidence", None) or []
             if getattr(e, "finding_id", None) and getattr(e, "object_key", None)
@@ -500,6 +489,7 @@ def build_report_data_from_scan_report(
         remediation=rem,
         raw_artifacts=raw_artifacts_dicts,
         hibp_pwned_password_summary=data.hibp_pwned_password_summary,
+        dark_web_monitoring=getattr(data, "dark_web_monitoring", None),
     )
 
 
@@ -1073,9 +1063,11 @@ def enforce_severity_by_evidence(findings: list[Finding]) -> list[Finding]:
                 f = _copy_finding(f)
                 f.severity = new_sev
                 logger.warning(
-                    "severity_downgraded_no_validated"
-                    if sev == "high"
-                    else "severity_downgraded_critical_no_validated",
+                    (
+                        "severity_downgraded_no_validated"
+                        if sev == "high"
+                        else "severity_downgraded_critical_no_validated"
+                    ),
                     extra={"finding_id": getattr(f, "id", "?"), "from": sev, "to": new_sev},
                 )
             except Exception:
@@ -1322,6 +1314,8 @@ def _finding_to_dict(
         "manual_validation_result": _safe_attr(f, "manual_validation_result") or "",
         "browser_proof_ref": _safe_attr(f, "browser_proof_url") or "",
         "observed_impact": _safe_attr(f, "observed_impact") or "",
+        "exploit_demonstrated": bool(getattr(f, "exploit_demonstrated", False)),  # C2
+        "exploit_summary": _safe_attr(f, "exploit_summary") or "",
         "cvss_vector": _safe_attr(f, "cvss_vector") or "",
         "cvss_score": f.cvss,
         "cvss": f.cvss,
@@ -1901,14 +1895,69 @@ def _value_to_xml(tag: str, value: Any) -> str:
     return f"<{safe}>{_xml_escape(str(value))}</{safe}>"
 
 
-def generate_xml(data: ReportData, *, jinja_context: dict[str, Any] | None = None) -> bytes:
-    """Generate a structured XML report — same content as JSON, XML projection (VP-10).
+def _is_midgard_tier(tier: str | None) -> bool:
+    """True when ``tier`` resolves to the free Midgard tier."""
+    from src.services.reporting import normalize_report_tier
 
-    Reuses ``generate_json`` so the two formats are content-parallel (one snapshot →
-    multiple projections). Built by string assembly with XML-escaping — no XML parser
-    is involved, so there is no external-entity/XXE surface.
+    return tier is not None and normalize_report_tier(tier) == "midgard"
+
+
+def _is_asgard_tier(tier: str | None) -> bool:
+    """True when ``tier`` resolves to the paid Asgard tier."""
+    from src.services.reporting import normalize_report_tier
+
+    return tier is not None and normalize_report_tier(tier) == "asgard"
+
+
+def _generate_asgard_paid_json(
+    data: ReportData, *, jinja_context: dict[str, Any] | None = None
+) -> bytes:
+    """Paid-tier JSON — the single ``build_asgard_payload`` projection, serialised.
+
+    Canonical structured artifact for the Asgard tier. No raw_artifacts /
+    phase_outputs / object_key / PoC is read (prompt §2).
     """
-    payload = json.loads(generate_json(data, jinja_context=jinja_context))
+    from src.reports.asgard_paid import build_asgard_payload
+
+    payload = build_asgard_payload(data, jinja_context)
+    return json.dumps(payload, ensure_ascii=False, sort_keys=False, default=str).encode("utf-8")
+
+
+def _generate_midgard_free_json(
+    data: ReportData, *, jinja_context: dict[str, Any] | None = None
+) -> bytes:
+    """Free-tier JSON — the single ``build_free_payload`` projection, serialised.
+
+    No timeline / phase_outputs / evidence / screenshots / remediation / PoC is
+    read: the payload is built only from inventory-level fields plus the
+    ``midgard_intel`` reconnaissance block.
+    """
+    from src.reports.midgard_free import build_free_payload
+
+    payload = build_free_payload(data, jinja_context)
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+
+
+def generate_xml(
+    data: ReportData,
+    *,
+    jinja_context: dict[str, Any] | None = None,
+    tier: str | None = None,
+) -> bytes:
+    """Generate a structured XML report — same content tree as JSON (VP-10).
+
+    Reuses ``generate_json`` so the two formats are content-parallel (one
+    snapshot → multiple projections), which means the free **Midgard** tier is
+    carried through automatically: the XML tree mirrors the trimmed free-tier
+    JSON and never surfaces the paid layer. Built by string assembly with
+    XML-escaping — no XML parser is involved, so there is no external-entity/XXE
+    surface.
+    """
+    if _is_asgard_tier(tier):
+        from src.reports.asgard_xml import generate_asgard_paid_xml
+
+        return generate_asgard_paid_xml(data, jinja_context=jinja_context)
+    payload = json.loads(generate_json(data, jinja_context=jinja_context, tier=tier))
     body = "".join(_value_to_xml(str(k), v) for k, v in payload.items())
     doc = (
         f'<?xml version="1.0" encoding="UTF-8"?>\n<report xmlns="{_REPORT_XML_NS}">{body}</report>'
@@ -1916,8 +1965,28 @@ def generate_xml(data: ReportData, *, jinja_context: dict[str, Any] | None = Non
     return doc.encode("utf-8")
 
 
-def generate_json(data: ReportData, *, jinja_context: dict[str, Any] | None = None) -> bytes:
-    """Generate JSON / JSOC report — full schema with brand, metadata, export_integrity, timeline, phase outputs, findings, evidence, screenshots, AI conclusions, remediation."""
+def generate_json(
+    data: ReportData,
+    *,
+    jinja_context: dict[str, Any] | None = None,
+    tier: str | None = None,
+) -> bytes:
+    """Generate JSON / JSOC report.
+
+    For the paid tiers this is the full JSOC schema (brand, metadata,
+    export_integrity, timeline, phase outputs, findings, evidence, screenshots,
+    AI conclusions, remediation). For the free **Midgard** tier it is instead
+    the trimmed free-tier structure from :func:`midgard_free.build_free_payload`
+    — severity counts, target intelligence, finding inventory, one teaser and
+    the upsell — and it NEVER contains timeline / phase outputs / evidence /
+    screenshots / remediation / PoC (prompt §5.2). The branch keys off ``tier``
+    so JSON/XML/CSV cannot leak the paid layer the way serialising the full
+    ``ReportData`` would.
+    """
+    if _is_midgard_tier(tier):
+        return _generate_midgard_free_json(data, jinja_context=jinja_context)
+    if _is_asgard_tier(tier):
+        return _generate_asgard_paid_json(data, jinja_context=jinja_context)
     tech_sorted = sorted(str(t) for t in (data.technologies or []))
     findings_ordered = _findings_sorted(data.findings)
     timeline_rows = sorted(
@@ -2011,7 +2080,7 @@ def generate_json(data: ReportData, *, jinja_context: dict[str, Any] | None = No
             )
 
     output = {
-        "format": "jsoc",
+        "format": "json",
         "format_version": "1.0",
         "brand": {
             "name": brand.name,
@@ -2362,8 +2431,123 @@ def _resolve_csv_section(
     return "NOT_ASSESSED", not_assessed
 
 
-def generate_csv(data: ReportData, *, jinja_context: dict[str, Any] | None = None) -> bytes:
-    """Generate multi-file CSV bundle: findings.csv, evidence.csv, sections.csv, remediation.csv."""
+def _generate_midgard_free_csv(
+    data: ReportData, *, jinja_context: dict[str, Any] | None = None
+) -> bytes:
+    """Free-tier CSV — the flat finding inventory only.
+
+    CSV is inherently flat, so the free-tier CSV is the finding inventory with a
+    stable header ``id,severity,title,cwe,cvss`` (one row per finding) plus a
+    short ``target_intelligence`` section emitted as ``section,key,value`` rows.
+    No raw artefacts, PoC, evidence bodies or remediation — same free-tier
+    projection as JSON/XML.
+    """
+    from src.reports.midgard_free import build_free_payload
+
+    payload = build_free_payload(data, jinja_context)
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["# report_id", payload["meta"]["report_id"]])
+    writer.writerow(["# target", payload["meta"]["target"]])
+    writer.writerow(["# tier", "midgard"])
+    writer.writerow([])
+    # Stable inventory header (covered by a test).
+    writer.writerow(["id", "severity", "title", "cwe", "cvss"])
+    for row in payload["findings"]:
+        cvss = row.get("cvss")
+        writer.writerow(
+            [
+                row.get("id", ""),
+                row.get("severity", ""),
+                row.get("title", ""),
+                row.get("cwe", ""),
+                "" if cvss is None else f"{float(cvss):.1f}",
+            ]
+        )
+    writer.writerow([])
+    # Target-intelligence companion section (section,key,value) — safe recon only.
+    writer.writerow(["section", "key", "value"])
+    sev = payload["severity_counts"]
+    for k in ("critical", "high", "medium", "low", "info"):
+        writer.writerow(["severity_counts", k, sev.get(k, 0)])
+    intel = payload["target_intelligence"]
+    for key in ("registrar", "created", "expires"):
+        writer.writerow(["whois", key, intel["whois"].get(key, "")])
+    writer.writerow(["dns", "ns", "; ".join(intel["dns"].get("ns", []))])
+    writer.writerow(["dns", "mx", "; ".join(intel["dns"].get("mx", []))])
+    for key in ("dnssec", "spf", "dmarc", "dkim"):
+        writer.writerow(["email_auth", key, intel["email_auth"].get(key, "")])
+    writer.writerow(["tls", "issuer", intel["tls"].get("issuer", "")])
+    writer.writerow(["technologies", "list", "; ".join(intel.get("technologies", []))])
+    writer.writerow(["subdomains", "list", "; ".join(intel.get("subdomains", []))])
+    return buf.getvalue().encode("utf-8")
+
+
+def _generate_asgard_paid_csv(
+    data: ReportData, *, jinja_context: dict[str, Any] | None = None
+) -> bytes:
+    """Paid-tier CSV — one row per finding with the fixed Asgard header.
+
+    ``id,severity,title,cwe,owasp,cvss,cvss_vector,asset,status,confidence,remediation_summary``
+    where ``remediation_summary`` = steps joined by `` | ``. No raw/PoC columns.
+    """
+    from src.reports.asgard_paid import build_asgard_payload
+
+    payload = build_asgard_payload(data, jinja_context)
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            "id",
+            "severity",
+            "title",
+            "cwe",
+            "owasp",
+            "cvss",
+            "cvss_vector",
+            "asset",
+            "status",
+            "confidence",
+            "remediation_summary",
+        ]
+    )
+    for f in payload["findings"]:
+        cvss = f.get("cvss")
+        writer.writerow(
+            [
+                f.get("id", ""),
+                f.get("severity", ""),
+                f.get("title", ""),
+                f.get("cwe", ""),
+                f.get("owasp", ""),
+                "" if cvss is None else f"{float(cvss):.1f}",
+                f.get("cvss_vector", "") or "",
+                f.get("asset", ""),
+                f.get("status", ""),
+                f.get("confidence", ""),
+                " | ".join(f.get("remediation", []) or []),
+            ]
+        )
+    return buf.getvalue().encode("utf-8")
+
+
+def generate_csv(
+    data: ReportData,
+    *,
+    jinja_context: dict[str, Any] | None = None,
+    tier: str | None = None,
+) -> bytes:
+    """Generate the CSV export.
+
+    For paid tiers this is the multi-file CSV bundle (findings.csv, evidence.csv,
+    sections.csv, remediation.csv). For the free **Midgard** tier it is the flat
+    finding inventory + a safe target-intelligence section, with none of the raw
+    artefact / PoC / remediation columns (prompt §5.4).
+    """
+    if _is_midgard_tier(tier):
+        return _generate_midgard_free_csv(data, jinja_context=jinja_context)
+    if _is_asgard_tier(tier):
+        return _generate_asgard_paid_csv(data, jinja_context=jinja_context)
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     from src.reports.valhalla_report_context import get_brand
@@ -2973,6 +3157,10 @@ def generate_html(
     eff_tier = str(ctx.get("tier") or tier or "midgard")
     ctx = {**ctx, "tier": eff_tier}
 
+    # Free-tier (Midgard) enrichment — same payload the branded PDF uses so the
+    # HTML preview and the PDF render identical free-tier content.
+    _enrich_midgard_free_context(data, ctx, tier=eff_tier)
+
     # Build remediation_matrix for HTML template (same logic as JSON generate_json)
     if "remediation_matrix" not in ctx:
         from src.reports.valhalla_report_context import build_remediation_matrix_rows
@@ -3083,6 +3271,64 @@ def _build_branded_pdf_context(
     )
     ctx["brand_logo_sha256"] = brand.logo_sha256
     ctx["brand_alt_text"] = brand.alt_text
+
+    # Free-tier (Midgard) enrichment — make the branded PDF/HTML self-sufficient
+    # even on the offline/minimal path (tests, direct ``generate_pdf`` calls)
+    # where the export pipeline has not already injected the free-tier payload.
+    _enrich_midgard_free_context(data, ctx, tier=tier)
+    return ctx
+
+
+def _enrich_midgard_free_context(
+    data: ReportData, ctx: dict[str, Any], *, tier: str | None
+) -> dict[str, Any]:
+    """Populate the free-tier keys a Midgard template needs, in place.
+
+    Idempotent and leak-safe: ``build_free_payload`` reuses a ``midgard_intel``
+    already present in ``ctx`` and never reads raw/PoC/evidence fields. Also
+    neutralises the raw template sections (Phase Artifacts / raw Active Web
+    Scan) so the Midgard template cannot resurface the paid layer even if it
+    inherits the legacy base blocks.
+    """
+    from src.services.reporting import normalize_report_tier
+
+    if normalize_report_tier(tier) == "asgard":
+        return _enrich_asgard_paid_context(data, ctx)
+    if normalize_report_tier(tier) != "midgard":
+        return ctx
+    from src.reports.midgard_free import UPSELL_TEXT, build_free_payload
+
+    free_payload = build_free_payload(data, ctx)
+    ctx["midgard_intel"] = free_payload["target_intelligence"]
+    ctx["midgard_findings"] = free_payload["findings"]
+    ctx["sample_finding"] = free_payload["sample_finding"]
+    ctx["severity_counts"] = free_payload["severity_counts"]
+    ctx["midgard_executive_summary"] = free_payload["executive_summary"]
+    ctx["midgard_upsell"] = ctx.get("midgard_upsell") or UPSELL_TEXT
+    ctx["midgard_free_payload"] = free_payload
+    ctx["scan_artifacts"] = {"status": "skipped", "phase_blocks": []}
+    ctx["active_web_scan"] = {"status": "skipped", "tools": [], "show": False}
+    ctx["raw_artifacts"] = []
+    return ctx
+
+
+def _enrich_asgard_paid_context(data: ReportData, ctx: dict[str, Any]) -> dict[str, Any]:
+    """Populate the paid-tier keys an Asgard template needs, in place.
+
+    Idempotent and leak-safe: ``build_asgard_payload`` never reads raw/PoC/
+    object-key fields. Also neutralises the raw template sections so the Asgard
+    template cannot resurface Valhalla-only material.
+    """
+    from src.reports.asgard_paid import build_asgard_payload
+
+    payload = ctx.get("asgard_payload")
+    if not isinstance(payload, dict) or not payload:
+        payload = build_asgard_payload(data, ctx)
+    ctx["asgard_payload"] = payload
+    ctx["severity_counts"] = payload["severity_counts"]
+    ctx["scan_artifacts"] = {"status": "skipped", "phase_blocks": []}
+    ctx["active_web_scan"] = {"status": "skipped", "tools": [], "show": False}
+    ctx["raw_artifacts"] = []
     return ctx
 
 
@@ -3398,7 +3644,21 @@ def generate_markdown(
     jinja_context: dict[str, Any] | None = None,
     tier: str | None = None,
 ) -> bytes:
-    """Generate Markdown report — headings, tables, collapsible evidence blocks."""
+    """Generate Markdown report — headings, tables, collapsible evidence blocks.
+
+    Tier-branched (parity with generate_json/csv/xml): the free Midgard and the
+    paid Asgard tiers render from their single projection payload so the Markdown
+    carries exactly the tier's content — the free Markdown never leaks per-finding
+    description / verification commands / AI prose."""
+    _mk_tier = tier or _tier_from_jinja(jinja_context)
+    if _is_midgard_tier(_mk_tier) or _is_asgard_tier(_mk_tier):
+        from src.reports.markdown_tiers import (
+            generate_asgard_paid_markdown,
+            generate_midgard_free_markdown,
+        )
+        if _is_midgard_tier(_mk_tier):
+            return generate_midgard_free_markdown(data, jinja_context=jinja_context)
+        return generate_asgard_paid_markdown(data, jinja_context=jinja_context)
     from src.reports.valhalla_report_context import get_brand
 
     brand = get_brand()

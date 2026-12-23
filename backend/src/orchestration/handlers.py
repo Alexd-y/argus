@@ -72,6 +72,7 @@ from src.orchestration.phases import (
 from src.orchestration.progress import emit_scan_subprogress
 from src.orchestration.raw_phase_artifacts import RawPhaseSink
 from src.owasp_top10_2025 import parse_owasp_category
+from src.pipeline.contracts.finding_dto import EvidenceTier
 from src.quick.cancellation import is_scan_cancelled
 from src.quick.circuit_breaker import default_circuit_breaker
 from src.quick.scheduler import (
@@ -1141,8 +1142,56 @@ async def _run_nmap(
     return result
 
 
+def _dig_answer_via_dnspython(domain: str) -> str:
+    """Synthesize a ``dig +noall +answer`` block via dnspython.
+
+    ``dig ANY`` is unreliable (RFC 8482: resolvers answer ANY with a minimal
+    synthesised record, not the full set) AND the Kali sandbox ``dig`` binary
+    core-dumps on an OpenSSL init mismatch — so Target Intelligence DNS was always
+    empty. dnspython (present in the backend image) resolves each record type
+    explicitly and reliably. Returns '' if dnspython is unavailable or nothing
+    resolves, so the caller falls back to the legacy command path."""
+    try:
+        import dns.resolver as _dnsr
+    except Exception:  # noqa: BLE001
+        return ""
+    d = (domain or "").strip().rstrip(".")
+    if not d:
+        return ""
+    lines: list[str] = []
+    for rtype in ("NS", "MX", "SOA", "A", "AAAA", "TXT", "CNAME"):
+        try:
+            ans = _dnsr.resolve(d, rtype, lifetime=8)
+        except Exception:  # noqa: BLE001 — NXDOMAIN/NoAnswer/timeout per type
+            continue
+        ttl = getattr(getattr(ans, "rrset", None), "ttl", 3600) or 3600
+        for rd in ans:
+            try:
+                val = rd.to_text()
+            except Exception:  # noqa: BLE001
+                continue
+            if val:
+                # dig +noall +answer columns: name TTL IN RTYPE rdata
+                lines.append(f"{d}.\t{ttl}\tIN\t{rtype}\t{val}")
+    return "\n".join(lines)
+
+
 async def _run_dig(domain: str) -> dict[str, Any]:
-    """Run dig for DNS records."""
+    """Resolve DNS records, dnspython-first.
+
+    Output is kept in ``dig +noall +answer`` text form so ``_parse_dig_any`` and
+    any other consumers of the ``dig`` tool result are unchanged. Falls back to the
+    legacy ``dig ANY`` command only when dnspython yields nothing."""
+    answer = await asyncio.to_thread(_dig_answer_via_dnspython, domain)
+    if answer:
+        result: dict[str, Any] = {
+            "success": True,
+            "stdout": answer,
+            "stderr": "",
+            "return_code": 0,
+        }
+        _log_recon_tool_done("dig", "dig_dnspython", result)
+        return result
     cmd = f"dig {domain} ANY +noall +answer"
     result = execute_command(cmd, use_sandbox=False)
     _log_recon_tool_done("dig", cmd, result)
@@ -1247,12 +1296,43 @@ async def run_source_analysis(
 _EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b")
 
 
+#: HTML/JSON escapes that commonly sit immediately before a harvested address in
+#: tool stdout (``>info@x`` from a JSON-escaped ``>``, ``&gt;info@x`` from
+#: HTML). Left undecoded, the ``>``/``&`` leaks into the captured local-part
+#: (``u003einfo@x``, ``gt;info@x``) — a malformed selector that makes the breach
+#: lookup query the wrong address and miss a real leak.
+_EMAIL_WRAPPER_SUBS: tuple[tuple[str, str], ...] = (
+    (r"\\u003c", "<"),
+    (r"\\u003e", ">"),
+    (r"\\u0026", "&"),
+    (r"\\u0022", '"'),
+    (r"\\u0027", "'"),
+    (r"&lt;", "<"),
+    (r"&gt;", ">"),
+    (r"&amp;", "&"),
+    (r"&quot;", '"'),
+    (r"&#0*60;", "<"),
+    (r"&#0*62;", ">"),
+)
+
+
+def _decode_email_wrappers(text: str) -> str:
+    """Decode the escape/entity encodings of ``< > & " '`` so a bracket adjacent
+    to an address is a real (non-word) char and never leaks into the local-part."""
+    out = text
+    for esc, ch in _EMAIL_WRAPPER_SUBS:
+        out = re.sub(esc, ch, out, flags=re.IGNORECASE)
+    return out
+
+
 def _harvest_emails(tool_results: dict[str, Any], domain: str) -> list[str]:
     """Extract in-scope email addresses from recon tool outputs (for breach check).
 
     Scans stdout of tools that commonly surface addresses (whois, whatweb,
     http_crawl). Only returns addresses whose host matches the target domain to
-    avoid feeding unrelated third-party addresses to breach lookups.
+    avoid feeding unrelated third-party addresses to breach lookups. HTML/JSON
+    escapes wrapping an address are decoded first so the captured local-part is
+    the real address, not an escape artifact (``\\u003einfo@`` -> ``info@``).
     """
     d = (domain or "").lower().lstrip(".")
     emails: set[str] = set()
@@ -1262,11 +1342,160 @@ def _harvest_emails(tool_results: dict[str, Any], domain: str) -> list[str]:
         stdout = res.get("stdout") if isinstance(res, dict) else None
         if not isinstance(stdout, str):
             continue
-        for match in _EMAIL_RE.finditer(stdout):
+        for match in _EMAIL_RE.finditer(_decode_email_wrappers(stdout)):
             host = match.group(1).lower()
             if host == d or host.endswith("." + d):
                 emails.add(match.group(0).lower())
     return sorted(emails)
+
+
+def _parse_dig_any(dig_stdout: str) -> tuple[list[str], list[str], str]:
+    """Extract (NS hosts, MX hosts, SOA primary-NS) from ``dig ANY`` answer lines."""
+    ns: list[str] = []
+    mx: list[str] = []
+    soa = ""
+    for line in (dig_stdout or "").splitlines():
+        if line.startswith(";"):
+            continue
+        p = line.split()
+        # Anchor on the class token "IN" so this works with or without the TTL
+        # column (dig ANY, dig +noall +answer, etc.): rtype = token after IN.
+        if "IN" not in p:
+            continue
+        i = p.index("IN")
+        rest = p[i + 1 :]
+        if len(rest) < 2:
+            continue
+        rtype = rest[0].upper()
+        if rtype == "NS":
+            ns.append(rest[1].rstrip("."))
+        elif rtype == "MX" and len(rest) >= 3:
+            mx.append(rest[2].rstrip("."))
+        elif rtype == "SOA" and not soa:
+            soa = rest[1].rstrip(".")
+    return sorted(set(ns)), sorted(set(mx)), soa
+
+
+def _email_auth_from_dns_findings(findings: Any) -> dict[str, str]:
+    """Derive dnssec/spf/dmarc/dkim status strings from dns_security_findings.
+
+    The DNS-security recon emits these as Finding dicts (e.g. vuln_type
+    ``dnssec_missing``, title ``SPF record missing``); the report email-auth panel
+    needs plain status values, so collapse the findings into them.
+
+    ``findings is None`` means the DNS-security step did not run at all, so we must
+    NOT assert "Present"/"Signed" — that would claim the records exist when nothing
+    was checked. Report "Unknown" in that case; an empty-but-present list means the
+    step ran and flagged nothing, which legitimately maps to the present defaults."""
+    if findings is None:
+        return {"dnssec": "Unknown", "spf": "Unknown", "dmarc": "Unknown", "dkim": "Unknown"}
+    blob = " ".join(
+        f"{f.get('vuln_type', '')} {f.get('title', '')}".lower()
+        for f in (findings or [])
+        if isinstance(f, dict)
+    )
+
+    def status(missing_markers: tuple[str, ...], present: str) -> str:
+        return "Missing" if any(m in blob for m in missing_markers) else present
+
+    return {
+        "dnssec": status(("dnssec_missing", "dnssec not", "dnssec disabled"), "Signed"),
+        "spf": status(("spf record missing", "spf missing", "no spf"), "Present"),
+        "dmarc": status(("dmarc record missing", "dmarc missing", "no dmarc"), "Present"),
+        "dkim": status(("dkim missing", "dkim record missing", "no dkim"), "Present"),
+    }
+
+
+def _primary_asn_fields(asn_summary: Any) -> tuple[str, str, str]:
+    """Extract (asn, org, country) from the asnmap summary, shape-tolerant.
+
+    ``parse_asnmap_stdout_structured`` emits ``{"unique_asns": [{"as_number",
+    "as_name", "as_country", ...}], ...}`` — so the apex ASN lives under
+    ``unique_asns[0]``, NOT as flat ``asn``/``org``/``country`` keys. Earlier code
+    read the flat keys and always got blanks. Read the structured shape first and
+    fall back to flat keys for legacy/other producers."""
+    if not isinstance(asn_summary, dict):
+        return "", "", ""
+    uniq = asn_summary.get("unique_asns")
+    if isinstance(uniq, list):
+        for row in uniq:
+            if isinstance(row, dict) and (row.get("as_number") or row.get("asn")):
+                return (
+                    str(row.get("as_number") or row.get("asn") or ""),
+                    str(row.get("as_name") or row.get("org") or row.get("organization") or ""),
+                    str(
+                        row.get("as_country") or row.get("country") or row.get("country_code") or ""
+                    ),
+                )
+    return (
+        str(asn_summary.get("asn", "")),
+        str(asn_summary.get("org") or asn_summary.get("organization") or ""),
+        str(asn_summary.get("country") or asn_summary.get("country_code") or ""),
+    )
+
+
+def build_stage1_recon_results(domain: str, recon_out: Any) -> dict[str, Any]:
+    """Shape recon tool output into the FLAT schema the report reads.
+
+    Produces the recon_results.json the report data collector downloads so
+    build_ownership_evidence populates WHOIS/DNS/ASN and the email-auth panel is
+    fed. whois is passed as the RAW string so ownership_evidence's regex path runs
+    (its dict-key path expects different keys than the recon whois parser emits)."""
+    tr = getattr(recon_out, "tool_results", None) or {}
+    whois_raw = (
+        str((tr.get("whois") or {}).get("stdout") or "")
+        if isinstance(tr.get("whois"), dict)
+        else str(tr.get("whois") or "")
+    )
+    dig_raw = (
+        str((tr.get("dig") or {}).get("stdout") or "")
+        if isinstance(tr.get("dig"), dict)
+        else str(tr.get("dig") or "")
+    )
+    ns, mx, soa_primary = _parse_dig_any(dig_raw)
+    asn_num, asn_org, asn_country = _primary_asn_fields(tr.get("asn_summary"))
+    return {
+        "target_domain": domain,
+        "whois": whois_raw,
+        "dns": {
+            "ns": ns,
+            "mx": mx,
+            # ownership_evidence extracts the primary NS via `origin = <ns>`.
+            "soa": f"origin = {soa_primary}" if soa_primary else "",
+        },
+        "ip_lookup": {
+            "asn": asn_num,
+            "org": asn_org,
+            "country": asn_country,
+        },
+        "email_auth": _email_auth_from_dns_findings(tr.get("dns_security_findings")),
+    }
+
+
+def build_stage1_tech_profile(recon_out: Any) -> list[dict[str, Any]]:
+    """Technology fingerprint as the JSON LIST the collector expects."""
+    domain = ""
+    try:
+        domain = str((getattr(recon_out, "assets", None) or [""])[0])
+    except Exception:  # noqa: BLE001
+        domain = ""
+    techs = [str(t) for t in (getattr(recon_out, "technologies", None) or []) if str(t).strip()]
+    return [
+        {
+            "host": domain,
+            "indicator_type": "technology",
+            "value": t,
+            "evidence": "recon_fingerprint",
+            "confidence": "medium",
+        }
+        for t in techs
+    ]
+
+
+def build_stage1_anomalies(recon_out: Any) -> dict[str, Any]:
+    """Anomalies snapshot as the JSON OBJECT the collector expects (may be empty)."""
+    subs = [str(s) for s in (getattr(recon_out, "subdomains", None) or []) if str(s).strip()]
+    return {"anomalies": [], "hypotheses": [], "coverage_gaps": [], "subdomains": subs}
 
 
 async def run_recon(
@@ -2277,7 +2506,9 @@ async def _va_binary_analysis(llm_output, scan_id, scan_options, source_analysis
                                         "description": _bv.description,
                                         "source": "binary_analysis",
                                         "cwe": getattr(_bv, "cwe", ""),
-                                        "evidence_tier": 2,
+                                        # Analysis artifact, no raw network exchange
+                                        # → SUSPECTED (enum, not a magic number).
+                                        "evidence_tier": int(EvidenceTier.SUSPECTED),
                                         "code_location": _path_ba,
                                     }
                                 )
@@ -2369,7 +2600,9 @@ async def _va_fuzzing(llm_output, scan_id, scan_options, source_analysis):
                                         "description": f"Fuzzer ({_ft['engine']}) found {_fc.crash_type}: {_fc.stack_trace[:500]}",
                                         "source": "fuzzing",
                                         "cwe": "CWE-20",
-                                        "evidence_tier": 3,
+                                        # A fuzzer crash is a demonstrated, reproducible
+                                        # effect → CONFIRMED (enum, not a magic number).
+                                        "evidence_tier": int(EvidenceTier.CONFIRMED),
                                     }
                                 )
                             logger.info(
@@ -3431,9 +3664,7 @@ async def run_exploit_attempt(
         # Symbolic execution proves paths through a real BINARY. Only run it when the
         # exploit carries an actual binary artifact — never a web target_url (angr
         # cannot prove anything over a URL, and doing so would fabricate a proof).
-        _bin_path = str(
-            _exploit.get("binary_path") or _exploit.get("target_binary") or ""
-        ).strip()
+        _bin_path = str(_exploit.get("binary_path") or _exploit.get("target_binary") or "").strip()
         if _sev in ("critical", "high") and _bin_path:
             try:
                 from src.orchestration.symbolic_execution import (

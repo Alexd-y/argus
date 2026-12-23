@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from xml.etree.ElementTree import Element, SubElement, tostring
 
+from src.reports.renderers._redact import redact_internal_paths
 from src.reports.report_document import ReportDocumentV1
+from src.reports.section_registry import iter_sections
 
 #: Canonical Valhalla report XML namespace (registered alongside urn:argus:valhalla-llm:v1).
 VALHALLA_REPORT_XML_NS = "urn:argus:valhalla-report:v2"
@@ -100,6 +102,9 @@ def render_xml(doc: ReportDocumentV1) -> str:
         fe.set("severity", f.severity)
         fe.set("verification_status", f.verification_status)
         fe.set("confidence", f"{f.confidence:.4f}")
+        # Cross-cutting observation identity + first-contact provenance (R-6.2.1).
+        _text(fe, "observation_id", f.observation_id)
+        _text(fe, "provenance", f.provenance)
         _text(fe, "title", f.title)
         _text(fe, "category", f.category)
         _text(fe, "cwe", f.cwe)
@@ -107,6 +112,14 @@ def render_xml(doc: ReportDocumentV1) -> str:
         _text(fe, "tool_run_id", f.tool_run_id)
         _text(fe, "validator_id", f.validator_id)
         _text(fe, "raw_artifact_ref", f.raw_artifact_ref)
+        # Forensic data (R-6.4): fingerprint, taint path, sanitised payloads.
+        _text(fe, "fingerprint_key", f.fingerprint_key)
+        _list_el(fe, "taint_path", f.taint_path, "step")
+        _text(fe, "payload_attempted", f.payload_attempted)
+        _text(fe, "payload_successful", f.payload_successful)
+        # Exploitation outcome (C2): proven-exploitable marker + one-line summary.
+        _text(fe, "exploit_demonstrated", "true" if f.exploit_demonstrated else None)
+        _text(fe, "exploit_summary", f.exploit_summary)
         _text(fe, "owasp_category", f.owasp_category)
         _text(fe, "cvss_version", f.cvss_version)
         _text(fe, "cvss_vector", f.cvss_vector)
@@ -308,8 +321,18 @@ def render_xml(doc: ReportDocumentV1) -> str:
 
     _render_v2_sections_xml(root, doc)
 
+    # Section Coverage (Wave 4 / Stage 2) — the canonical registry walked; every section
+    # carries an explicit present/status, so an empty section is reported, never omitted.
+    sc = SubElement(root, "section_coverage")
+    for st in iter_sections(doc):
+        se = SubElement(sc, "section")
+        se.set("id", st.section_id)
+        se.set("present", "true" if st.present else "false")
+        se.set("status", st.status)
+        _text(se, "title", st.title)
+
     xml_bytes = tostring(root, encoding="utf-8", xml_declaration=True)
-    return xml_bytes.decode("utf-8")
+    return redact_internal_paths(xml_bytes.decode("utf-8"))
 
 
 def _render_v2_sections_xml(root: Element, doc: ReportDocumentV1) -> None:
@@ -364,6 +387,20 @@ def _render_v2_sections_xml(root: Element, doc: ReportDocumentV1) -> None:
         _text(se, "service", s.service)
         _text(se, "version", s.version)
         _text(se, "technology", s.technology)
+
+    darkweb = SubElement(root, "dark_web_monitoring")
+    darkweb.set("count", str(len(doc.dark_web_monitoring)))
+    for r in doc.dark_web_monitoring:
+        de = SubElement(darkweb, "exposure")
+        de.set("exposure_type", r.exposure_type)
+        de.set("severity", r.severity)
+        de.set("source_network", r.source_network)
+        de.set("evidence_tier", str(r.evidence_tier))
+        if r.source_ref:
+            de.set("source_ref", r.source_ref)
+        if r.confidence:
+            de.set("confidence", r.confidence)
+        _text(de, "summary", r.summary)
 
     unconf = SubElement(root, "unconfirmed_observations")
     unconf.set("count", str(len(doc.unconfirmed_observations)))

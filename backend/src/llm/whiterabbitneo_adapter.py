@@ -20,7 +20,27 @@ logger = logging.getLogger(__name__)
 WRB_DEFAULT_MODEL = (
     os.environ.get("WHITERABBITNEO_MODEL", "").strip() or "taico-ai/WhiteRabbitNeo-v3-7B"
 )
-WRB_DEFAULT_MAX_TOKENS = 4096
+
+
+def _resolve_wrb_default_max_tokens() -> int:
+    """Completion-token budget for WRB calls, from settings (fail-safe to 8192).
+
+    A too-small budget truncates the model's JSON mid-findings
+    (finish_reason=="length"); 8192 gives a rich vuln_analysis room to finish.
+    The adapter still clamps this to the real context window per call.
+    """
+    try:
+        from src.core.config import settings
+
+        configured = int(getattr(settings, "whiterabbitneo_max_tokens", 0) or 0)
+        if configured > 0:
+            return configured
+    except (ImportError, AttributeError, TypeError, ValueError):
+        pass
+    return 8192
+
+
+WRB_DEFAULT_MAX_TOKENS = _resolve_wrb_default_max_tokens()
 WRB_DEFAULT_TEMPERATURE = 0.3
 WRB_DEFAULT_TIMEOUT = 3600.0
 # WhiteRabbitNeo v3 7B context window (tokens). Source of truth: the unified
@@ -37,6 +57,33 @@ _MIN_PROMPT_TOKENS = 1024
 # available WRB context on every ``call_with_usage``. Still exported for the
 # admin diagnostic dashboard (``WrbDashboardOut.max_prompt_bytes``).
 WRB_MAX_PROMPT_BYTES = (WRB_DEFAULT_MAX_CONTEXT_TOKENS - WRB_DEFAULT_MAX_TOKENS) * _CHARS_PER_TOKEN
+
+
+def _apply_structured_output(
+    payload: dict[str, Any], response_schema: dict[str, Any] | None
+) -> None:
+    """Add the server-appropriate structured-output field to ``payload`` (R-9.9).
+
+    No-op when no schema is given or the configured dialect is ``"off"`` (the
+    default), so pentest analysis never 400s on a server that does not support
+    the chosen field until the deployment explicitly opts in.
+    """
+    if not response_schema:
+        return
+    try:
+        from src.core.config import settings
+
+        mode = getattr(settings, "llm_structured_output_mode", "off")
+    except Exception:
+        mode = "off"
+    if mode == "json_object":
+        payload["response_format"] = {"type": "json_object"}
+    elif mode == "guided_json":  # vLLM guided decoding
+        payload["response_format"] = {"type": "json_object"}
+        payload["guided_json"] = response_schema
+    elif mode == "llama_schema":  # llama.cpp server
+        payload["response_format"] = {"type": "json_object", "schema": response_schema}
+    # "off" / unknown → leave payload unchanged (safe default)
 
 
 class WhiteRabbitNeoAdapter(LLMAdapter):
@@ -64,8 +111,7 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         self._temperature: float = max(0.0, float(temperature))
         #: Deterministic sampling seed forwarded to vLLM (None → server default).
         self._seed: int | None = seed if (seed is not None and seed >= 0) else None
-        #: Qwen3 hybrid-thinking kill switch: send chat_template_kwargs with
-        #: enable_thinking=False on every request (vLLM → Jinja template).
+        #: Qwen3 hybrid-thinking kill switch (applied in _build_payload).
         self._disable_thinking: bool = bool(disable_thinking)
 
     def _httpx_timeout(self) -> httpx.Timeout:
@@ -116,9 +162,15 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         model: str | None,
         max_tokens: int,
         temperature: float | None,
+        response_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Assemble the chat-completions payload, applying deterministic
         temperature/seed defaults so pentest analysis is reproducible.
+
+        When ``response_schema`` is given AND a structured-output dialect is
+        configured (``settings.llm_structured_output_mode``), add the
+        server-appropriate structured-output field so the model is forced to emit
+        schema-valid JSON (R-9.9) instead of relying on post-hoc regex parsing.
         """
         payload: dict[str, Any] = {
             "model": model or WRB_DEFAULT_MODEL,
@@ -131,11 +183,13 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         if self._seed is not None:
             payload["seed"] = self._seed
         if self._disable_thinking:
-            # Qwen3 hybrid models emit a reasoning trace unless the chat template
-            # disables thinking; vLLM forwards chat_template_kwargs into the Jinja
-            # template. Backends that reject the kwarg: construct with
-            # disable_thinking=False (settings: WHITERABBITNEO_DISABLE_THINKING).
+            # Qwen3 hybrid-thinking kill switch: vLLM forwards
+            # chat_template_kwargs into the Jinja chat template, which disables
+            # the reasoning trace for thinking-capable backends (qwen3-32b-awq).
+            # Opt out per-backend with disable_thinking=False (settings:
+            # WHITERABBITNEO_DISABLE_THINKING) for servers lacking the kwarg.
             payload["chat_template_kwargs"] = {"enable_thinking": False}
+        _apply_structured_output(payload, response_schema)
         return payload
 
     async def call(
@@ -146,6 +200,7 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         model: str | None = None,
         max_tokens: int = WRB_DEFAULT_MAX_TOKENS,
         temperature: float | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> str:
         if not self._base_url:
             raise RuntimeError("WhiteRabbitNeo not configured: WHITERABBITNEO_URL is empty")
@@ -166,7 +221,11 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         messages.append({"role": "user", "content": prompt})
 
         payload = self._build_payload(
-            messages, model=model, max_tokens=max_tokens, temperature=temperature
+            messages,
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            response_schema=response_schema,
         )
 
         url = f"{self._base_url}/chat/completions"
@@ -207,6 +266,7 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         model: str | None = None,
         max_tokens: int = WRB_DEFAULT_MAX_TOKENS,
         temperature: float | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, int]]:
         """Call and return (text, usage_dict) with token counts."""
         if not self._base_url:
@@ -230,7 +290,11 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         messages.append({"role": "user", "content": prompt})
 
         payload = self._build_payload(
-            messages, model=model, max_tokens=max_tokens, temperature=temperature
+            messages,
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            response_schema=response_schema,
         )
 
         url = f"{self._base_url}/chat/completions"
@@ -267,6 +331,19 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
             "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
             "total_tokens": int(usage_raw.get("total_tokens", 0)),
         }
+        # Truncation (finish_reason == "length") is the usual cause of broken
+        # JSON from a small model hitting max_tokens — surface it so operators
+        # see the real cause of a downstream "invalid response" instead of
+        # guessing. Not an error: the parser/fixer still gets a chance.
+        if choices[0].get("finish_reason") == "length":
+            logger.warning(
+                "wrb_response_truncated",
+                extra={
+                    "event": "wrb_response_truncated",
+                    "completion_tokens": usage["completion_tokens"],
+                    "max_tokens": max_tokens,
+                },
+            )
         return content.strip(), usage
 
     async def health_check(self) -> dict[str, Any]:

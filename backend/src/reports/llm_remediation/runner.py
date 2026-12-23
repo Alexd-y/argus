@@ -24,6 +24,8 @@ from __future__ import annotations
 import json
 import logging
 import time
+import types
+import typing
 import uuid
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -32,7 +34,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from src.reports.ai_text_generation import canonical_payload_hash
 from src.reports.llm_remediation.closure_status import (
@@ -199,6 +201,11 @@ class FindingAnalysisResult:
     errors: list[str] = field(default_factory=list)
     from_cache: bool = False
     failure_kind: str | None = None
+    #: Whether the finding is provable from raw evidence (VHL-PROVABLE-001). A
+    #: non-provable finding (an "unconfirmed — requires manual verification"
+    #: observation) is not expected to yield a fully validated remediation, so it
+    #: must not demote the whole report from a completed release to a draft.
+    provable: bool = True
 
 
 @dataclass
@@ -245,6 +252,84 @@ def _strip_json_fence(text: str) -> str:
 
 def _parse_json(text: str) -> dict[str, Any]:
     return json.loads(_strip_json_fence(text))
+
+
+def _nested_model_of(annotation: Any) -> tuple[type[BaseModel] | None, bool]:
+    """Resolve a field annotation to its nested ``BaseModel`` (and whether it is a list of
+    them), unwrapping ``Optional`` / ``X | None`` / ``list[...]``."""
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    if origin is typing.Union or origin is types.UnionType:
+        for a in args:
+            if a is type(None):
+                continue
+            model, is_list = _nested_model_of(a)
+            if model is not None:
+                return model, is_list
+        return None, False
+    if origin in (list, tuple, set, frozenset):
+        if args:
+            model, _ = _nested_model_of(args[0])
+            if model is not None:
+                return model, True
+        return None, False
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation, False
+    return None, False
+
+
+def _strip_unknown_recursive(data: Any, model: type[BaseModel]) -> Any:
+    """Drop every key the schema does not declare, at every nesting level. A cloud model
+    invents extra fields both at the top level (``criteria_assessment``) and inside nested
+    objects (``root_cause.required_information``); with ``extra="forbid"`` any one of them
+    fails the whole finding. Keep only declared fields and recurse into nested models."""
+    if not (isinstance(data, dict) and isinstance(model, type) and issubclass(model, BaseModel)):
+        return data
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        field = model.model_fields.get(key)
+        if field is None:
+            continue  # invented field → drop
+        nested, is_list = _nested_model_of(field.annotation)
+        if nested is not None and is_list and isinstance(value, list):
+            out[key] = [
+                _strip_unknown_recursive(item, nested) if isinstance(item, dict) else item
+                for item in value
+            ]
+        elif nested is not None and isinstance(value, dict):
+            out[key] = _strip_unknown_recursive(value, nested)
+        else:
+            out[key] = value
+    return out
+
+
+def _normalize_remediation_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Coerce common cloud-model deviations into the FindingRemediationAnalysis shape."""
+    if not isinstance(data, dict):
+        return data
+    pr = data.get("priority_rationale")
+    if pr is not None and not isinstance(pr, dict):
+        # The model returned a bare string / list instead of the PriorityRationale object.
+        if isinstance(pr, (list, tuple)):
+            text = "; ".join(str(x) for x in pr if str(x).strip())
+        else:
+            text = str(pr)
+        data = {
+            **data,
+            "priority_rationale": {
+                "text": (text.strip() or "n/a")[:1900],
+                "fact_refs": [],
+                "assumptions": [],
+            },
+        }
+    return _strip_unknown_recursive(data, FindingRemediationAnalysis)
+
+
+def _normalize_closure_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Drop invented fields so a valid-JSON closure answer meets the strict schema."""
+    if not isinstance(data, dict):
+        return data
+    return _strip_unknown_recursive(data, FindingClosureConclusion)
 
 
 def _make_provenance(
@@ -401,7 +486,7 @@ class RemediationRunner:
                 return None, [exc.detail]
 
             try:
-                data = _parse_json(raw)
+                data = _normalize_remediation_data(_parse_json(raw))
                 model_obj = FindingRemediationAnalysis.model_validate(
                     {
                         **data,
@@ -500,7 +585,7 @@ class RemediationRunner:
                 return None, [exc.detail]
 
             try:
-                data = _parse_json(raw)
+                data = _normalize_closure_data(_parse_json(raw))
                 # Clamp status BEFORE validation so the model can never publish
                 # a stronger claim than the evidence permits (prompt §7, L08).
                 clamp_notes = _clamp_closure_status(data, permitted)
@@ -589,6 +674,7 @@ class RemediationRunner:
             locale=locale,
         )
         finding_id = ctx.finding_id or closure_input.finding_id
+        provable = bool(finding.get("is_provable", True))
 
         known_evidence = set(allowed_evidence_ids or []) | set(permitted.supporting_evidence_ids)
         known_retests = {r.test_id for r in closure_input.retests}
@@ -607,6 +693,7 @@ class RemediationRunner:
                 permitted_status=permitted.permitted_status,
                 context_hash=ctx.context_hash,
                 from_cache=True,
+                provable=provable,
             )
 
         errors: list[str] = []
@@ -648,6 +735,7 @@ class RemediationRunner:
                 if status == AnalysisStatus.GENERATED_VALIDATED.value
                 else classify_failure(errors)
             ),
+            provable=provable,
         )
 
         if status == AnalysisStatus.GENERATED_VALIDATED.value:
@@ -728,6 +816,7 @@ class RemediationRunner:
                             llm_analysis_status="failed",
                             errors=[f"{kind}: stage=probe skipped per-finding call"],
                             failure_kind=kind,
+                            provable=bool(finding.get("is_provable", True)),
                         )
                     )
                 run_result = RemediationRunResult(

@@ -12,13 +12,32 @@ import logging
 import time
 from typing import Any
 
-from celery.signals import beat_init, task_failure, task_postrun, task_prerun
+from celery.signals import beat_init, setup_logging, task_failure, task_postrun, task_prerun
 
 from celery import Celery
 from src.core.config import settings
 from src.core.observability import record_celery_task
 
 _logger = logging.getLogger(__name__)
+
+
+@setup_logging.connect
+def _configure_argus_worker_logging(**_kwargs: Any) -> None:
+    """Install ARGUS's structured logging on Celery worker / beat processes.
+
+    Celery otherwise hijacks the root logger with its own formatter, which drops
+    every structured ``extra={...}`` field — so ``evidence_arbiter_verdict``
+    (model_tier→arbiter_tier→applied_tier), tool-skip reasons, and every other
+    structured event were invisible and unqueryable in worker logs, even though
+    the API process logs them fully. Connecting ``setup_logging`` tells Celery
+    NOT to configure logging itself; we then install the SAME handler the API
+    uses (NDJSON by default, or console-with-extra when ARGUS_LOG_FORMAT=console),
+    so worker logs are one consistent, machine-parseable stream.
+    """
+    from src.core.logging_config import configure_logging
+
+    configure_logging()
+
 
 app = Celery(
     "argus",
@@ -47,6 +66,9 @@ app = Celery(
         # cairn_enabled=False by default). Scheduler tasks on argus.cairn, worker
         # tasks on argus.cairn.workers so long agent runs cannot starve the tick.
         "src.cairn.tasks",
+        # Dark Web Monitoring sweeps (flag-gated, dark_web_monitoring_enabled=False
+        # by default). Scan-level sweep (T1) + per-finding correlation (T2).
+        "src.celery.tasks.darkweb_tasks",
     ],
 )
 
@@ -59,6 +81,45 @@ app.conf.update(
     task_track_started=True,
     task_time_limit=86400,
     worker_prefetch_multiplier=1,
+    # Never let Celery hijack the root logger with its own formatter (which
+    # drops structured ``extra={...}``). The ``setup_logging`` signal already
+    # installs ARGUS's handler; these make it belt-and-suspenders so ``extra``
+    # is preserved even if the signal path ever changes.
+    worker_hijack_root_logger=False,
+    worker_redirect_stdouts=False,
+    # Broker/result-backend resilience: a brief redis blip otherwise dumped a
+    # ConnectionRefusedError traceback on every reconnect. Retry on startup and
+    # keep the socket alive + a backoff retry policy so transient blips are
+    # absorbed quietly instead of surfacing as noisy tracebacks.
+    broker_connection_retry_on_startup=True,
+    broker_transport_options={
+        "socket_keepalive": True,
+        # visibility_timeout MUST exceed task_time_limit (86400s). On the Redis
+        # broker, acks_late means an un-acked message is redelivered after this
+        # timeout; with the old 3600s default a scan running >1h had its message
+        # redelivered to a SECOND worker (latent double-execution). Raising it
+        # above the max runtime removes that, and makes acks_late a reliable (if
+        # slow) crash backstop — the fast recovery path is the
+        # argus.scan_queue.recover_stuck beat sweeper.
+        "visibility_timeout": 90000,
+        "retry_policy": {
+            "max_retries": 5,
+            "interval_start": 0.5,
+            "interval_step": 0.5,
+            "interval_max": 3.0,
+        },
+    },
+    result_backend_transport_options={
+        "visibility_timeout": 90000,
+        "retry_policy": {
+            "max_retries": 5,
+            "interval_start": 0.5,
+            "interval_step": 0.5,
+            "interval_max": 3.0,
+        },
+    },
+    redis_socket_keepalive=True,
+    redis_backend_health_check_interval=30,
     task_routes={
         "argus.scan_phase": {"queue": "argus.scans"},
         "argus.generate_report": {"queue": "argus.reports"},
@@ -95,6 +156,9 @@ app.conf.update(
         "argus.scheduling.run_scheduled_scan": {"queue": "argus.scans"},
         # Scan queue poller — safety-net for queued scans.
         "argus.scan_queue.poll": {"queue": "argus.scans"},
+        # Stuck-scan recovery — re-drives running scans with a stale heartbeat
+        # (fast recovery after a hard worker crash). Resume skips done phases.
+        "argus.scan_queue.recover_stuck": {"queue": "argus.scans"},
         # WB-P4b — Intruder high-volume attack runner on an isolated queue so a
         # large attack cannot starve scan / report / tool queues.
         "argus.wb.intruder.run": {"queue": "argus.intruder.highvol"},
@@ -105,6 +169,10 @@ app.conf.update(
         "argus.cairn.bootstrap": {"queue": "argus.cairn.workers"},
         "argus.cairn.reason": {"queue": "argus.cairn.workers"},
         "argus.cairn.explore": {"queue": "argus.cairn.workers"},
+        # Dark Web Monitoring sweeps on a dedicated egress-limited queue.
+        "argus.darkweb.sweep": {"queue": "argus.darkweb"},
+        "argus.darkweb.correlate": {"queue": "argus.darkweb"},
+        "argus.darkweb.scheduled_resweep": {"queue": "argus.darkweb"},
     },
     task_default_queue="argus.default",
 )

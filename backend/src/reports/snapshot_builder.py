@@ -23,6 +23,7 @@ from src.reports.poc_validation import (
 )
 from src.reports.report_document import (
     ReportCoverageItem,
+    ReportDarkWebRow,
     ReportDocumentV1,
     ReportEvidenceRef,
     ReportFailure,
@@ -158,7 +159,18 @@ def _map_poc(finding: Any) -> ReportPoC | None:
         "command": root.get("curl_command") or root.get("replay_command"),
         "http_request": req,
         "http_response": resp,
-        "observation": root.get("command_output") or root.get("cmd_output") or root.get("context"),
+        "observation": (
+            root.get("command_output")
+            or root.get("cmd_output")
+            or root.get("context")
+            # Recon/passive findings record the observed artefact under
+            # ``observed_record`` (the DMARC TXT value, the dig answer, …); it is
+            # the concrete evidence the remediation LLM needs, so surface it onto
+            # the PoC card instead of dropping it to an empty observation.
+            or root.get("observed_record")
+            or root.get("observation")
+            or root.get("detail")
+        ),
         "oast_callback": root.get("oast_callback") or root.get("oast"),
         "negative_control": neg,
         "screenshot_ref": root.get("screenshot_key") or root.get("poc_screenshot_url"),
@@ -170,8 +182,53 @@ def _map_poc(finding: Any) -> ReportPoC | None:
     return ReportPoC(**{k: v for k, v in fields.items() if v})
 
 
+def _sanitize_payload(value: Any, target: str) -> str | None:
+    """Sanitise a stored payload (list[str] / str) for publication (R-6.4).
+
+    Payloads reach the report only through ``sanitize_replay_command`` so secrets,
+    destructive flags and the real target are redacted. Returns a single display string
+    (space-joined argv), or ``None`` when there is nothing to show.
+    """
+    if value in (None, "", [], {}):
+        return None
+    from src.reports.replay_command_sanitizer import SanitizeContext, sanitize_replay_command
+
+    argv = [str(x) for x in value] if isinstance(value, (list, tuple)) else [str(value)]
+    try:
+        cleaned = sanitize_replay_command(argv, SanitizeContext(target=target or ""))
+    except (TypeError, ValueError):
+        return None
+    joined = " ".join(c for c in cleaned if c).strip()
+    return joined or None
+
+
+#: Caps on the taint path surfaced to a client report (defence-in-depth, R-6.4): taint
+#: steps are code locations, but a bound keeps an over-long / accidentally value-bearing
+#: step from dumping raw data into the published report.
+_MAX_TAINT_STEPS = 64
+_MAX_TAINT_STEP_LEN = 512
+
+
+def _taint_path(finding: Any) -> list[str]:
+    raw = (
+        getattr(finding, "taint_path", None)
+        if not isinstance(finding, dict)
+        else finding.get("taint_path")
+    )
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    for step in raw:
+        s = str(step).strip()
+        if s:
+            out.append(s[:_MAX_TAINT_STEP_LEN])
+        if len(out) >= _MAX_TAINT_STEPS:
+            break
+    return out
+
+
 def _map_finding(
-    finding: Any, index: int, *, evidence_keys: list[str] | None = None
+    finding: Any, index: int, *, evidence_keys: list[str] | None = None, target: str = ""
 ) -> ReportFinding:
     finding_id = str(getattr(finding, "finding_id", None) or f"F-{index + 1}")
     evidence_refs = list(getattr(finding, "evidence_refs", None) or [])
@@ -190,6 +247,19 @@ def _map_finding(
         or getattr(finding, "tool_name", None)
         or getattr(finding, "source_tool", None)
     )
+    if not validator:
+        # R-18 honest fallback: the finding carries no dedicated validator/tool_run
+        # column, but the producing tool (sqlmap/dalfox/nuclei/…) is recorded either in
+        # the provenance JSONB (persisted at finding creation as ``source_tool``) or in
+        # the PoC dict ("tool"/"validator"). Use that so a medium+ finding traces to a
+        # producer instead of blanking the evidence chain — no invented value, no migration.
+        _prov = getattr(finding, "provenance", None)
+        if isinstance(_prov, dict):
+            validator = _prov.get("source_tool") or _prov.get("tool") or validator
+        if not validator:
+            _poc = getattr(finding, "proof_of_concept", None)
+            if isinstance(_poc, dict):
+                validator = _poc.get("tool") or _poc.get("validator") or validator
     raw_ref = getattr(finding, "raw_artifact_ref", None)
     if not raw_ref:
         poc = getattr(finding, "proof_of_concept", None)
@@ -274,8 +344,26 @@ def _map_finding(
         return None
 
     port_val = _fget("port")
+    observation_id, provenance = _observation_identity(finding)
+    fingerprint_key = _str_or_none(_fget("fingerprint_key"))
+    payload_attempted = _sanitize_payload(_fget("payload_attempted"), target)
+    payload_successful = _sanitize_payload(_fget("payload_successful"), target)
+    # C2 — exploitation outcome carried from the EXPLOITATION phase onto the finding.
+    # exploit_summary is WRB-generated from sandbox stdout/stderr, so it may echo the
+    # real target or a payload — redact it through the same sanitiser as the payload
+    # fields (strips secrets, destructive flags and the real target).
+    exploit_demonstrated = bool(_fget("exploit_demonstrated") or False)
+    exploit_summary = _sanitize_payload(_fget("exploit_summary"), target)
     return ReportFinding(
         finding_id=finding_id,
+        observation_id=observation_id,
+        provenance=provenance,
+        fingerprint_key=fingerprint_key,
+        taint_path=_taint_path(finding),
+        payload_attempted=payload_attempted,
+        payload_successful=payload_successful,
+        exploit_demonstrated=exploit_demonstrated,
+        exploit_summary=exploit_summary,
         title=title,
         severity=_severity(getattr(finding, "severity", "info")),
         category=getattr(finding, "category", None),
@@ -316,6 +404,54 @@ def _map_finding(
 
 def _str_or_none(value: Any) -> str | None:
     return str(value) if value not in (None, "") else None
+
+
+#: Provenance keys, in priority order, that name an observation's first contact.
+_FIRST_CONTACT_KEYS: tuple[str, ...] = (
+    "first_contact",
+    "first_seen_by",
+    "source",
+    "origin",
+    "detector",
+    "method",
+)
+
+
+def _observation_identity(finding: Any) -> tuple[str | None, str | None]:
+    """Resolve the cross-cutting observation id + first-contact provenance (R-6.2.1).
+
+    ``observation_id`` is the finding's content fingerprint (``fingerprint_key`` /
+    ``observation_id``) — stable across re-runs, unlike the per-report ``finding_id``.
+    ``provenance`` is a short string naming where the observation was first seen; it is
+    read from the finding's ``provenance`` (a dict's first-contact key, or a plain
+    string). When an observation id exists but no first contact is recorded, provenance
+    is set to the ``first_contact_undefined`` flag so the report states the chain is
+    partial rather than implying a full first-contact→report trace.
+    """
+    fp = None
+    for name in ("fingerprint_key", "observation_id"):
+        val = getattr(finding, name, None) if not isinstance(finding, dict) else finding.get(name)
+        if val not in (None, ""):
+            fp = str(val)
+            break
+
+    raw_prov = (
+        getattr(finding, "provenance", None)
+        if not isinstance(finding, dict)
+        else finding.get("provenance")
+    )
+    provenance: str | None = None
+    if isinstance(raw_prov, dict):
+        for key in _FIRST_CONTACT_KEYS:
+            if raw_prov.get(key) not in (None, ""):
+                provenance = str(raw_prov[key])
+                break
+    elif isinstance(raw_prov, str) and raw_prov.strip():
+        provenance = raw_prov.strip()
+
+    if fp and not provenance:
+        provenance = "first_contact_undefined"
+    return fp, provenance
 
 
 def _map_tool_runs(scan_report_data: Any) -> list[ReportToolRun]:
@@ -571,6 +707,35 @@ def _map_surface(report_data: Any, target: str) -> list[ReportSurfaceItem]:
     return out
 
 
+def _build_dark_web_rows(dwm: Any) -> list[ReportDarkWebRow]:
+    """Masked dark-web rows for the canonical snapshot — no raw keys / plaintext."""
+    if not isinstance(dwm, dict):
+        return []
+    rows: list[ReportDarkWebRow] = []
+    for o in (dwm.get("observations") or [])[:50]:
+        if not isinstance(o, dict):
+            continue
+        rows.append(
+            ReportDarkWebRow(
+                exposure_type=str(o.get("exposure_type", "")),
+                severity=str(o.get("severity", "")),
+                source_network=str(o.get("source_network", "")),
+                # Coerce the optional string fields: a DWM observation's confidence
+                # is frequently a float (e.g. 0.85) and source_ref/summary can be
+                # non-string; ReportDarkWebRow types them str|None with extra="forbid",
+                # and pydantic v2 does NOT coerce float→str, so a raw numeric value
+                # raised a ValidationError that killed the whole snapshot build —
+                # taking the canonical PDF, the artifact ledger and the LLM remediation
+                # down with it and blocking the Valhalla release.
+                source_ref=_str_or_none(o.get("source_ref")),
+                confidence=_str_or_none(o.get("confidence")),
+                evidence_tier=int(o.get("evidence_tier", 1) or 1),
+                summary=_str_or_none(o.get("redacted_summary") or o.get("summary")),
+            )
+        )
+    return rows
+
+
 def build_snapshot_from_report_data(
     report_data: Any,
     *,
@@ -593,6 +758,7 @@ def build_snapshot_from_report_data(
         return None
 
     evidence_by_finding = _evidence_keys_by_finding(report_data)
+    _finding_target = str(getattr(report_data, "target", "") or "")
     findings = [
         _map_finding(
             f,
@@ -600,6 +766,7 @@ def build_snapshot_from_report_data(
             evidence_keys=evidence_by_finding.get(
                 str(getattr(f, "finding_id", None) or f"F-{i + 1}")
             ),
+            target=_finding_target,
         )
         for i, f in enumerate(getattr(report_data, "findings", None) or [])
     ]
@@ -640,8 +807,13 @@ def build_snapshot_from_report_data(
         execution_mode=_meta("execution_mode", "execution_mode"),
         quick_profile=_meta("quick_profile", "quick_profile"),
         nuclei_profile=_meta("nuclei_profile", "nuclei_profile"),
-        started_at=meta.get("started_at"),
-        completed_at=meta.get("completed_at") or getattr(report_data, "created_at", None),
+        # started_at/completed_at are str|None with extra="forbid": a raw datetime
+        # (ORM created_at / the report_data fallback) raises a ValidationError that
+        # kills the whole snapshot build, so coerce any timestamp to a string here.
+        started_at=_str_or_none(meta.get("started_at")),
+        completed_at=_str_or_none(
+            meta.get("completed_at") or getattr(report_data, "created_at", None)
+        ),
         scope_summary=meta.get("scope_summary") or {},
         profile_limits=meta.get("profile_limits") or {},
         failures=failures,
@@ -656,6 +828,7 @@ def build_snapshot_from_report_data(
         registry_versions=registry_versions or meta.get("registry_versions") or {},
         wstg=_build_wstg_block(report_data, scan_report_data, scan_meta=meta),
         surface_inventory=surface,
+        dark_web_monitoring=_build_dark_web_rows(getattr(report_data, "dark_web_monitoring", None)),
         attack_narrative=attack_narrative,
         exploit_chains=exploit_chains,
         engagement=engagement_arg,

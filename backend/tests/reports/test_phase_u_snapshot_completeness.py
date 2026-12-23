@@ -215,3 +215,140 @@ def test_snapshot_release_blockers_aggregates():
     empty = build_report_document(scan_id="s", tenant_id="t", target="x", generated_at=_TS)
     problems = snapshot_release_blockers(empty)
     assert any("R-13" in p for p in problems)
+
+
+def test_evidence_row_carries_sha256_and_timestamp_r16():
+    """R-16: the persisted evidence row already stores a sha256 + created_at; the
+    report collector must carry them forward so the snapshot evidence ref is not blank."""
+    from types import SimpleNamespace
+
+    from src.reports.data_collector import EvidenceRowData
+    from src.reports.snapshot_builder import _map_evidence
+
+    ev = EvidenceRowData(
+        finding_id="f1",
+        object_key="t/s/poc/x.json",
+        description="poc",
+        sha256="deadbeef",
+        created_at=datetime(2026, 11, 2, tzinfo=UTC),
+        kind="parsed",
+        content_type="application/json",
+    )
+    refs = _map_evidence(SimpleNamespace(evidence=[ev]))
+    assert refs[0].sha256 == "deadbeef"
+    assert refs[0].collected_at_utc
+    assert not evidence_blockers(SimpleNamespace(evidence_references=refs))
+
+
+def test_finding_validator_falls_back_to_poc_tool_r18():
+    """R-18: a medium+ finding with no validator column still traces to its PoC's
+    producer tool (sqlmap/dalfox/…) instead of blanking the evidence chain."""
+    from types import SimpleNamespace
+
+    from src.reports.snapshot_builder import _map_finding
+
+    finding = SimpleNamespace(
+        cwe="CWE-89",
+        severity="medium",
+        title="SQLi",
+        description="d",
+        validator_id=None,
+        tool_name=None,
+        source_tool=None,
+        tool_run_id=None,
+        raw_artifact_ref=None,
+        proof_of_concept={"tool": "sqlmap"},
+        evidence_ids=["t/s/poc/x.json"],
+        finding_id="f1",
+        verification_status="confirmed",
+    )
+    rf = _map_finding(finding, 0)
+    assert rf.validator_id == "sqlmap"
+    assert not [b for b in finding_chain_blockers(SimpleNamespace(findings=[rf])) if "R-18" in b]
+
+
+def test_snapshot_coerces_datetime_passport_timestamps():
+    """R-13: a raw datetime started_at/completed_at (ORM created_at) must be coerced to
+    a string — ReportDocumentV1 types them str|None with extra='forbid', so a datetime
+    raised a ValidationError that killed the whole snapshot build (no PDF, ledger error)."""
+    from types import SimpleNamespace
+
+    from src.reports.snapshot_builder import build_snapshot_from_report_data
+
+    rd = SimpleNamespace(
+        scan_id="s1",
+        tenant_id="t1",
+        target="https://x",
+        created_at=datetime(2026, 11, 2, tzinfo=UTC),
+        findings=[],
+        evidence=[],
+        tool_runs=[],
+        timeline=[],
+        dark_web_monitoring=None,
+        valhalla_context=SimpleNamespace(wstg_coverage={}),
+    )
+    doc = build_snapshot_from_report_data(
+        rd,
+        scan_meta={
+            "tier": "valhalla",
+            "started_at": datetime(2026, 11, 2, 8, tzinfo=UTC),
+            "completed_at": datetime(2026, 11, 2, 9, tzinfo=UTC),
+        },
+    )
+    assert isinstance(doc.started_at, str)
+    assert isinstance(doc.completed_at, str)
+
+
+def test_scan_meta_passport_is_release_gate_clean():
+    """The gate builds its snapshot from _scan_meta_for_snapshot; its passport must
+    satisfy R-13 (scalars + dicts) and R-14 (limitations) with real, well-typed values."""
+    from types import SimpleNamespace
+
+    from src.reports import report_pipeline as rp
+
+    scan_row = SimpleNamespace(
+        scan_profile="full",
+        resolved_scan_mode="deep",
+        execution_mode="production",
+        quick_profile=None,
+        nuclei_profile=None,
+        created_at=datetime(2026, 11, 2, tzinfo=UTC),
+        tool_registry_version="t3",
+        payload_registry_version="p7",
+        prompt_registry_version="pr2",
+    )
+    built = SimpleNamespace(
+        scan_report_data=SimpleNamespace(scan=scan_row), ai_section_results={}, template_context={}
+    )
+    rd = SimpleNamespace(target="https://svalbard.ca", created_at=datetime(2026, 11, 2, 9, tzinfo=UTC))
+    meta = rp._scan_meta_for_snapshot(built, rd, "s1", "t1")
+    assert isinstance(meta["started_at"], str)
+    assert meta["registry_versions"] and meta["scope_summary"]
+    assert meta["limitations"] and all(isinstance(x, str) for x in meta["limitations"])
+
+
+def test_finding_validator_from_provenance_source_tool_r18():
+    """R-18: the producing tool recorded at finding creation (provenance.source_tool)
+    flows ORM→FindingRow→schema Finding→snapshot so a medium+ finding traces to a
+    validator — no dedicated tool_run_id column, no migration."""
+    from types import SimpleNamespace
+
+    from src.reports.data_collector import FindingRow
+    from src.reports.generators import _finding_row_to_schema
+    from src.reports.snapshot_builder import _map_finding
+
+    fr = FindingRow(
+        id="f1",
+        tenant_id="t",
+        scan_id="s",
+        severity="high",
+        title="SQLi",
+        proof_of_concept=None,
+        provenance={"source_tool": "sqlmap"},
+        evidence_refs=["t/s/poc/x.json"],
+    )
+    schema_f = _finding_row_to_schema(fr)
+    assert schema_f.provenance == {"source_tool": "sqlmap"}
+    rf = _map_finding(schema_f, 0)
+    assert rf.validator_id == "sqlmap"
+    assert not [b for b in finding_chain_blockers(SimpleNamespace(findings=[rf])) if "R-18" in b]

@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.owasp_top10_2025 import OwaspTop102025CategoryId
+from src.pipeline.contracts.evidence_scales import EvidenceGateName, EvidenceQualityName
 
 # Target: URL or domain, 1-512 chars
 TARGET_PATTERN = r"^(https?://)?[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]{1,5})?(/.*)?$"
@@ -65,6 +66,24 @@ class ScanOptionsKal(BaseModel):
     va_network_capture_opt_in: bool = False
 
 
+class ScanOptionsDarkWeb(BaseModel):
+    """Dark Web Monitoring opt-in (per-scan gate — the frontend checkbox).
+
+    DWM output flows into the Asgard and Valhalla report tiers (never the free
+    Midgard tier). Requires BOTH the global ``dark_web_monitoring_enabled`` flag
+    AND a per-tenant entitlement in addition to ``enabled`` here.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = False
+    include_domain_emails: bool = True
+    include_findings: bool = True
+    networks: list[str] = Field(
+        default_factory=lambda: ["breach_db", "clearnet_index", "paste", "feed", "repo"]
+    )
+
+
 class ScanOptions(BaseModel):
     """Full scan options per api-contracts."""
 
@@ -80,12 +99,19 @@ class ScanOptions(BaseModel):
     scope: ScanOptionsScope = Field(default_factory=ScanOptionsScope)
     advanced: ScanOptionsAdvanced = Field(default_factory=ScanOptionsAdvanced)
     kal: ScanOptionsKal = Field(default_factory=ScanOptionsKal)
+    dark_web: ScanOptionsDarkWeb = Field(default_factory=ScanOptionsDarkWeb)
     active_injection_mode: str | None = None
     intentional_vulnerable_lab: bool = False
     lab_profile: str | None = None
     lab_allowed_targets: list[str] = Field(default_factory=list)
     argus_lab_allowed_targets: str | None = None
     scan_approval_flags: dict[str, bool] = Field(default_factory=dict)
+    # Operator-provided known-injectable endpoints, merged into the active-scan
+    # input surface so the injection planner targets them even when the crawler
+    # cannot discover them (e.g. a SPA's XHR login endpoint). Each entry:
+    # {"url","param_name","method"?,"location"?(query|form|json|path|header|cookie),
+    #  "content_type"?,"auth_context"?}. Enables precise sqlmap/dalfox targeting.
+    seed_injection_targets: list[dict[str, Any]] = Field(default_factory=list)
 
 
 ExecutionModeLiteral = Literal["production", "lab_unrestricted", "quick"]
@@ -978,8 +1004,9 @@ FindingConfidenceLiteral = Literal["confirmed", "likely", "possible", "advisory"
 FindingValidationStatusLiteral = Literal[
     "missing", "unverified", "partially_validated", "validated"
 ]
-FindingEvidenceQualityLiteral = Literal["none", "weak", "moderate", "strong"]
-FindingEvidenceClassificationLiteral = Literal["validated", "observed", "candidate", "inconclusive"]
+# Shared scale aliases (R-5.1.3) — single definition in evidence_scales.
+FindingEvidenceQualityLiteral = EvidenceQualityName
+FindingEvidenceClassificationLiteral = EvidenceGateName
 FindingEvidenceTypeLiteral = Literal[
     "observed",
     "tool_output",
@@ -1022,6 +1049,9 @@ class Finding(BaseModel):
     # main report; unconfirmed ones are listed separately with the reason below.
     is_provable: bool = True
     unconfirmed_reason: str | None = None
+    # R-18 — producer provenance (e.g. {"source_tool": "sqlmap"}) carried through to the
+    # snapshot so a medium+ finding traces to a validator / producing tool.
+    provenance: dict[str, Any] | None = None
     # Evidence gate fields (VHL-EVIDENCE-001)
     affected_asset: str | None = None
     affected_endpoint: str | None = None
@@ -1123,10 +1153,21 @@ class FindingDetailResponse(BaseModel):
 
 
 class FindingValidationApiResponse(BaseModel):
-    """POST /findings/{id}/validate."""
+    """POST /findings/{id}/validate.
+
+    ``assessment`` is the exploitability *opinion* (``plausible`` /
+    ``implausible`` / ``undetermined``, R-5.1.7). ``status`` is the deprecated
+    legacy field (``confirmed`` / ``rejected`` / ``uncertain``) kept for one
+    release for existing API clients; new clients read ``assessment``.
+    """
 
     finding_id: str
-    status: str
+    assessment: str = "undetermined"
+    status: str = Field(
+        default="uncertain",
+        description="DEPRECATED: legacy exploitability status; use 'assessment'.",
+        deprecated=True,
+    )
     confidence: str = "medium"
     reasoning: str = ""
     poc_command: str | None = None
@@ -1328,7 +1369,7 @@ class ReportGenerateAcceptedResponse(BaseModel):
     )
 
 
-DEFAULT_GENERATE_ALL_FORMATS: tuple[str, ...] = ("pdf", "html", "json", "csv", "md")
+DEFAULT_GENERATE_ALL_FORMATS: tuple[str, ...] = ("pdf", "html", "json", "csv", "md", "xml")
 
 
 class ReportGenerateAllRequest(BaseModel):
@@ -1668,6 +1709,18 @@ class IntelligenceShodanSummary(BaseModel):
     open_ports: list[int] = Field(default_factory=list)
     vulns: list[str] = Field(default_factory=list)
     services: list[IntelligenceShodanServiceItem] = Field(default_factory=list)
+
+
+class DarkWebPreviewRequest(BaseModel):
+    """Preview whether a Dark Web Monitoring sweep would run for given scan options.
+
+    Returns only the gate decision (allowed + status) — no observation data — so it
+    is safe to expose without leaking collected intel.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    options: ScanOptions = Field(default_factory=ScanOptions)
 
 
 # --- Webhook DLQ admin (T39, ARG-053) ---

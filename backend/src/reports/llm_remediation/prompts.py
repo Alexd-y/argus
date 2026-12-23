@@ -12,8 +12,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from src.reports.llm_remediation.schemas import (
+    FindingClosureConclusion,
+    FindingRemediationAnalysis,
+)
+
 # Version tags — bump when prompt semantics change so caches invalidate.
-REMEDIATION_PROMPT_VERSION = "vhl-remediation-v1"
+REMEDIATION_PROMPT_VERSION = "vhl-remediation-v2"
 CLOSURE_PROMPT_VERSION = "vhl-closure-v1"
 SUMMARY_PROMPT_VERSION = "vhl-summary-v1"
 
@@ -38,16 +43,23 @@ REMEDIATION_SYSTEM_PROMPT = """\
 Подготовь ретест исходного сценария, positive control и релевантные обходы.
 
 Для каждого шага укажи компонент, предпосылки, применимость и критерии.
-При неизвестном стеке не выдумывай пути/версии/конфиги: опиши нужный контроль,
-условное предложение и сведения, которые требуется получить.
-Назначенный owner/срок берётся только из входа; предложение маркируй явно.
+Собственные доказательства скана во входе (observed_record, observation, снятый
+request/response, наблюдённое поведение) — это АВТОРИТЕТНОЕ текущее состояние
+цели: считай их фактом и не требуй их внешнего переподтверждения.
+При неизвестном стеке/владельце/DNS-провайдере/хостинге/сроке НЕ понижай статус:
+опиши нужный контроль, конкретное изменение конфигурации и ретест, повторяющий
+то же наблюдение. owner/срок бери только из входа, иначе маркируй как
+предложение — эти поля опциональны и их отсутствие не повод для даунгрейда.
 Не объявляй уязвимость закрытой. Не выдавай установленный WAF,
 новый commit, закрытый ticket или отсутствие scanner finding за доказанный fix.
 
 Не давай универсальный совет всей категории вместо индивидуального плана.
 Не повторяй «input validation/output encoding» для несвязанных типов проблем.
-Если данных недостаточно, верни insufficient_context или needs_review,
-точный список пробелов и план их проверки. Не заполняй пробелы вымыслом.
+Верни insufficient_context или needs_review ТОЛЬКО если у находки нет
+идентифицируемого дефекта или во входе нет никаких доказательств; тогда дай
+точный список пробелов. Если дефект назван И во входе есть доказательство скана,
+ты ОБЯЗАН выдать конкретный валидируемый план (permanent_fix_steps +
+acceptance_criteria + retest_plan), не понижая статус. Не заполняй пробелы вымыслом.
 Используй locale из входа. Верни только JSON, без markdown-обёртки."""
 
 CLOSURE_SYSTEM_PROMPT = """\
@@ -88,13 +100,32 @@ def _dump(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
+def _schema_spec(model: type) -> str:
+    """Compact JSON Schema (names, types, required) so the model emits the EXACT structure.
+
+    Naming the schema is not enough: a cloud model guesses field names/types and returns
+    objects where a list[str] is expected, omits required nested keys (e.g. retest_plan
+    test_id) or invents fields — all of which fail the strict ``extra="forbid"`` contract.
+    Embedding the real JSON Schema removes the guesswork."""
+    return json.dumps(model.model_json_schema(), ensure_ascii=False, sort_keys=True)
+
+
+# Computed once: the exact contracts the model must satisfy.
+_REMEDIATION_SCHEMA_SPEC = _schema_spec(FindingRemediationAnalysis)
+_CLOSURE_SCHEMA_SPEC = _schema_spec(FindingClosureConclusion)
+
+
 def get_remediation_prompt(context_json: dict[str, Any]) -> tuple[str, str, str]:
     """Return (system_prompt, user_prompt, version) for the remediation task."""
 
     user = (
         "Сформируй полный план устранения finding из context_json.\n"
-        "Схема ответа: FindingRemediationAnalysis версии " + SCHEMA_VERSION + ".\n"
-        "Входные данные: " + _dump(context_json)
+        "Верни JSON СТРОГО по этой JSON Schema — точные имена полей и типы, все required-"
+        "поля обязательны (включая вложенные, напр. retest_plan[].test_id), НИКАКИХ лишних "
+        "полей, list[str] это массив строк (не объектов):\n"
+        + _REMEDIATION_SCHEMA_SPEC
+        + "\nВходные данные: "
+        + _dump(context_json)
     )
     return REMEDIATION_SYSTEM_PROMPT, user, REMEDIATION_PROMPT_VERSION
 
@@ -104,9 +135,12 @@ def get_closure_prompt(context_json: dict[str, Any]) -> tuple[str, str, str]:
 
     user = (
         "Сформируй вывод по закрытию finding из context_json.\n"
-        "Схема ответа: FindingClosureConclusion версии " + SCHEMA_VERSION + ".\n"
-        "permitted_closure_status уже вычислен приложением — не усиливай его.\n"
-        "Входные данные: " + _dump(context_json)
+        "Верни JSON СТРОГО по этой JSON Schema — точные имена полей и типы, все required-"
+        "поля обязательны, НИКАКИХ лишних полей:\n"
+        + _CLOSURE_SCHEMA_SPEC
+        + "\npermitted_closure_status уже вычислен приложением — не усиливай его.\n"
+        "Входные данные: "
+        + _dump(context_json)
     )
     return CLOSURE_SYSTEM_PROMPT, user, CLOSURE_PROMPT_VERSION
 

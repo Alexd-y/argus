@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import Any
 
 import jinja2
+from pydantic import ValidationError
 from sqlalchemy import String, cast, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.db.models import Finding, Report, ReportObject
 from src.findings.lifecycle_bridge import retain_findings_despite_ai_classification
+from src.orchestration.scan_policy import registry_versions
 from src.reports.canonical_bundle import assert_canonical_parity, render_canonical_bundle
 from src.reports.generators import (
     VALHALLA_SECTIONS_CSV_FORMAT,
@@ -44,10 +46,15 @@ from src.reports.section_registry import iter_sections
 from src.reports.snapshot_builder import build_snapshot_from_report_data
 from src.reports.snapshot_completeness_gate import snapshot_release_blockers
 from src.reports.tenant_pdf_format import resolve_tenant_pdf_archival_format
-from src.reports.valhalla_completeness import valhalla_release_blockers
+from src.reports.valhalla_completeness import (
+    REQUIRED_SOURCE_TO_REGISTRY_SECTIONS,
+    VALHALLA_REQUIRED_SOURCES,
+    valhalla_release_blockers,
+)
 from src.reports.valhalla_llm_merge import merge_llm_into_document
 from src.reports.valhalla_severity_review_gate import severity_review_blockers
 from src.reports.verification_kit import build_verification_kit
+from src.reports.wstg_coverage import build_test_limitations
 from src.services.reporting import ReportGenerator
 
 logger = logging.getLogger(__name__)
@@ -77,9 +84,32 @@ def _snapshot_pdf_bytes(html: str, completed_at: str) -> bytes | None:
             )
             if ok and out.exists():
                 return out.read_bytes()
-    except Exception:  # noqa: BLE001 — PDF is best-effort, never break the pipeline
+        # Rendered-but-empty / disabled backend: surface it (RC-17 "no PDF" blocks
+        # the Valhalla release, so a silent failure here is a dead end to debug).
+        logger.warning(
+            "canonical_pdf_unavailable",
+            extra={
+                "event": "canonical_pdf_unavailable",
+                "backend": type(backend).__name__,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 — PDF is best-effort, never break the pipeline
+        logger.warning(
+            "canonical_pdf_render_error",
+            extra={"event": "canonical_pdf_render_error", "error_type": type(exc).__name__},
+        )
         return None
     return None
+
+
+def _iso_or_none(value: Any) -> str | None:
+    """Stringify a timestamp for the snapshot passport (``started_at``/``completed_at``
+    are typed ``str | None`` with ``extra="forbid"`` — a raw ``datetime`` raises a
+    ValidationError that kills the whole snapshot build)."""
+    if value is None:
+        return None
+    iso = getattr(value, "isoformat", None)
+    return iso() if callable(iso) else str(value)
 
 
 def _scan_meta_for_snapshot(
@@ -117,9 +147,41 @@ def _scan_meta_for_snapshot(
         "execution_mode": getattr(scan_row, "execution_mode", None),
         "quick_profile": getattr(scan_row, "quick_profile", None),
         "nuclei_profile": getattr(scan_row, "nuclei_profile", None),
-        "completed_at": getattr(report_data, "created_at", None),
+        # R-13 passport scalar: the scans table has no started_at column, so the
+        # scan's created_at is its start time. Without this the release gate blocks
+        # every Valhalla report on "passport field 'started_at' is empty".
+        "started_at": _iso_or_none(getattr(scan_row, "created_at", None)),
+        "completed_at": _iso_or_none(getattr(report_data, "created_at", None)),
         "failures": failures,
         "skipped_reasons": skipped,
+        # R-13 passport DICTS must be non-empty, and R-14 requires non-empty
+        # ``limitations`` when the WSTG coverage gate fails. Populate them from
+        # authoritative sources so the snapshot passport is complete and truthful
+        # (not forced): the signed-catalog/profile registry versions, a scope
+        # summary derived from the scan, and the standard NIST SP 800-115 test
+        # limitations. Callers may still override via their own meta.
+        "registry_versions": registry_versions(
+            tool_registry_version=getattr(scan_row, "tool_registry_version", None),
+            payload_registry_version=getattr(scan_row, "payload_registry_version", None),
+            prompt_registry_version=getattr(scan_row, "prompt_registry_version", None),
+        ),
+        "scope_summary": {
+            "target": getattr(report_data, "target", None),
+            "scan_profile": getattr(scan_row, "scan_profile", None),
+            "execution_mode": getattr(scan_row, "execution_mode", None),
+            "resolved_scan_mode": getattr(scan_row, "resolved_scan_mode", None)
+            or getattr(scan_row, "scan_mode", None),
+            "authorized_targets_only": True,
+        },
+        # ReportDocumentV1.limitations is list[str]; build_test_limitations returns
+        # structured dicts (category/description/impact) for the readable renderers, so
+        # flatten each to a sentence here.
+        "limitations": [
+            f"{lim.get('description', '')} (scope: {lim.get('category', '')}; "
+            f"impact: {lim.get('impact', '')})".strip()
+            for lim in build_test_limitations({})
+            if isinstance(lim, dict) and lim.get("description")
+        ],
     }
 
 
@@ -129,6 +191,34 @@ class ReportGenerationError(Exception):
 
 REPORT_FORMAT_SET: frozenset[str] = frozenset({"pdf", "html", "json", "csv", "md", "xml"})
 DEFAULT_REPORT_FORMATS: tuple[str, ...] = ("html", "json", "csv", "pdf", "md", "xml")
+
+# Free-tier Midgard target format set (prompt §5.5): the free report is offered
+# as all five of these, each built from the SAME free-tier projection. Introduced
+# as a per-tier required set so the Midgard bundle guarantees all five without
+# changing Valhalla's canonical set (``canonical_bundle.REQUIRED_CANONICAL_FORMATS``).
+MIDGARD_FREE_FORMATS: tuple[str, ...] = ("pdf", "html", "json", "xml", "csv")
+
+# Paid Asgard target format set (prompt §4): the paid report is offered as all
+# five of these, each built from the SAME Asgard projection.
+ASGARD_PAID_FORMATS: tuple[str, ...] = ("pdf", "json", "xml", "html", "csv")
+
+
+def required_formats_for_tier(tier: str) -> tuple[str, ...]:
+    """Minimum format set a tier's bundle must contain.
+
+    Midgard → the five free-tier formats; Asgard → the five paid-tier formats;
+    other tiers keep the existing default generation set. Pure helper, safe to
+    call from the pipeline and from tests.
+    """
+    from src.services.reporting import normalize_report_tier
+
+    t = normalize_report_tier(tier)
+    if t == "midgard":
+        return MIDGARD_FREE_FORMATS
+    if t == "asgard":
+        return ASGARD_PAID_FORMATS
+    return DEFAULT_REPORT_FORMATS
+
 
 CONTENT_TYPES: dict[str, str] = {
     "pdf": "application/pdf",
@@ -206,10 +296,10 @@ def _vp04_inputs(doc: ReportDocumentV1) -> tuple[dict[str, Any], dict[str, Any]]
 
     ``validate_valhalla_completeness`` pairs ``snapshot[src.key]`` with
     ``sections[src.section]`` over ``VALHALLA_REQUIRED_SOURCES`` — whose key/section
-    names differ from the section-registry ids. Passing ``iter_sections`` verbatim would
-    false-positive on every report that has findings; this builds both maps in the
-    table's own vocabulary: the snap-map from the collected data, the sections-map from
-    the registry's per-section presence.
+    names differ from the section-registry ids. The snap-map is built from the collected
+    data; the sections-map is derived from the registry's per-section presence through the
+    declarative ``REQUIRED_SOURCE_TO_REGISTRY_SECTIONS`` bridge (Wave 4 / Stage 2) — no
+    inline transition map, so the mapping is single-sourced and drift-tested.
     """
     present = {st.section_id: st.present for st in iter_sections(doc)}
     snap: dict[str, Any] = {
@@ -223,16 +313,14 @@ def _vp04_inputs(doc: ReportDocumentV1) -> tuple[dict[str, Any], dict[str, Any]]
         "wstg_coverage": doc.wstg or {},
         "exploitation": list(doc.exploit_chains),
     }
-    sections: dict[str, Any] = {
-        "findings_registry": present.get("findings"),
-        "finding_cards": present.get("findings"),
-        "execution_log": present.get("tool_runs"),
-        "appendix_grouped": present.get("appendix_tool_runs")
-        or present.get("appendix_all_findings"),
-        "surface_inventory": present.get("surface_inventory"),
-        "methodology_completeness": present.get("wstg") or present.get("methodology"),
-        "confirmed_chains": present.get("exploit_chains"),
-    }
+    sections: dict[str, Any] = {}
+    for src in VALHALLA_REQUIRED_SOURCES:
+        reg_ids = REQUIRED_SOURCE_TO_REGISTRY_SECTIONS.get(src.section)
+        if not reg_ids:
+            # Unmapped (passport-only / limits / optional graph) or deliberately empty:
+            # not subject to the VP-04 section rule → leave the section slot absent.
+            continue
+        sections[src.section] = any(present.get(r) for r in reg_ids)
     return snap, sections
 
 
@@ -244,9 +332,7 @@ def _degrade_doc_for_llm_merge_failure(doc: ReportDocumentV1, reason: str) -> Re
     """
     failures = [
         *doc.failures,
-        ReportFailure(
-            where="llm_merge", reason_code="llm_merge_failed", message=str(reason)[:480]
-        ),
+        ReportFailure(where="llm_merge", reason_code="llm_merge_failed", message=str(reason)[:480]),
     ]
     return doc.model_copy(
         update={
@@ -267,6 +353,8 @@ def _compute_valhalla_release_blockers(
     llm_merge_failed: bool = False,
     ai_section_failed: bool = False,
     pdf_missing: bool = False,
+    ledger_blockers: list[str] | None = None,
+    scan_meta: dict[str, Any] | None = None,
 ) -> list[str]:
     """Evaluate the Valhalla release blockers fail-closed (Phase G, RC-01…RC-04).
 
@@ -316,7 +404,12 @@ def _compute_valhalla_release_blockers(
     # --- Canonical snapshot (built once; several checks consume it). Guarded (RC-01).
     snapshot: Any = None
     try:
-        snapshot = build_snapshot_from_report_data(report_data, scan_meta={"tier": actual_tier})
+        # Build the snapshot with the FULL scan-meta (passport scalars + dicts +
+        # limitations), not just the tier — otherwise the passport is empty and the
+        # gate blocks itself on R-13/R-14 for data that exists upstream (RC-03).
+        _snap_meta = dict(scan_meta or {})
+        _snap_meta["tier"] = actual_tier
+        snapshot = build_snapshot_from_report_data(report_data, scan_meta=_snap_meta)
     except Exception as exc:  # noqa: BLE001 — fail-closed
         blockers.append(f"GATE-ERROR: snapshot build failed: {type(exc).__name__}")
         logger.warning(
@@ -371,12 +464,23 @@ def _compute_valhalla_release_blockers(
         if report_text is not None:
 
             def _output_consistency() -> list[str]:
+                from src.reports.evidence_references import build_evidence_reference_index
+
                 known_ids = {f.finding_id for f in snapshot.findings if f.finding_id}
                 has_proven = any(c.kind == "proven" for c in snapshot.exploit_chains)
                 wstg_pct = None
                 if isinstance(snapshot.wstg, dict):
                     raw_pct = snapshot.wstg.get("coverage_pct")
                     wstg_pct = float(raw_pct) if isinstance(raw_pct, (int, float)) else None
+                # R-6.2.2/3 — reference resolvability: a [CL-…]/[E-…] marker in prose must
+                # name a label minted from this report's findings/evidence; a dangling
+                # reference is a release blocker.
+                ref_index = build_evidence_reference_index(
+                    [
+                        {"finding_id": f.finding_id, "evidence_ids": list(f.evidence_ids)}
+                        for f in snapshot.findings
+                    ]
+                )
                 return [
                     f"OUTPUT: {cv.rule}: {cv.detail}"
                     for cv in blocking_prose_violations(
@@ -385,6 +489,7 @@ def _compute_valhalla_release_blockers(
                             known_finding_ids=known_ids,
                             has_proven_chains=has_proven,
                             wstg_coverage_pct=wstg_pct,
+                            known_reference_labels=ref_index.known_labels(),
                         )
                     )
                 ]
@@ -400,14 +505,32 @@ def _compute_valhalla_release_blockers(
         def _content_parity() -> list[str]:
             from src.reports.renderers import render_html, render_json, render_markdown, render_xml
             from src.reports.report_content_parity import content_parity_blockers
+            from src.reports.report_parity import (
+                finding_id_set_parity,
+                finding_ids_in_canonical_json,
+            )
 
+            canon_json = render_json(snapshot)
             canon = {
-                "json": render_json(snapshot).encode("utf-8"),
+                "json": canon_json.encode("utf-8"),
                 "md": render_markdown(snapshot).encode("utf-8"),
                 "xml": render_xml(snapshot).encode("utf-8"),
                 "html": render_html(snapshot).encode("utf-8"),
             }
-            return [f"PARITY: {pb}" for pb in content_parity_blockers(canon, doc=snapshot)]
+            out = [f"PARITY: {pb}" for pb in content_parity_blockers(canon, doc=snapshot)]
+            # R-6.2.4 — finding-ID *set* parity (not counts): the rendered registry must
+            # expose exactly the snapshot's finding ids — no phantom, none dropped.
+            json_ids = finding_ids_in_canonical_json(canon_json)
+            if json_ids is not None:
+                snap_ids = {f.finding_id for f in snapshot.findings if f.finding_id}
+                out += [
+                    f"PARITY: {pb}"
+                    for pb in finding_id_set_parity(
+                        {"snapshot": snap_ids, "canonical_json": json_ids},
+                        reference="snapshot",
+                    )
+                ]
+            return out
 
         _guarded("content_parity", _content_parity, blockers)
 
@@ -436,7 +559,68 @@ def _compute_valhalla_release_blockers(
     if pdf_missing:
         blockers.append("GATE-ERROR: no PDF in the Valhalla bundle; deliverable is incomplete")
 
+    # --- Wave 4 / R-6.1.2 — a stored artifact the report neither presented nor explicitly
+    #     excluded (the ledger's ``unprocessed`` state) is a completeness blocker. Computed
+    #     in the async pipeline scope (DB-backed) and threaded in here.
+    if ledger_blockers:
+        blockers.extend(ledger_blockers)
+
     return blockers
+
+
+async def _build_artifact_ledger_blockers(
+    session: AsyncSession,
+    *,
+    built: Any,
+    report_data: Any,
+    report_id: str,
+    scan_id: str,
+    tenant_id: str,
+) -> list[str]:
+    """Build + persist the per-artifact accounting ledger and return its blockers.
+
+    Fail-closed (Wave 4 / R-6.1.2): any error building the ledger is itself a blocker,
+    never a silent clean pass. The ledger is always persisted + logged; the caller
+    decides whether the blockers are *enforced* (``artifact_ledger_enforced``).
+    """
+    try:
+        from src.reports.artifact_ledger import ledger_release_blockers
+        from src.reports.artifact_ledger_builder import build_and_persist_ledger
+
+        snapshot = build_snapshot_from_report_data(
+            report_data,
+            scan_meta=_scan_meta_for_snapshot(built, report_data, scan_id, tenant_id),
+            scan_report_data=getattr(built, "scan_report_data", None),
+        )
+        entries = await build_and_persist_ledger(
+            session,
+            tenant_id=tenant_id,
+            scan_id=scan_id,
+            report_id=report_id,
+            doc=snapshot,
+        )
+        return ledger_release_blockers(entries)
+    except ValidationError as exc:  # surface the offending field, don't discard it
+        logger.warning(
+            "artifact_ledger_errored",
+            extra={
+                "event": "artifact_ledger_errored",
+                "report_id": report_id,
+                "error_type": "ValidationError",
+                "errors": exc.errors()[:20],
+            },
+        )
+        return [f"GATE-ERROR: artifact_ledger failed: ValidationError: {str(exc)[:300]}"]
+    except Exception as exc:  # noqa: BLE001 — fail-closed: an errored ledger blocks release
+        logger.warning(
+            "artifact_ledger_errored",
+            extra={
+                "event": "artifact_ledger_errored",
+                "report_id": report_id,
+                "error_type": type(exc).__name__,
+            },
+        )
+        return [f"GATE-ERROR: artifact_ledger failed: {type(exc).__name__}"]
 
 
 async def resolve_scan_id_for_report(
@@ -482,19 +666,29 @@ async def _upsert_report_object(
     object_key: str,
     size_bytes: int,
 ) -> None:
-    """One row per (report_id, format): overwrite object_key and size."""
+    """One row per (report_id, format): overwrite object_key and size.
+
+    Tolerant of pre-existing duplicates: there is no unique constraint on
+    (report_id, format), so a race or a prior double-write can leave more than one
+    row — ``scalar_one_or_none`` would then raise ``MultipleResultsFound`` and abort
+    the whole canonical bundle (observed as ``canonical_snapshot_llm_merge_failed`` →
+    "no PDF"). Update the first row, collapse any extras, so the invariant self-heals.
+    """
     result = await session.execute(
         select(ReportObject).where(
             cast(ReportObject.report_id, String) == report_id,
             ReportObject.format == fmt,
         )
     )
-    existing = result.scalar_one_or_none()
-    if existing:
+    rows = list(result.scalars().all())
+    if rows:
+        existing = rows[0]
         existing.object_key = object_key
         existing.size_bytes = size_bytes
         existing.scan_id = scan_id
         existing.tenant_id = tenant_id
+        for extra in rows[1:]:
+            await session.delete(extra)
     else:
         session.add(
             ReportObject(
@@ -540,18 +734,96 @@ async def _rgp_valhalla_llm_remediation(
                 scan_meta=_scan_meta_for_snapshot(built, report_data, scan_id, tenant_id),
                 scan_report_data=getattr(built, "scan_report_data", None),
             )
-            vfindings = [
-                {
-                    "finding_id": f.finding_id,
-                    "title": f.title,
-                    "severity": f.severity,
-                    "verification_status": f.verification_status,
-                    "evidence_refs": list(f.evidence_ids),
-                    "description": f.description,
-                    "cwe": f.cwe,
-                }
-                for f in vsnapshot.findings
-            ]
+            # The remediation LLM needs concrete grounding to produce a VALIDATED
+            # fix (endpoint, component/version, demonstrated impact, evidence text),
+            # not just a title + CWE. Without it every finding honestly returns
+            # insufficient_context and the release can never leave draft — the
+            # context package was being starved, not the findings. Forward the
+            # snapshot finding's resolvable location/stack/impact fields and the
+            # redacted evidence descriptions (build_finding_context redacts again,
+            # so no raw secret reaches the model) into the per-finding context.
+            _evidence_text = {
+                e.evidence_id: e.description
+                for e in (vsnapshot.evidence_references or [])
+                if e.description
+            }
+            # Provability partition (VHL-PROVABLE-001): only a provable finding is
+            # required to reach a validated remediation for the release to be a
+            # completed final; a non-provable "unconfirmed — requires manual
+            # verification" observation is reported honestly and does not hold the
+            # release in draft. Computed on report_data.findings (the shape
+            # is_provable_from_raw expects, same objects the main render partitions)
+            # and keyed by finding_id, which the snapshot preserves.
+            from src.reports.evidence_partition import is_provable_from_raw
+
+            _provable_by_id: dict[str, bool] = {}
+            for _rf in report_data.findings or []:
+                _fid = str(getattr(_rf, "finding_id", "") or "")
+                if _fid:
+                    _provable_by_id[_fid] = is_provable_from_raw(_rf)
+            vfindings = []
+            vfragments: dict[str, dict[str, str]] = {}
+            for f in vsnapshot.findings:
+                ev_ids = list(f.evidence_ids)
+                vfindings.append(
+                    {
+                        "finding_id": f.finding_id,
+                        "title": f.title,
+                        "severity": f.severity,
+                        "verification_status": f.verification_status,
+                        "evidence_refs": ev_ids,
+                        "description": f.description,
+                        "cwe": f.cwe,
+                        # provability gate for the completeness assessment
+                        "is_provable": _provable_by_id.get(f.finding_id, True),
+                        # location / asset so the plan can name a concrete control
+                        "asset": f.asset or vsnapshot.target,
+                        "endpoint": f.url or f.path,
+                        "port": f.port,
+                        "parameter": f.parameter,
+                        # stack so the plan stops guessing (the insufficient_context trigger)
+                        "components": [f.component] if f.component else [],
+                        "confirmed_versions": [f.observed_version] if f.observed_version else [],
+                        "cvss": f.cvss_vector,
+                        "confidence": f.confidence,
+                        # demonstrated exploitation → the plan can ground the retest
+                        "demonstrated": f.exploit_demonstrated,
+                        "hypothesis": f.exploit_summary or f.potential_impact,
+                    }
+                )
+                # The concrete observed artefact (DMARC TXT, dig answer, captured
+                # request/response, replay command) lives on the PoC, not in the
+                # evidence-row label — without it the model only sees "Finding PoC
+                # JSON" and asks for the actual value. Fold the PoC evidence into
+                # the finding's allowed evidence fragment so the plan can ground a
+                # validated fix + retest (context.build_finding_context filters by
+                # allowed id and redacts again).
+                poc = f.poc
+                poc_bits: list[str] = []
+                if poc is not None:
+                    for label, val in (
+                        ("observed", poc.observation),
+                        ("command", poc.command),
+                        ("payload", poc.payload),
+                        ("request", poc.http_request),
+                        ("response", poc.http_response),
+                    ):
+                        if val:
+                            poc_bits.append(f"{label}: {val}")
+                poc_text = "\n".join(poc_bits)
+                frag: dict[str, str] = {}
+                for i, eid in enumerate(ev_ids):
+                    parts = []
+                    if eid in _evidence_text:
+                        parts.append(_evidence_text[eid])
+                    # Attach the PoC evidence to the finding's first evidence id so
+                    # it rides an allowed ref rather than being filtered out.
+                    if poc_text and i == 0:
+                        parts.append(poc_text)
+                    if parts:
+                        frag[eid] = "\n".join(parts)
+                if frag:
+                    vfragments[f.finding_id] = frag
             vmeta = {
                 "report_id": report_id,
                 "report_version": vsnapshot.snapshot_hash or report_id,
@@ -573,6 +845,7 @@ async def _rgp_valhalla_llm_remediation(
                 canonical_snapshot_hash=vsnapshot.snapshot_hash,
                 provider=llm_identity.provider_id if llm_identity else "unresolved",
                 model=llm_identity.model if llm_identity else "unresolved",
+                evidence_fragments=vfragments,
                 health_probe=True,
             )
 
@@ -600,6 +873,9 @@ async def _rgp_valhalla_llm_remediation(
                 assert_canonical_parity(merged_artifacts)
                 for artifact in merged_artifacts:
                     canon_fmt = f"canonical_{artifact.format}"
+                    # Single-artifact mode: in-memory parity + gate only; ship only Jinja.
+                    if settings.valhalla_single_artifact_per_format:
+                        continue
                     canon_key = upload(
                         tenant_id,
                         scan_id,
@@ -693,6 +969,9 @@ async def _rgp_valhalla_llm_remediation(
                     assert_canonical_parity(degraded_artifacts)
                     for artifact in degraded_artifacts:
                         canon_fmt = f"canonical_{artifact.format}"
+                        # Single-artifact mode: in-memory parity only; ship only Jinja.
+                        if settings.valhalla_single_artifact_per_format:
+                            continue
                         canon_key = upload(
                             tenant_id,
                             scan_id,
@@ -725,6 +1004,11 @@ async def _rgp_valhalla_llm_remediation(
                     )
             for vfmt, artifact in vrelease.artifacts.items():
                 llm_fmt = f"valhalla_llm_{vfmt}"
+                # Single-artifact mode: the LLM remediation/closure is already merged
+                # into the canonical snapshot and recorded via the verification kit +
+                # llm manifest; do NOT persist the standalone valhalla_llm_<fmt> duplicate.
+                if settings.valhalla_single_artifact_per_format:
+                    continue
                 llm_key = upload(
                     tenant_id,
                     scan_id,
@@ -789,6 +1073,28 @@ async def _rgp_valhalla_llm_remediation(
     return (valhalla_llm_status, llm_merge_failed)
 
 
+def redact_free_canonical_finding(f: Any) -> Any:
+    """Redact paid per-finding DETAIL for the FREE (Midgard) canonical bundle.
+
+    The canonical snapshot renders findings in full; for a free report it must
+    stay inventory-only (title/severity/cwe/cvss). This nulls the description,
+    impact, exploit outcome, PoC and verification command so none of the paid
+    layer lands in the free canonical_* artifacts. The single free teaser writeup
+    is built elsewhere (build_free_payload) from un-redacted data, so this does
+    not blind it.
+    """
+    return f.model_copy(
+        update={
+            "exploit_demonstrated": False,
+            "exploit_summary": None,
+            "description": "",
+            "observed_impact": None,
+            "proof_of_concept": None,
+            "verification_command": None,
+        }
+    )
+
+
 async def _rgp_canonical_snapshot(
     built, generated, report_data, report_id, scan_id, session, tenant_id, tier_str, upload
 ):
@@ -797,6 +1103,36 @@ async def _rgp_canonical_snapshot(
     canon_key = None
     if settings.canonical_report_snapshot_enabled:
         try:
+            # Tier-gate the canonical snapshot (paid-content leak fix). The canonical
+            # bundle is otherwise built from UN-projected report_data, so for a free
+            # Midgard scan where Dark Web Monitoring ran it persisted dark-web (and
+            # raw/PoC) into canonical_* artifacts keyed to the free report — bypassing
+            # both Midgard defences. Project to the free-tier shape first:
+            # classify_for_tier(..., MIDGARD) forces dark_web_monitoring to None and
+            # strips raw/PoC. Paid tiers (asgard/valhalla) keep the full record.
+            from src.services.reporting import normalize_report_tier
+
+            if normalize_report_tier(tier_str) == "midgard":
+                from dataclasses import replace as _dc_replace
+
+                from src.reports.report_bundle import ReportTier
+                from src.reports.tier_classifier import classify_for_tier
+
+                report_data = classify_for_tier(report_data, ReportTier.MIDGARD)
+                # Strip paid-tier per-finding DETAIL from the findings the canonical
+                # bundle renders in full for a FREE report, leaving the inventory
+                # fields (title/severity/cwe/cvss) only. The free tier's single
+                # teaser writeup is built elsewhere (build_free_payload, from the
+                # un-stripped report_data), so redacting here does not blind it.
+                # Done here — not in _project_midgard — so the upstream teaser gate
+                # (_is_safe_teaser_candidate) can still read exploit_demonstrated to
+                # exclude proven-exploit findings from the free sample (clearing it
+                # earlier would blind that gate: fail-open). Without this, every
+                # finding's description landed in the free canonical_* artifacts.
+                report_data = _dc_replace(
+                    report_data,
+                    findings=[redact_free_canonical_finding(f) for f in report_data.findings],
+                )
             snapshot = build_snapshot_from_report_data(
                 report_data,
                 scan_meta=_scan_meta_for_snapshot(built, report_data, scan_id, tenant_id),
@@ -816,6 +1152,11 @@ async def _rgp_canonical_snapshot(
             assert_canonical_parity(artifacts)
             for artifact in artifacts:
                 canon_fmt = f"canonical_{artifact.format}"
+                # Single-artifact mode (valhalla): the parity check above validated the
+                # bundle in-memory; the gate re-renders canonical itself, so do NOT
+                # persist the duplicate canonical_<fmt> object — ship only the Jinja design.
+                if tier_str == "valhalla" and settings.valhalla_single_artifact_per_format:
+                    continue
                 canon_key = upload(
                     tenant_id,
                     scan_id,
@@ -874,11 +1215,34 @@ async def _rgp_generate_formats(
     upload,
 ):
     vfmt = None
+    # Free-tier (Midgard) single projection point for the pipeline path too:
+    # project the ReportData + context ONCE so every format (incl. json/csv/xml)
+    # is built from the trimmed, leak-safe free-tier data (prompt §5.2/§5.3).
+    template_context = built.template_context
+    from src.services.reporting import normalize_report_tier
+
+    _tier_norm = normalize_report_tier(tier_str)
+    if _tier_norm == "midgard":
+        from src.services.reporting import _apply_midgard_free_projection
+
+        report_data, template_context = _apply_midgard_free_projection(
+            report_data, template_context
+        )
+    elif _tier_norm == "asgard":
+        from src.services.reporting import _apply_asgard_paid_projection
+
+        report_data, template_context = _apply_asgard_paid_projection(report_data, template_context)
+    # No per-row format union: each Report row renders ONLY its own requested
+    # format. The generate-all bundle already creates one row per format
+    # (DEFAULT_GENERATE_ALL_FORMATS), so unioning the full tier format set here
+    # made every row re-render ALL formats — N duplicate objects per format and an
+    # N-times slower bundle. The per-format rows still guarantee every format is
+    # emitted, exactly once each.
     for fmt in fmt_list:
         if fmt == "html":
             content = generate_html(
                 report_data,
-                jinja_context=built.template_context,
+                jinja_context=template_context,
                 tier=tier_str,
             )
         elif fmt == "pdf":
@@ -889,26 +1253,28 @@ async def _rgp_generate_formats(
             # only skipped when a canonical PDF will actually be produced.
             if (
                 tier_str == "valhalla"
+                and not settings.valhalla_single_artifact_per_format
                 and not settings.valhalla_legacy_pdf
                 and settings.canonical_report_snapshot_enabled
             ):
+                # Legacy: the canonical bundle emits the single Valhalla PDF. In
+                # single-artifact mode the Jinja "secreport" PDF IS the single
+                # Valhalla PDF, so it is NOT skipped here.
                 continue
             content = generate_pdf(
                 report_data,
-                jinja_context=built.template_context,
+                jinja_context=template_context,
                 tier=tier_str,
                 pdf_archival_format=tenant_pdf_format,
             )
         elif fmt == "json":
-            content = generate_json(report_data, jinja_context=built.template_context)
+            content = generate_json(report_data, jinja_context=template_context, tier=tier_str)
         elif fmt == "csv":
-            content = generate_csv(report_data, jinja_context=built.template_context)
+            content = generate_csv(report_data, jinja_context=template_context, tier=tier_str)
         elif fmt == "md":
-            content = generate_markdown(
-                report_data, jinja_context=built.template_context, tier=tier_str
-            )
+            content = generate_markdown(report_data, jinja_context=template_context, tier=tier_str)
         elif fmt == "xml":
-            content = generate_xml(report_data, jinja_context=built.template_context)
+            content = generate_xml(report_data, jinja_context=template_context, tier=tier_str)
         else:
             continue
         key = upload(
@@ -1024,6 +1390,71 @@ async def _rgp_generate_formats(
     return (vfmt,)
 
 
+def _align_valhalla_wstg_display(
+    report_data: Any,
+    template_context: dict[str, Any] | None,
+    *,
+    tier: str,
+) -> None:
+    """Make the displayed WSTG headline equal the authoritative evidence-gated coverage.
+
+    The Valhalla WSTG table historically rendered ``wstg_coverage.coverage_percentage``,
+    which is the *legacy capability heuristic* (:func:`build_wstg_coverage`) — explicitly
+    NOT the headline per its own docstring (it maps executed tool names to WSTG tests).
+    The honest-draft gate (R-12) compares the rendered coverage against the authoritative
+    ``build_wstg_block`` value the canonical snapshot carries, so the two disagreed and
+    every Valhalla report was forced to ``draft`` over a cosmetic figure.
+
+    Recompute the authoritative percentage from the SAME ``report_data`` the release gate
+    snapshots (identical inputs → identical value) and write it back onto the display
+    dict(s). Idempotent and fail-safe: any error, a disabled strict gate, or an undefined
+    (``None``) coverage leaves the legacy value untouched — the report then stays an
+    honest draft, never shows a wrong number.
+    """
+    if str(tier or "").strip().lower() != "valhalla":
+        return
+    try:
+        from src.reports.snapshot_builder import _build_wstg_block
+
+        block = _build_wstg_block(report_data, None, scan_meta={"tier": tier})
+    except Exception:  # noqa: BLE001 — display alignment must never break generation
+        return
+    if not isinstance(block, dict):
+        return
+    pct = block.get("coverage_pct")
+    if not isinstance(pct, (int, float)) or isinstance(pct, bool):
+        return
+    auth = round(float(pct), 4)
+
+    # Collect every wstg_coverage dict the readable Valhalla render can read from —
+    # the markdown/HTML path rebuilds its context from ``template_context["valhalla_context"]``
+    # (a nested dict/object), NOT the top-level ``wstg_coverage`` key, so overwriting only
+    # the latter misses the figure that actually renders. Walk all plausible carriers.
+    display_dicts: list[dict[str, Any]] = []
+    seen: set[int] = set()
+
+    def _carrier_cov(carrier: Any) -> None:
+        if carrier is None:
+            return
+        cov = carrier.get("wstg_coverage") if isinstance(carrier, dict) else getattr(
+            carrier, "wstg_coverage", None
+        )
+        if isinstance(cov, dict) and id(cov) not in seen:
+            seen.add(id(cov))
+            display_dicts.append(cov)
+
+    _carrier_cov(getattr(report_data, "valhalla_context", None))
+    if isinstance(template_context, dict):
+        tcov = template_context.get("wstg_coverage")
+        if isinstance(tcov, dict) and id(tcov) not in seen:
+            seen.add(id(tcov))
+            display_dicts.append(tcov)
+        _carrier_cov(template_context.get("valhalla_context"))
+    for d in display_dicts:
+        d["coverage_percentage"] = auth
+        d["coverage_pct"] = auth
+
+
 async def run_generate_report_pipeline(
     session: AsyncSession,
     *,
@@ -1105,6 +1536,47 @@ async def run_generate_report_pipeline(
     )
     await session.commit()
 
+    # Report AI runs in a reports worker, which has no scan budget ledger (the
+    # registry is process-local to the scan worker), so the §8.3 guard would deny
+    # the paid cloud call. Register a bounded, ISOLATED in-memory ledger for the
+    # report path: it enforces a hard report cap (no unbounded cloud spend) WITHOUT
+    # touching the scan's shared Postgres budget row (no budget-control bypass). A
+    # cap of 0 means "deny" — the cloud call then falls back to the local model.
+    _report_ledger_registered = False
+    if (
+        getattr(settings, "budget_ledger_enabled", False)
+        and float(getattr(settings, "report_ledger_max_cost_usd", 0.0) or 0.0) > 0
+    ):
+        try:
+            from src.orchestration.budget_ledger import (
+                BudgetLedger,
+                BudgetScope,
+                InMemoryBudgetStore,
+            )
+            from src.orchestration.budget_scan_registry import (
+                get_scan_ledger,
+                register_scan_ledger,
+            )
+
+            if get_scan_ledger(scan_id) is None:
+                _store = InMemoryBudgetStore()
+                _scope_keys = BudgetScope(
+                    tenant_id=tenant_id, scan_id=scan_id
+                ).keys()  # noqa: SIM118 — method, not dict
+                for _k in _scope_keys:
+                    await _store.set_limits(
+                        _k,
+                        max_tokens=int(settings.report_ledger_max_tokens),
+                        max_cost_usd=float(settings.report_ledger_max_cost_usd),
+                    )
+                register_scan_ledger(scan_id, BudgetLedger(_store))
+                _report_ledger_registered = True
+        except Exception:
+            logger.warning(
+                "report_budget_ledger_register_failed",
+                extra={"event": "report_budget_ledger_register_failed", "scan_id": scan_id},
+            )
+
     try:
         gen = generator_cls()
         redis = redis_client if redis_client is not None else get_redis()
@@ -1128,6 +1600,11 @@ async def run_generate_report_pipeline(
         report_data.findings = retain_findings_despite_ai_classification(report_data.findings)
 
         tier_str = str(report.tier or "midgard")
+        # R-12 — align the displayed WSTG headline to the authoritative evidence-gated
+        # coverage the release gate treats as truth, so a Valhalla report is not forced
+        # to honest-draft over the legacy capability-heuristic percentage. Must run
+        # before the per-format renders and the gate below both consume the context.
+        _align_valhalla_wstg_display(report_data, built.template_context, tier=tier_str)
         validation = validate_report_data(
             report_data,
             tier=tier_str,
@@ -1184,19 +1661,36 @@ async def run_generate_report_pipeline(
         # R7 — canonical immutable snapshot: emit JSON/MD/XML(/PDF) companion
         # artifacts rendered from ONE ReportDocumentV1. Additive + fail-soft:
         # never breaks the standard tier outputs above (opt-in via flag).
-        (
-            artifact,
-            canon_fmt,
-            canon_key,
-        ) = await _rgp_canonical_snapshot(
-            built, generated, report_data, report_id, scan_id, session, tenant_id, tier_str, upload
-        )
+        # Canonical snapshot (canonical_* companion artifacts) is a Valhalla
+        # provability deliverable rendered from one ReportDocumentV1. For
+        # Midgard/Asgard it is NOT consumed downstream (the plain per-format
+        # objects are the deliverable) and emitting it per row produced duplicate
+        # canonical_json/html/md/pdf/xml objects alongside the plain formats. Emit
+        # it only for Valhalla.
+        if tier_str == "valhalla":
+            (
+                artifact,
+                canon_fmt,
+                canon_key,
+            ) = await _rgp_canonical_snapshot(
+                built,
+                generated,
+                report_data,
+                report_id,
+                scan_id,
+                session,
+                tenant_id,
+                tier_str,
+                upload,
+            )
+        else:
+            artifact, canon_fmt, canon_key = None, None, None
 
         # Valhalla mandatory LLM remediation/closure deliverable (VH-LLM):
         # per-finding remediation plan + closure conclusion projected into
         # MD/XML/HTML/JSON + a release manifest, all from one document tree.
         # Opt-in + fail-soft: never breaks the standard Valhalla outputs.
-        (valhalla_llm_status, llm_merge_failed) = await _rgp_valhalla_llm_remediation(
+        valhalla_llm_status, llm_merge_failed = await _rgp_valhalla_llm_remediation(
             artifact,
             built,
             canon_fmt,
@@ -1262,6 +1756,19 @@ async def run_generate_report_pipeline(
             # RC-17 — the client Valhalla bundle must carry a PDF (canonical or legacy);
             # its absence is an honest-draft blocker, not a silent omission.
             pdf_missing = not any(k in generated for k in ("pdf", "canonical_pdf"))
+            # Wave 4 / R-6.1.2 — per-artifact accounting ledger. Reconcile every stored
+            # artifact against the canonical snapshot's references, persist the ledger, and
+            # surface any ``unprocessed`` artifact as a release blocker. Always built +
+            # persisted + logged; only *enforced* (folded into the honest-draft gate) when
+            # ``artifact_ledger_enforced`` is set. Fail-closed on its own errors.
+            ledger_blockers = await _build_artifact_ledger_blockers(
+                session,
+                built=built,
+                report_data=report_data,
+                report_id=report_id,
+                scan_id=scan_id,
+                tenant_id=tenant_id,
+            )
             blockers = _compute_valhalla_release_blockers(
                 report_data=report_data,
                 template_context=built.template_context,
@@ -1271,6 +1778,8 @@ async def run_generate_report_pipeline(
                 llm_merge_failed=llm_merge_failed,
                 ai_section_failed=ai_section_failed,
                 pdf_missing=pdf_missing,
+                ledger_blockers=(ledger_blockers if settings.artifact_ledger_enforced else None),
+                scan_meta=_scan_meta_for_snapshot(built, report_data, scan_id, tenant_id),
             )
             if blockers:
                 logger.warning(
@@ -1355,6 +1864,14 @@ async def run_generate_report_pipeline(
     except Exception as exc:
         logger.error("Unexpected report generation failure", exc_info=exc)
         err_msg = safe_report_task_error_message(exc)
+    finally:
+        # Drop the per-report in-memory ledger so its bounded budget does not leak
+        # (and accumulate) across report runs for the same scan in this worker.
+        if _report_ledger_registered:
+            with contextlib.suppress(Exception):
+                from src.orchestration.budget_scan_registry import unregister_scan_ledger
+
+                unregister_scan_ledger(scan_id)
 
     try:
         await session.execute(

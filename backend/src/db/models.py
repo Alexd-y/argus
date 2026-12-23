@@ -6,6 +6,7 @@ from typing import Any, Final, Literal
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -704,13 +705,73 @@ class Evidence(Base):
     scan_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("scans.id", ondelete="CASCADE"), nullable=False
     )
-    finding_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("findings.id", ondelete="CASCADE"), nullable=False
+    # Wave 2 (R-5.3.1): raw tool-run evidence exists before any finding, so
+    # finding_id is nullable; the natural owner is tool_run_id.
+    finding_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("findings.id", ondelete="CASCADE"), nullable=True
     )
     object_key: Mapped[str] = mapped_column(String(512), nullable=False)
     content_type: Mapped[str] = mapped_column(String(100), nullable=True)
     description: Mapped[str] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Evidence-contract fields (R-7.1), prepared for waves 2–3. All nullable so
+    # existing rows stay valid. Populated by the evidence pipeline (wave 2) and
+    # the negative-control / repeatability gates (wave 3); content_type above
+    # already covers "content type".
+    #: EvidenceKind value (raw_output | diff | screenshot | har | pcap | …).
+    kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    #: Checksum algorithm + lowercase-hex value over the stored object.
+    checksum_algorithm: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    checksum_value: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: Producing tool run (wave 2: evidence's natural owner) + tool identity/version.
+    tool_run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tool_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    tool_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    tool_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Negative-control marker + link to the paired positive observation (wave 3).
+    is_negative_control: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    paired_evidence_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    #: Repeatability attempt number (wave 3).
+    repro_attempt: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Whether secret redaction was applied before storing the object.
+    redaction_applied: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    #: Artifact-ledger accounting state (unprocessed | presented | excluded; wave 4).
+    ledger_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+    __table_args__ = (Index("ix_evidence_tool_run_id", "tool_run_id"),)
+
+
+class EvidenceManifest(Base):
+    """Per-scan evidence-base manifest (wave 2, R-5.6.2 / R-7.3).
+
+    A tamper-evident summary formed at scan completion: the root hash over the
+    deterministically-sorted evidence checksums, the artifact count + total
+    size, and a link to the audit event that recorded its formation. The
+    integrity-check command recomputes the root hash from storage and compares.
+    """
+
+    __tablename__ = "evidence_manifests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    scan_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("scans.id", ondelete="CASCADE"), nullable=False
+    )
+    #: SHA-256 (lowercase hex) over the sorted "object_key:sha256" lines.
+    root_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    artifact_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: Link to the audit event recording manifest formation (R-5.6.2).
+    audit_event_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_evidence_manifests_scan_id", "scan_id"),)
 
 
 class AuditLog(Base):
@@ -859,6 +920,52 @@ class ReportObject(Base):
     object_key: Mapped[str] = mapped_column(String(512), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ArtifactLedger(Base):
+    """Per-artifact accounting ledger (Wave 4 / R-6.1.1 / R-6.1.2).
+
+    One row per artifact a scan produced, recording whether it was ``presented`` in
+    the report, ``excluded`` (with a closed-enum reason), or ``unprocessed`` (which
+    blocks the release). Built at report-generation time by reconciling the stored
+    artifacts (Evidence rows, tool-run outputs) against the canonical snapshot's
+    references. ``object_key`` is retained for audit / de-dup only — it is never
+    rendered into a client report (it is an internal storage path).
+    """
+
+    __tablename__ = "artifact_ledger"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    scan_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("scans.id", ondelete="CASCADE"), nullable=False
+    )
+    #: Nullable: the accounting is scan-scoped and survives report regeneration.
+    report_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("reports.id", ondelete="CASCADE"), nullable=True
+    )
+    #: Opaque evidence id (no FK — tool-run outputs have no Evidence row).
+    evidence_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    object_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: Origin table: ``evidence`` | ``tool_run``.
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    tool_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    #: unprocessed | presented | excluded.
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: Closed-enum reason when excluded (duplicate|size_limit|tenant_policy|
+    #: service_output|empty_artifact); NULL otherwise.
+    exclusion_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    section_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_artifact_ledger_scan_id", "scan_id"),
+        Index("ix_artifact_ledger_report_id", "report_id"),
+    )
 
 
 class ReportShareLink(Base):
@@ -1351,6 +1458,10 @@ class GatewayInvocation(Base):
     model: Mapped[str | None] = mapped_column(String(128))
     prompt_hash: Mapped[str | None] = mapped_column(String(64))
     response_hash: Mapped[str | None] = mapped_column(String(64))
+    # Wave 5 (R-9.1/R-9.3) — object-storage keys for the REDACTED prompt/response
+    # text (text itself never lives in a DB column); NULL when text capture is off.
+    prompt_object_key: Mapped[str | None] = mapped_column(String(1024))
+    response_object_key: Mapped[str | None] = mapped_column(String(1024))
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     estimated_cost_usd: Mapped[float] = mapped_column(
@@ -1361,6 +1472,92 @@ class GatewayInvocation(Base):
     error_code: Mapped[str | None] = mapped_column(String(32))
     policy_decision: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LlmInvocationOutcome(Base):
+    """Wave 5 (R-9.2) — objective label linking an LLM proposal to the arbiter verdict.
+
+    One row per (finding produced by an LLM proposal) so the dataset can measure
+    the rate at which model proposals were confirmed vs rejected by the wave-1
+    evidence arbiter — the only objective "was the model right" signal. A single
+    LLM call may produce several findings, hence a separate table rather than a
+    denormalised column on gateway_invocations. ``finding_id`` / ``invocation_id``
+    / ``scan_id`` are soft references (no FK) so this analytics write is fully
+    decoupled from the findings-persistence transaction and can never break it.
+    """
+
+    __tablename__ = "llm_invocation_outcomes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    scan_id: Mapped[str | None] = mapped_column(String(36))
+    phase: Mapped[str | None] = mapped_column(String(32))
+    task: Mapped[str | None] = mapped_column(String(32))
+    invocation_id: Mapped[str | None] = mapped_column(String(36))
+    finding_id: Mapped[str | None] = mapped_column(String(36))
+    # Wave 5 (R-9.11) — producing model, for per-(task, model) quality metrics.
+    model: Mapped[str | None] = mapped_column(String(128))
+    vuln_class: Mapped[str | None] = mapped_column(String(64))
+    model_tier: Mapped[int | None] = mapped_column(Integer)
+    arbiter_tier: Mapped[int | None] = mapped_column(Integer)
+    applicable: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
+    # confirmed | rejected | suspected | not_applicable | unknown
+    # (whether the model over-claimed is computable as arbiter_tier < model_tier)
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ix_llm_invocation_outcomes_scan_id", "scan_id"),
+        Index("ix_llm_invocation_outcomes_finding_id", "finding_id"),
+        Index("ix_llm_invocation_outcomes_tenant_id", "tenant_id"),
+    )
+
+
+class ReactTrace(Base):
+    """Wave 5 (R-9.4) — one persisted multi-step ReAct reasoning trace.
+
+    Scalar metadata is kept inline; the full ordered steps (Thought/Action/
+    Observation, including tool results) are redacted and written to object
+    storage, referenced by ``steps_object_key`` — the intermediate steps are the
+    most valuable part for analysis and training. Tenant-scoped with FORCE RLS.
+    """
+
+    __tablename__ = "react_traces"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    scan_id: Mapped[str | None] = mapped_column(String(36))
+    phase: Mapped[str | None] = mapped_column(String(32))
+    task: Mapped[str | None] = mapped_column(String(32))
+    answer_hash: Mapped[str | None] = mapped_column(String(64))
+    iterations: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    steps_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    confidence: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0.0"))
+    total_duration_seconds: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default=text("0.0")
+    )
+    stop_reason: Mapped[str | None] = mapped_column(String(32))
+    evidence_backed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
+    error: Mapped[str | None] = mapped_column(String(256))
+    steps_object_key: Mapped[str | None] = mapped_column(String(1024))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ix_react_traces_scan_id", "scan_id"),
+        Index("ix_react_traces_tenant_id", "tenant_id"),
+    )
 
 
 class BenchmarkRun(Base):

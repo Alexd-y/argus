@@ -1,167 +1,157 @@
-{% extends "base.html.j2" %}
-{# ARG-025 — Asgard tier render. Re-uses base.html.j2 partials for recon /
-   findings / OWASP / artifacts / AI slots; the ``extra`` block adds the
-   Asgard-specific full-findings + remediation + sanitized reproducer +
-   timeline + presigned evidence-URL stack from ``asgard_report``. #}
-{% block extra %}
-{% set asgard = asgard_report if asgard_report is defined else None %}
-{% if asgard %}
-<section class="asgard-report" id="asgard-report">
-    <h2>Asgard tier — security team brief</h2>
+{# Asgard tier — PAID "security team brief". Extends the shared "secreport" base
+   (valhalla_secreport_base.html.j2) so Asgard uses the SAME dark sidebar+panels
+   design as Midgard/Valhalla, differing only in content. Reads the signed
+   ``asgard_payload`` (built by src/reports/asgard_paid.py). #}
+{% extends "valhalla_secreport_base.html.j2" %}
 
-    {# Title meta — the Asgard renderer's contract #}
-    <p class="meta">
-        <strong>Report:</strong> {{ asgard.title_meta.report_id }}
-        — <strong>Target:</strong> {{ asgard.title_meta.target or "—" }}
-        — <strong>Scan:</strong> {{ asgard.title_meta.scan_id or "—" }}
-    </p>
+{% block header_subtitle %}Security Team Brief{% endblock %}
 
-    {# Severity rollup #}
-    <h3>Severity rollup</h3>
-    <table class="asgard-severity-table">
-        <thead>
-            <tr>
-                <th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th>
-            </tr>
-        </thead>
-        <tbody>
-            <tr>
-                <td class="sev-critical">{{ asgard.executive_summary_counts.critical }}</td>
-                <td class="sev-high">{{ asgard.executive_summary_counts.high }}</td>
-                <td class="sev-medium">{{ asgard.executive_summary_counts.medium }}</td>
-                <td class="sev-low">{{ asgard.executive_summary_counts.low }}</td>
-                <td class="sev-info">{{ asgard.executive_summary_counts.info }}</td>
-            </tr>
-        </tbody>
-    </table>
+{% block sidebar %}
+    <div class="nav-section-label">Report</div>
+    <a class="nav-item" href="#severity-summary"><span class="nav-num">01</span>Severity Summary</a>
+    <a class="nav-item" href="#executive-summary"><span class="nav-num">02</span>Executive Summary</a>
+    <a class="nav-item" href="#findings"><span class="nav-num">03</span>Findings</a>
+    <div class="nav-section-label">Technical</div>
+    <a class="nav-item" href="#tls-analysis"><span class="nav-num">04</span>TLS &amp; Transport</a>
+    <a class="nav-item" href="#header-analysis"><span class="nav-num">05</span>Security Headers</a>
+    <a class="nav-item" href="#dark-web"><span class="nav-num">06</span>Leaked Credentials</a>
+    <a class="nav-item" href="#owasp"><span class="nav-num">07</span>OWASP Top 10</a>
+    <div class="nav-section-label">Conclusions</div>
+    <a class="nav-item" href="#ai-conclusions"><span class="nav-num">08</span>AI Conclusions</a>
+{% endblock %}
 
-    {# Full findings — no Top-N cap (vs Midgard) #}
-    <h3>All findings ({{ asgard.findings | length }})</h3>
-    {% if asgard.findings %}
-    <table class="asgard-findings-table">
-        <thead>
-            <tr>
-                <th>Severity</th><th>Title</th><th>Description</th><th>CWE</th><th>OWASP</th><th>CVSS</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for f in asgard.findings %}
-            <tr>
-                <td><span class="sev-{{ (f.severity or 'info') | lower }}">{{ f.severity }}</span></td>
-                <td>{{ f.title }}</td>
-                <td class="desc">{{ f.description }}</td>
-                <td>{{ f.cwe or "—" }}</td>
-                <td>{{ f.owasp_category or "—" }}</td>
-                <td>{% if f.cvss is not none %}{{ f.cvss }}{% else %}—{% endif %}</td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-    {% else %}
-    <p class="empty">No findings.</p>
+{% block report_body %}
+  {% set p = asgard_payload or {} %}
+  {% set m = p.get('meta', {}) %}
+  {% set sev = p.get('severity_counts', {}) %}
+  {% set ai = p.get('ai_conclusions', {}) %}
+
+  <section class="cover">
+    <div class="kicker">External Security Assessment</div>
+    <div class="title">Security Team Brief</div>
+    <div class="target">Target: <b>{{ m.get('target') or target or 'Unspecified target' }}</b></div>
+    <div class="badges">
+      <span class="badge tier">{{ m.get('tier_label') or 'Asgard' }}</span>
+      {% if m.get('plan_price') %}<span class="badge paid">{{ m.get('plan_price') }}</span>{% endif %}
+    </div>
+    {% if m.get('plan_blurb') %}<div class="tagline">{{ m.get('plan_blurb') }}</div>{% endif %}
+    <div class="scanmeta">
+      <div><div class="l">Status</div><div class="v">Completed</div></div>
+      <div><div class="l">Scope</div><div class="v">{{ m.get('scope') or m.get('target') or '—' }}</div></div>
+      <div><div class="l">Findings</div><div class="v">{{ (p.get('findings') or []) | length }} total</div></div>
+      <div><div class="l">Scan ID</div><div class="v">{{ m.get('scan_id') or scan_id or '—' }}</div></div>
+      <div><div class="l">Window</div><div class="v">{{ m.get('engagement_window') or m.get('completed_at') or '—' }}</div></div>
+      <div><div class="l">Rescans</div><div class="v">{{ m.get('rescan_cadence') or '—' }}</div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="severity-summary">
+    <h2>Severity Summary</h2>
+    <div class="sev-grid">
+      <div class="sev-tile crit"><div class="n">{{ sev.get('critical', 0) }}</div><div class="lbl">Critical</div></div>
+      <div class="sev-tile high"><div class="n">{{ sev.get('high', 0) }}</div><div class="lbl">High</div></div>
+      <div class="sev-tile med"><div class="n">{{ sev.get('medium', 0) }}</div><div class="lbl">Medium</div></div>
+      <div class="sev-tile low"><div class="n">{{ sev.get('low', 0) }}</div><div class="lbl">Low</div></div>
+      <div class="sev-tile info"><div class="n">{{ sev.get('info', 0) }}</div><div class="lbl">Info</div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="executive-summary">
+    <h2>Executive Summary</h2>
+    <p style="margin:0">{{ ai.get('vulnerability_description') or '' }}</p>
+  </section>
+
+  <section class="panel" id="findings">
+    <h2>Findings</h2>
+    <p class="muted lead">Every finding, most urgent first. Critical and important (high) findings carry full evidence and remediation.</p>
+    {% for f in p.get('findings', []) %}
+    <div class="finding {{ f.severity or 'info' }}">
+      <div class="fh">
+        <h3 class="ft">{{ f.title }}</h3>
+        <span class="fid">{{ f.id }}</span>
+      </div>
+      <div class="metaline">
+        <span><span class="sev-dot d-{{ f.severity or 'info' }}">{{ (f.severity or 'info') | capitalize }}</span></span>
+        <span><b>CWE:</b> {{ f.cwe or '—' }}</span>
+        <span><b>OWASP:</b> {{ f.owasp or '—' }}</span>
+        <span><b>CVSS:</b> {{ '%.1f' | format(f.cvss) if f.cvss is not none else '—' }}</span>
+        <span><b>Status:</b> {{ f.status or '—' }}</span>
+        <span><b>Asset:</b> {{ f.asset or '—' }}</span>
+      </div>
+      <div class="blk"><div class="lbl">What we found</div><div>{{ f.what }}</div></div>
+      {% if f.exploit_demonstrated %}<div class="blk"><div class="lbl">Exploitation</div><div>Confirmed exploitable during testing{% if f.exploit_summary %} — {{ f.exploit_summary }}{% endif %}.</div></div>{% endif %}
+      {% if f.evidence %}<div class="blk"><div class="lbl">Evidence</div><div class="evidence">{{ f.evidence }}</div></div>{% endif %}
+      {% if f.negative_control %}<div class="blk"><div class="lbl">Negative control</div><div>{{ f.negative_control }}</div></div>{% endif %}
+      <div class="blk"><div class="lbl">Why it matters</div><div>{{ f.why }}</div></div>
+      <div class="blk"><div class="lbl">Recommended remediation</div><ol class="fix">
+        {% for step in f.remediation or [] %}<li>{{ step }}</li>{% endfor %}
+      </ol></div>
+      {% if f.cvss_vector %}<div class="blk"><div class="lbl">CVSS vector</div><code>{{ f.cvss_vector }}</code></div>{% endif %}
+      {% if f.validation %}<div class="blk"><div class="lbl">Validation</div><div>{{ f.validation }}</div></div>{% endif %}
+    </div>
+    {% endfor %}
+  </section>
+
+  {% set tls = p.get('tls_analysis', {}) %}
+  <section class="panel" id="tls-analysis">
+    <h2>TLS &amp; Transport Analysis</h2>
+    <p class="muted lead">{{ tls.get('summary') or '' }}</p>
+    <table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody>
+    {% for r in tls.get('rows', []) %}
+      <tr><td>{{ r.check }}</td><td class="{{ 'bad' if r.status == 'fail' else ('ok' if r.status == 'pass' else '') }}">{{ r.result }}</td><td>{{ r.detail }}</td></tr>
+    {% endfor %}
+    </tbody></table>
+    {% if tls.get('remediation') %}
+    <div class="blk"><div class="lbl">Recommended remediation</div><ol class="fix">
+      {% for step in tls.get('remediation') %}<li>{{ step }}</li>{% endfor %}
+    </ol></div>
     {% endif %}
+  </section>
 
-    {# Remediation guidance — one row per finding #}
-    {% if asgard.remediation %}
-    <h3>Remediation</h3>
-    <table class="asgard-remediation-table">
-        <thead>
-            <tr><th>Severity</th><th>Finding</th><th>Guidance</th></tr>
-        </thead>
-        <tbody>
-            {% for r in asgard.remediation %}
-            <tr>
-                <td><span class="sev-{{ (r.severity or 'info') | lower }}">{{ r.severity }}</span></td>
-                <td>{{ r.finding_title }}</td>
-                <td class="desc">{{ r.guidance }}</td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-    {% endif %}
+  {% set hdr = p.get('header_analysis', {}) %}
+  <section class="panel" id="header-analysis">
+    <h2>HTTP Security Headers</h2>
+    <p class="muted lead">{{ hdr.get('summary') or '' }}</p>
+    <table><thead><tr><th>Header</th><th>Status</th><th>Recommendation</th></tr></thead><tbody>
+    {% for r in hdr.get('rows', []) %}
+      <tr><td><code>{{ r.header }}</code></td><td>{% if r.present %}<span class="ok">Present</span>{% else %}<span class="bad">Missing</span>{% endif %}</td><td>{{ r.recommended }}</td></tr>
+    {% endfor %}
+    </tbody></table>
+  </section>
 
-    {# Sanitised reproducer commands — every secret span has been redacted #}
-    {% if asgard.reproducer %}
-    <h3>Sanitised reproducer commands</h3>
-    <p class="meta">Bearer / API tokens, NT-LM hashes, passwords, destructive flags and
-    reverse-shell payloads have been redacted by ``replay_command_sanitizer``
-    (NIST SP 800-204D §5.1.4). Targets are replaced with <code>{{ '{ASSET}' }}</code> /
-    <code>{{ '{ENDPOINT}' }}</code> placeholders.</p>
-    <ul class="asgard-reproducer-list">
-        {% for r in asgard.reproducer %}
-        <li>
-            <strong>{{ r.finding_title }}</strong>
-            <span class="sev-{{ (r.severity or 'info') | lower }}">[{{ r.severity }}]</span>
-            <pre class="finding-poc-block">{{ r.command | join(" ") }}</pre>
-        </li>
-        {% endfor %}
-    </ul>
-    {% endif %}
+  {% set dw = p.get('dark_web', {}) %}
+  <section class="panel" id="dark-web">
+    <h2>Leaked-Credential Monitoring</h2>
+    <p class="muted lead">{{ dw.get('summary') or '' }}</p>
+    <div class="scanmeta" style="grid-template-columns:repeat(4,1fr)">
+      <div><div class="l">Monitored domain</div><div class="v">{{ dw.get('monitored_domain') or '—' }}</div></div>
+      <div><div class="l">New exposures</div><div class="v">{{ dw.get('new_exposures', 0) }}</div></div>
+      <div><div class="l">Total tracked</div><div class="v">{{ dw.get('total_tracked', 0) }}</div></div>
+      <div><div class="l">Last checked</div><div class="v">{{ dw.get('last_checked') or '—' }}</div></div>
+    </div>
+    <p class="muted">Counts only are shown here; any match is delivered to the security team through the evidence locker, never in plaintext in this document.</p>
+  </section>
 
-    {# Timeline — chronological pipeline phases #}
-    {% if asgard.timeline %}
-    <h3>Pipeline timeline</h3>
-    <ul class="timeline">
-        {% for t in asgard.timeline %}
-        <li>
-            <strong>#{{ t.order_index }} {{ t.phase }}</strong>
-            {% if t.created_at %} <em>({{ t.created_at }})</em>{% endif %}
-            {% if t.snippet %}: {{ t.snippet }}{% endif %}
-        </li>
-        {% endfor %}
-    </ul>
-    {% endif %}
+  <section class="panel" id="owasp">
+    <h2>OWASP Top 10 Alignment</h2>
+    <table><thead><tr><th>OWASP category</th><th>Findings</th></tr></thead><tbody>
+    {% for r in p.get('owasp_alignment', []) %}
+      <tr><td>{{ r.category }}</td><td>{{ r.count }}</td></tr>
+    {% endfor %}
+    </tbody></table>
+  </section>
 
-    {# Evidence — presigned URLs (when storage layer issued them) #}
-    {% if asgard.evidence %}
-    <h3>Evidence</h3>
-    <table class="asgard-evidence-table">
-        <thead>
-            <tr><th>Finding</th><th>Object</th><th>Description</th><th>Presigned URL</th></tr>
-        </thead>
-        <tbody>
-            {% for e in asgard.evidence %}
-            <tr>
-                <td>{{ e.finding_id }}</td>
-                <td><code>{{ e.object_key }}</code></td>
-                <td>{{ e.description or "—" }}</td>
-                <td>
-                    {% if e.presigned_url %}
-                        <a href="{{ e.presigned_url }}" target="_blank" rel="noopener noreferrer">Download</a>
-                    {% else %}
-                        <span class="empty">No URL</span>
-                    {% endif %}
-                </td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-    {% endif %}
+  <section class="panel" id="ai-conclusions">
+    <h2>AI Conclusions</h2>
+    <h3>Vulnerability Description</h3>
+    <p style="margin:.2rem 0 0">{{ ai.get('vulnerability_description') or '' }}</p>
+    <h3 style="margin-top:1.2rem">Business Risk</h3>
+    <p style="margin:.2rem 0 0">{{ ai.get('business_risk') or '' }}</p>
+    <h3 style="margin-top:1.2rem">Prioritized Roadmap</h3>
+    <ol class="fix">
+      {% for step in ai.get('prioritized_roadmap', []) %}<li>{{ step }}</li>{% endfor %}
+    </ol>
+  </section>
 
-    {# Screenshots — same presigned-URL semantics as evidence #}
-    {% if asgard.screenshots %}
-    <h3>Screenshots</h3>
-    <table class="asgard-screenshots-table">
-        <thead>
-            <tr><th>Object</th><th>URL / email context</th><th>Presigned URL</th></tr>
-        </thead>
-        <tbody>
-            {% for s in asgard.screenshots %}
-            <tr>
-                <td><code>{{ s.object_key }}</code></td>
-                <td>{{ s.url_or_email or "—" }}</td>
-                <td>
-                    {% if s.presigned_url %}
-                        <a href="{{ s.presigned_url }}" target="_blank" rel="noopener noreferrer">Open</a>
-                    {% else %}
-                        <span class="empty">No URL</span>
-                    {% endif %}
-                </td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-    {% endif %}
-</section>
-{% endif %}
+  <div class="footnote"><b>{{ m.get('tier_label') or 'Asgard' }} plan{% if m.get('plan_price') %} — {{ m.get('plan_price') }}{% endif %}.</b> {{ m.get('plan_blurb') or '' }} Full proof-of-concept, raw evidence, exploit chains and the executive business-impact lens are delivered in the Valhalla report.</div>
 {% endblock %}

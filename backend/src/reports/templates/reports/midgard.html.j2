@@ -1,1 +1,130 @@
-{% extends "base.html.j2" %}
+{# Midgard tier — FREE scan HTML preview. Extends the shared "secreport" base
+   (valhalla_secreport_base.html.j2) so the free report uses the SAME dark
+   sidebar+panels design as Asgard/Valhalla, differing only in content (free
+   tier: severity counts, finding inventory, one sample writeup, upsell). Reads
+   only the free-tier context keys (midgard_intel, midgard_findings,
+   sample_finding, severity_counts, midgard_executive_summary, midgard_upsell). #}
+{% extends "valhalla_secreport_base.html.j2" %}
+
+{% block header_subtitle %}Attack-Surface Overview — Free Scan{% endblock %}
+
+{% block sidebar %}
+    <div class="nav-section-label">Free scan</div>
+    <a class="nav-item" href="#severity-summary"><span class="nav-num">01</span>Severity Summary</a>
+    <a class="nav-item" href="#target-intel"><span class="nav-num">02</span>Target Intelligence</a>
+    <a class="nav-item" href="#findings-inventory"><span class="nav-num">03</span>Findings Inventory</a>
+    <a class="nav-item" href="#sample-finding"><span class="nav-num">04</span>Sample Finding</a>
+    <a class="nav-item" href="#summary"><span class="nav-num">05</span>Summary</a>
+    <div class="nav-section-label">Upgrade</div>
+    <a class="nav-item" href="#unlock"><span class="nav-num">06</span>Unlock full</a>
+{% endblock %}
+
+{% block report_body %}
+  {% set sev = severity_counts or {} %}
+  <section class="cover">
+    <div class="kicker">External Security Scan</div>
+    <div class="title">Attack-Surface Overview</div>
+    <div class="target">Target: <b>{{ target or "Unspecified target" }}</b></div>
+    <div class="badges">
+      <span class="badge tier">Midgard</span>
+      <span class="badge free">Free scan</span>
+    </div>
+    <div class="tagline">
+      A <b>free scan of the domain you own</b>: severity counts, every finding title, and one
+      complete writeup with evidence and a fix. Full proof-of-concept, remediation and the
+      prioritized roadmap are unlocked in the Asgard and Valhalla reports.
+    </div>
+    <div class="scanmeta">
+      <div><div class="l">Status</div><div class="v">Completed</div></div>
+      <div><div class="l">Scope</div><div class="v">{{ target or "—" }} (external)</div></div>
+      <div><div class="l">Findings</div><div class="v">{{ (midgard_findings or []) | length }} total</div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="severity-summary">
+    <h2>Severity Summary</h2>
+    <div class="sev-grid">
+      <div class="sev-tile crit"><div class="n">{{ sev.get('critical', 0) }}</div><div class="lbl">Critical</div></div>
+      <div class="sev-tile high"><div class="n">{{ sev.get('high', 0) }}</div><div class="lbl">High</div></div>
+      <div class="sev-tile med"><div class="n">{{ sev.get('medium', 0) }}</div><div class="lbl">Medium</div></div>
+      <div class="sev-tile low"><div class="n">{{ sev.get('low', 0) }}</div><div class="lbl">Low</div></div>
+      <div class="sev-tile info"><div class="n">{{ sev.get('info', 0) }}</div><div class="lbl">Info</div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="target-intel">
+    <h2>Target Intelligence</h2>
+    <p class="muted lead">Open, non-intrusive reconnaissance collected about the domain — the
+    same depth other platforms expose on their entry tier.</p>
+    {% include "partials/midgard/target_intelligence.html.j2" %}
+  </section>
+
+  <section class="panel" id="findings-inventory">
+    <h2>Findings Inventory</h2>
+    <p class="muted lead">Every finding title with severity, weakness class and CVSS. One finding
+    is fully written up below; the rest are detailed in the paid reports.</p>
+    {% set inv = midgard_findings or [] %}
+    {% if inv %}
+      <table>
+        <thead>
+          <tr><th style="width:92px">Severity</th><th>Title</th><th style="width:96px">CWE</th><th style="width:66px">CVSS</th></tr>
+        </thead>
+        <tbody>
+          {% for row in inv %}
+            <tr>
+              <td><span class="sev-dot d-{{ (row.severity or 'info') | lower }}">{{ (row.severity or 'info') | capitalize }}</span></td>
+              <td>{{ row.title or '—' }}</td>
+              <td>{{ row.cwe or '—' }}</td>
+              <td>{{ '%.1f' | format(row.cvss) if row.cvss is not none else '—' }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="muted">No findings were emitted for this scan.</p>
+    {% endif %}
+  </section>
+
+  {% set s = sample_finding %}
+  {% if s %}
+    <section class="panel" id="sample-finding">
+      <h2>Sample Finding — Full Writeup</h2>
+      <div class="writeup">
+        <div class="wh">
+          <h3 class="wt" style="letter-spacing:0;text-transform:none">{{ s.title }}</h3>
+          <span class="sample-tag">Free sample</span>
+        </div>
+        <div class="metaline">
+          <span><b>Severity:</b> {{ (s.severity or 'info') | capitalize }}</span>
+          <span><b>CWE:</b> {{ s.cwe or '—' }}</span>
+          <span><b>CVSS:</b> {{ '%.1f' | format(s.cvss) if s.cvss is not none else '—' }}</span>
+          {% if s.asset %}<span><b>Asset:</b> {{ s.asset }}</span>{% endif %}
+        </div>
+        <div class="blk"><div class="lbl">What we found</div><div>{{ s.what }}</div></div>
+        {% if s.evidence %}<div class="blk"><div class="lbl">Evidence</div><div class="evidence">{{ s.evidence }}</div></div>{% endif %}
+        <div class="blk"><div class="lbl">Why it matters</div><div>{{ s.why }}</div></div>
+        {% if s.fix %}<div class="blk"><div class="lbl">Recommended fix</div><div>{{ s.fix }}</div></div>{% endif %}
+      </div>
+    </section>
+  {% endif %}
+
+  <section class="panel" id="summary">
+    <h2>Summary</h2>
+    <h3>Executive Summary</h3>
+    <p style="margin:.2rem 0 0">{{ midgard_executive_summary }}</p>
+  </section>
+
+  <section class="panel" id="unlock">
+    <h2>Unlock the Full Assessment</h2>
+    <div class="upsell">
+      <div class="lbl">Unlock the full assessment</div>
+      <p class="muted" style="margin:.4rem 0 0">This free Midgard scan lists what was found. Detailed
+      explanations, reproducible proof-of-concept, step-by-step remediation and the prioritized roadmap are
+      delivered in the paid reports:</p>
+      <ul>
+        <li><b>Asgard</b> — full findings, remediation guidance and sanitized reproducer recipes.</li>
+        <li><b>Valhalla</b> — provable findings with raw evidence, exploit chains, hardening roadmap and the executive business-impact lens.</li>
+      </ul>
+    </div>
+  </section>
+{% endblock %}

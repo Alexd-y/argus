@@ -7,7 +7,10 @@ schema_version: 1
 
 profiles:
   compact:
-    wall_clock_budget_seconds: 300
+    # Raised to 7200 (2h): on a GPU-less host even the lightest quick pass needs
+    # well over a few minutes to finish recon+report without hitting the deadline.
+    # Deployment can clamp lower via QUICK_COMPACT_WALL_CLOCK_SECONDS.
+    wall_clock_budget_seconds: 7200
     ai_budget_seconds: 30
     reserve_for_validation_percent: 15
     max_targets: 25
@@ -28,7 +31,11 @@ profiles:
       verification: 20
       report: 15
   balanced:
-    wall_clock_budget_seconds: 900
+    # Raised to 14400 (4h): the free/Overview tier maps to the balanced quick
+    # profile, and on a GPU-less host a full recon+phases+report pass needs hours.
+    # The sub-phase budgets derive proportionally from this wall clock. Deployment
+    # can still clamp lower via QUICK_BALANCED_WALL_CLOCK_SECONDS.
+    wall_clock_budget_seconds: 14400
     ai_budget_seconds: 90
     reserve_for_validation_percent: 20
     max_targets: 100
@@ -49,7 +56,10 @@ profiles:
       verification: 20
       report: 15
   extended:
-    wall_clock_budget_seconds: 1800
+    # Raised to 36000 (10h): the deepest quick profile must run a full
+    # recon+phases+report pass to completion on a GPU-less host. Deployment can
+    # clamp lower via QUICK_EXTENDED_WALL_CLOCK_SECONDS.
+    wall_clock_budget_seconds: 36000
     ai_budget_seconds: 180
     reserve_for_validation_percent: 25
     max_targets: 250

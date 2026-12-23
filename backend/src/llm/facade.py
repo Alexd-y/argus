@@ -56,6 +56,7 @@ from src.llm.schemas import (
 )
 from src.llm.task_router import _TASK_TO_ROLE, LLMTask, check_tier_escalation
 from src.llm.task_router import call_llm_for_task as _task_router_call
+from src.llm.telemetry import record_llm_invocation
 from src.orchestration.agent_contracts import AgentUsage
 
 logger = logging.getLogger(__name__)
@@ -505,6 +506,23 @@ def _any_cloud_key_configured() -> bool:
     return any(_get_key(k) for k in _CLOUD_KEY_ENVS)
 
 
+#: Cloud providers consulted by the §4 health gate (OpenAI-compatible /v1/models).
+_CLOUD_HEALTH_PROBES: tuple[tuple[str, str], ...] = (
+    ("https://api.deepseek.com", "DEEPSEEK_API_KEY"),
+    ("https://openrouter.ai/api", "OPENROUTER_API_KEY"),
+    ("https://api.openai.com", "OPENAI_API_KEY"),
+)
+
+
+def _any_cloud_provider_healthy() -> bool:
+    """True when at least one configured cloud provider passes the cached health
+    probe. Used to skip a KNOWN-down cloud primary proactively (fall back to local)
+    rather than eating a failed call first. Cached per-provider (short TTL)."""
+    from src.llm.health_gate import provider_healthy
+
+    return any(_get_key(env) and provider_healthy(base, env) for base, env in _CLOUD_HEALTH_PROBES)
+
+
 def _count_tokens_tiktoken(text: str) -> int:
     """Count tokens using tiktoken cl100k_base encoding (lazy-init cached encoder)."""
     global _tiktoken_enc
@@ -619,6 +637,7 @@ async def _call_via_local_openai(
     url = f"{base_url}/chat/completions"
     headers = {"Content-Type": "application/json"}
     timeout = httpx.Timeout(connect=10.0, read=timeout_sec, write=30.0, pool=10.0)
+    _t0 = time.perf_counter()
     async with provider_guard("local") as run:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(url, json=payload, headers=headers)
@@ -651,6 +670,18 @@ async def _call_via_local_openai(
             int(usage.get("prompt_tokens") or 0),
             int(usage.get("completion_tokens") or 0),
         )
+    record_llm_invocation(
+        task=task,
+        provider="local",
+        model=model,
+        prompt_text=f"{system_prompt}\n{user_prompt}" if system_prompt else user_prompt,
+        response_text=text,
+        prompt_tokens=int(usage.get("prompt_tokens") or 0),
+        completion_tokens=int(usage.get("completion_tokens") or 0),
+        latency_ms=int((time.perf_counter() - _t0) * 1000),
+        scan_id=scan_id,
+        phase=phase,
+    )
     return text
 
 
@@ -754,14 +785,27 @@ async def _call_via_whiterabbitneo(
     task: LLMTask | None = None,
     scan_id: str | None = None,
     phase: str = "unknown",
+    response_schema: dict | None = None,
+    temperature: float | None = None,
 ) -> str:
-    """Call WhiteRabbitNeo adapter, record cost, return text."""
+    """Call WhiteRabbitNeo adapter, record cost, return text.
+
+    ``response_schema`` (R-9.9) is passed through to the adapter; it enforces
+    schema-valid JSON only when a structured-output dialect is configured
+    (``settings.llm_structured_output_mode``), else it is a harmless no-op.
+
+    ``temperature`` (R-9.13) overrides the adapter's default so self-consistency
+    can draw diverse samples; ``None`` keeps the deterministic default. NOTE: the
+    temperature override reaches this primary WRB dispatch only — the opt-in
+    phase-route and quick paths keep their own defaults.
+    """
     wrb = _get_wrb_adapter()
+    _t0 = time.perf_counter()
     async with provider_guard("wrb") as run:
-        text, usage = await wrb.call_with_usage(
-            user_prompt,
-            system_prompt=system_prompt,
-        )
+        _call_kwargs: dict = {"system_prompt": system_prompt, "response_schema": response_schema}
+        if temperature is not None:
+            _call_kwargs["temperature"] = temperature
+        text, usage = await wrb.call_with_usage(user_prompt, **_call_kwargs)
         run.record_usage(
             AgentUsage(
                 input_tokens=int(usage["prompt_tokens"]),
@@ -781,6 +825,18 @@ async def _call_via_whiterabbitneo(
             usage["prompt_tokens"],
             usage["completion_tokens"],
         )
+    record_llm_invocation(
+        task=task,
+        provider="whiterabbitneo",
+        model="taico-ai/WhiteRabbitNeo-v3-7B",
+        prompt_text=f"{system_prompt}\n{user_prompt}" if system_prompt else user_prompt,
+        response_text=text,
+        prompt_tokens=int(usage["prompt_tokens"]),
+        completion_tokens=int(usage["completion_tokens"]),
+        latency_ms=int((time.perf_counter() - _t0) * 1000),
+        scan_id=scan_id,
+        phase=phase,
+    )
     return text
 
 
@@ -793,6 +849,7 @@ async def _call_via_task_router(
     phase: str = "unknown",
 ) -> str:
     """Fallback/legacy: call via task_router (cloud providers)."""
+    _t0 = time.perf_counter()
     async with provider_guard("cloud") as run:
         response = await _task_router_call(
             task,
@@ -811,12 +868,12 @@ async def _call_via_task_router(
                 estimated=False,
             )
         )
+    prompt_tok = response.prompt_tokens
+    completion_tok = response.completion_tokens
+    if not prompt_tok and not completion_tok:
+        prompt_tok = _count_tokens_tiktoken((system_prompt or "") + (user_prompt or ""))
+        completion_tok = _count_tokens_tiktoken(response.text or "")
     if scan_id:
-        prompt_tok = response.prompt_tokens
-        completion_tok = response.completion_tokens
-        if not prompt_tok and not completion_tok:
-            prompt_tok = _count_tokens_tiktoken((system_prompt or "") + (user_prompt or ""))
-            completion_tok = _count_tokens_tiktoken(response.text or "")
         _record_llm_cost(
             scan_id,
             phase,
@@ -825,6 +882,18 @@ async def _call_via_task_router(
             prompt_tok,
             completion_tok,
         )
+    record_llm_invocation(
+        task=task,
+        provider="cloud",
+        model=str(response.model or ""),
+        prompt_text=f"{system_prompt}\n{user_prompt}" if system_prompt else user_prompt,
+        response_text=response.text,
+        prompt_tokens=int(prompt_tok or 0),
+        completion_tokens=int(completion_tok or 0),
+        latency_ms=int((time.perf_counter() - _t0) * 1000),
+        scan_id=scan_id,
+        phase=phase,
+    )
     return response.text
 
 
@@ -909,7 +978,9 @@ async def _execute_phase_route(
 
     def _primary_available() -> bool:
         if route.mode == "cloud":
-            return _any_cloud_key_configured()
+            # Health-gated: a configured but KNOWN-down cloud primary is treated as
+            # unavailable so the route falls back proactively (logged as degradation).
+            return _any_cloud_key_configured() and _any_cloud_provider_healthy()
         if route.mode == "wrb":
             return wrb.is_configured
         if route.mode == "qwythos":
@@ -1065,6 +1136,8 @@ async def call_llm_unified(
     content_class: ContentClass | str | None = None,
     scan_options: dict | None = None,
     prompt_id: str | None = None,
+    temperature: float | None = None,
+    response_schema: dict | None = None,
 ) -> str:
     """Public entry point — binds the §8.1/§8.3 call scope, then dispatches.
 
@@ -1098,6 +1171,8 @@ async def call_llm_unified(
             content_class=content_class,
             scan_options=scan_options,
             prompt_id=prompt_id,
+            temperature=temperature,
+            response_schema=response_schema,
         )
     finally:
         reset_call_scope(token)
@@ -1120,6 +1195,8 @@ async def _call_llm_unified_impl(
     content_class: ContentClass | str | None = None,
     scan_options: dict | None = None,
     prompt_id: str | None = None,
+    temperature: float | None = None,
+    response_schema: dict | None = None,
 ) -> str:
     """Primary async entry point for every LLM call in ARGUS.
 
@@ -1292,6 +1369,8 @@ async def _call_llm_unified_impl(
                     task=task,
                     scan_id=scan_id,
                     phase=phase,
+                    temperature=temperature,
+                    response_schema=response_schema,
                 )
                 _safety_check_response(result, task.value)
                 return result

@@ -258,6 +258,15 @@ class ReportFinding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     finding_id: str
+    #: Cross-cutting observation identity (Wave 4 / Stage 4, R-6.2.1): a stable id that
+    #: ties the same observed thing across phases (recon → analysis → exploitation →
+    #: report). Sourced from the finding's content fingerprint; unlike ``finding_id``
+    #: (per-report) it survives re-runs, so a reader can follow one observation end to end.
+    observation_id: str | None = None
+    #: First-contact provenance of the observation (e.g. ``recon:httpx``, ``tool_output``).
+    #: ``first_contact_undefined`` when an observation id exists but its first contact was
+    #: not recorded — the prompt-sanctioned flag for partial chain coverage (R-6.2.1).
+    provenance: str | None = None
     title: str
     # ``unknown`` is a first-class band (finding whose severity could not be
     # determined) — it is NEVER folded into ``info`` or ``low``. ``info`` is a
@@ -306,6 +315,26 @@ class ReportFinding(BaseModel):
     acceptance_criteria: list[str] = Field(default_factory=list)
     retest_plan: list[str] = Field(default_factory=list)
     priority_rationale: str | None = None
+    # ---- Wave 4 / Stage 7 (R-6.4): forensic data that used to stop at the DB ----
+    #: Content fingerprint (dedup identity) carried through from the finding; the
+    #: observation_id is derived from it (Stage 4) but the raw key is surfaced too so a
+    #: reader can correlate duplicate observations directly.
+    fingerprint_key: str | None = None
+    #: Ordered source→sink taint steps for a data-flow (SAST) finding.
+    taint_path: list[str] = Field(default_factory=list)
+    #: Payload that was attempted / that succeeded, sanitised for publication
+    #: (secrets, destructive flags and the real target are redacted).
+    payload_attempted: str | None = None
+    payload_successful: str | None = None
+    #: Exploitation outcome carried from the EXPLOITATION phase (C2). Set when the
+    #: exploitation runtime demonstrated the vulnerability against the sandbox — a
+    #: proven-exploitable marker surfaced in every readable format so the report
+    #: shows what was actually exploited (not merely suspected). Additive/defaulted;
+    #: the evidence_tier verdict stays the arbiter's job (never set from this).
+    exploit_demonstrated: bool = False
+    #: One-line human summary of the exploitation outcome (tool used + observed
+    #: effect), rendered beside the finding when present.
+    exploit_summary: str | None = None
 
 
 class ReportToolRun(BaseModel):
@@ -368,6 +397,24 @@ class ReportValidationError(BaseModel):
     message: str
 
 
+class ReportDarkWebRow(BaseModel):
+    """Masked Dark Web Monitoring exposure row for the canonical snapshot.
+
+    Counts/metadata + a redacted summary only — never raw records, pre-signed
+    links, or plaintext secrets (``evidence_tier`` is capped at 2 upstream).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    exposure_type: str
+    severity: str
+    source_network: str
+    source_ref: str | None = None
+    confidence: str | None = None
+    evidence_tier: int = 1
+    summary: str | None = None
+
+
 class ReportDocumentV1(BaseModel):
     """Canonical immutable report snapshot. All renderers read only this."""
 
@@ -428,6 +475,9 @@ class ReportDocumentV1(BaseModel):
     #: Observations that did not meet their class confirmation bar (kept out of the
     #: findings registry; printed separately, prompt §6.D.1 / §15.2).
     unconfirmed_observations: list[ReportFinding] = Field(default_factory=list)
+    #: Dark Web Monitoring exposure rows (masked; paid tiers Asgard/Valhalla).
+    #: Empty when DWM did not run or found nothing (section → not_collected).
+    dark_web_monitoring: list[ReportDarkWebRow] = Field(default_factory=list)
     #: Executed checks that produced no finding (prompt §15.3 — proves coverage).
     test_executions: list[ReportTestExecution] = Field(default_factory=list)
     #: Attack narrative (chronological, prompt §16 / Phase K).
@@ -596,6 +646,7 @@ def build_report_document(
     # ---- v2 pass-through (optional) ----
     surface_inventory: list[ReportSurfaceItem] | None = None,
     unconfirmed_observations: list[ReportFinding] | None = None,
+    dark_web_monitoring: list[ReportDarkWebRow] | None = None,
     test_executions: list[ReportTestExecution] | None = None,
     attack_narrative: list[ReportAttackStep] | None = None,
     exploit_chains: list[ReportExploitChain] | None = None,
@@ -658,6 +709,7 @@ def build_report_document(
         wstg=wstg,
         surface_inventory=list(surface_inventory or []),
         unconfirmed_observations=list(unconfirmed_observations or []),
+        dark_web_monitoring=list(dark_web_monitoring or []),
         test_executions=list(test_executions or []),
         attack_narrative=list(attack_narrative or []),
         exploit_chains=list(exploit_chains or []),
@@ -696,6 +748,7 @@ __all__ = [
     "ReportMethodologyRef",
     "ReportPoC",
     "ReportRemediation",
+    "ReportDarkWebRow",
     "ReportSurfaceItem",
     "ReportTestExecution",
     "ReportToolRun",

@@ -5,17 +5,13 @@ Safe defaults: empty lists / false / None. No secrets in logs; raw excerpts are 
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import dataclasses
-import hashlib
 import json
 import logging
-import os
 import re
 from datetime import UTC, datetime
 from itertools import islice
-from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -38,68 +34,42 @@ from src.reports.report_quality_gate import (
     build_active_injection_coverage,
     is_header_only_advisory_finding,
 )
+from src.reports.auth_context_helpers import (
+    ANON_NOTE,
+    default_matrix_role,
+    derive_auth_scan_flags,
+)
+from src.reports.tls_parser_v2 import (
+    WEAK_TLS_VERSIONS,
+    _display_tls_version,
+    canon_tls_version,
+    clean_hsts_display,
+    parse_testssl_cert_fields,
+    reconcile_tls_protocols,
+    tls_version_cell as _tls_version_cell,
+)
+from src.reports.valhalla_sections._common import _finding_id_for_risk, _truncate
+from src.reports.valhalla_sections.branding import (  # noqa: F401 — re-export
+    BRAND_NAME,
+    LOGO_FILENAME,
+    LOGO_MIME,
+    BrandModel,
+    get_brand,
+)
+from src.reports.valhalla_sections.structured_rows import (
+    ValhallaCmdiStructuredRowModel,
+    ValhallaCsrfStructuredRowModel,
+    ValhallaXssStructuredRowModel,
+    build_cmdi_structured_rows_from_findings,
+    build_csrf_structured_rows_from_findings,
+    build_xss_structured_rows_from_findings,
+    finding_qualifies_for_xss_structured_context,  # noqa: F401 — re-export for consumers
+    serialize_xss_structured_for_ai,  # noqa: F401 — re-export for consumers
+)
 from src.storage.s3 import download_by_key
 
-BRAND_NAME = "Svalbard Security Inc."
-LOGO_FILENAME = "logo.svg"
-LOGO_MIME = "image/svg+xml"
-_LOGO_PATH_ENV = "ARGUS_LOGO_PATH"
-
-
-def _resolve_logo_path() -> Path:
-    env_path = os.environ.get(_LOGO_PATH_ENV)
-    if env_path:
-        return Path(env_path)
-    candidates = [
-        Path(__file__).parent.parent.parent / "templates" / "reports" / LOGO_FILENAME,
-        Path("/app/templates/reports") / LOGO_FILENAME,
-        Path.cwd() / "templates" / "reports" / LOGO_FILENAME,
-    ]
-    for p in candidates:
-        if p.exists():
-            return p
-    return candidates[0]
-
-
-class BrandModel(BaseModel):
-    """Report branding: logo, name, integrity hashes for all export formats."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = BRAND_NAME
-    logo_file: str = LOGO_FILENAME
-    logo_mime: str = LOGO_MIME
-    logo_sha256: str = ""
-    logo_base64_svg: str = ""
-    logo_base64_png: str = ""
-    alt_text: str = "Svalbard Security Inc. logo"
-
-    def hydrate_logo(self) -> None:
-        logo_path = _resolve_logo_path()
-        if not logo_path.exists():
-            return
-        raw = logo_path.read_bytes()
-        self.logo_sha256 = hashlib.sha256(raw).hexdigest()
-        self.logo_base64_svg = base64.b64encode(raw).decode("ascii")
-        try:
-            import cairosvg
-
-            png_bytes = cairosvg.svg2png(bytestring=raw, output_width=240, output_height=101)
-            self.logo_base64_png = base64.b64encode(png_bytes).decode("ascii")
-        except Exception:
-            self.logo_base64_png = ""
-
-
-_CACHED_BRAND: BrandModel | None = None
-
-
-def get_brand() -> BrandModel:
-    global _CACHED_BRAND
-    if _CACHED_BRAND is None:
-        _CACHED_BRAND = BrandModel()
-        _CACHED_BRAND.hydrate_logo()
-    return _CACHED_BRAND
-
+# Branding (BRAND_NAME / BrandModel / get_brand) extracted to valhalla_sections.branding
+# (Wave 4 / Stage 6); re-exported below for consumers.
 
 ValhallaSectionCoverageStatus = Literal[
     "completed",
@@ -286,6 +256,11 @@ class SslTlsAnalysisModel(BaseModel):
     chain_length: int = 0
     protocols: list[str] = Field(default_factory=list)
     weak_protocols: list[str] = Field(default_factory=list)
+    #: Canonical lower-case protocol labels testssl explicitly reported "not
+    #: offered" (e.g. ``"tls 1.0"``, ``"sslv3"``). These are authoritative
+    #: NEGATIVES from a real probe — they let the SSL/TLS table render a
+    #: definitive "no" (disabled = good) instead of an indeterminate "unknown".
+    not_offered: list[str] = Field(default_factory=list)
     cipher_suites: list[str] = Field(default_factory=list)
     weak_ciphers: list[str] = Field(default_factory=list)
     hsts: str | None = None
@@ -403,371 +378,9 @@ class CriticalVulnRefModel(BaseModel):
     severity: str = ""
 
 
-class ValhallaXssStructuredRowModel(BaseModel):
-    """T6 — XSS PoC fields passed to LLM context (valhalla_context / compact AI block)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    finding_id: str
-    title: str = ""
-    parameter: str | None = None
-    payload_entered: str | None = None
-    payload_reflected: str | None = None
-    payload_used: str | None = None
-    reflection_context: str | None = None
-    verification_method: str | None = None
-    verified_via_browser: bool | None = None
-    browser_alert_text: str | None = None
-    artifact_keys: list[str] = Field(default_factory=list)
-    artifact_urls: list[str] = Field(default_factory=list)
-
-
-class ValhallaCsrfStructuredRowModel(BaseModel):
-    """T7 — CSRF PoC fields passed to LLM context."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    finding_id: str
-    title: str = ""
-    endpoint: str | None = None
-    method: str = "POST"
-    state_changing: bool | None = None
-    token_status: str | None = None
-    raw_html_form: str | None = None
-    raw_post: str | None = None
-    cookies: str = ""
-    origin_referer: str = ""
-    negative_control: str | None = None
-    verified: bool = False
-
-
-class ValhallaCmdiStructuredRowModel(BaseModel):
-    """T8 — Command Injection PoC fields passed to LLM context."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    finding_id: str
-    title: str = ""
-    parameter: str | None = None
-    payload: str | None = None
-    harmless_marker: str | None = None
-    controlled_output: str | None = None
-    server_proof: str | None = None
-    output_source: str = "stdout"
-    negative_control: str | None = None
-    verified: bool = False
-
-
-_MAX_XSS_CONTEXT_ROWS = 48
-_MAX_XSS_FIELD_LEN = 600
-
-
-def _poc_as_dict(f: dict[str, Any]) -> dict[str, Any]:
-    poc = f.get("proof_of_concept")
-    return poc if isinstance(poc, dict) else {}
-
-
-def finding_qualifies_for_xss_structured_context(f: dict[str, Any]) -> bool:
-    """True when PoC / CWE / title suggests XSS and structured XSS context is useful for reports."""
-    poc = _poc_as_dict(f)
-    if not poc:
-        cwe = str(f.get("cwe") or "").upper()
-        return "79" in cwe
-    cwe = str(f.get("cwe") or "").upper()
-    if "79" in cwe:
-        return True
-    title_l = str(f.get("title") or "").lower()
-    if ("xss" in title_l or "cross-site scripting" in title_l) and poc:
-        return True
-    signal_keys = (
-        "reflection_context",
-        "verified_via_browser",
-        "verification_method",
-        "browser_alert_text",
-        "payload_entered",
-        "payload_used",
-        "screenshot_key",
-        "poc_screenshot_url",
-        "screenshot_url",
-    )
-    if any(k in poc and poc.get(k) is not None for k in signal_keys):
-        return True
-    param = poc.get("parameter")
-    if isinstance(param, str) and param.strip():
-        for k in ("payload", "javascript_code", "payload_entered", "payload_used"):
-            v = poc.get(k)
-            if isinstance(v, str) and v.strip():
-                return True
-    return False
-
-
-def _truncate_xss_field(val: str | None, max_len: int = _MAX_XSS_FIELD_LEN) -> str | None:
-    if val is None:
-        return None
-    s = str(val).strip()
-    if not s:
-        return None
-    return _truncate(s, max_len)
-
-
-def _normalize_payload_reflected_value(poc: dict[str, Any]) -> str | None:
-    v = poc.get("payload_reflected")
-    if isinstance(v, str) and v.strip():
-        return _truncate_xss_field(v.strip())
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    return None
-
-
-def _collect_poc_artifact_keys(poc: dict[str, Any]) -> list[str]:
-    keys: list[str] = []
-    sk = poc.get("screenshot_key")
-    if isinstance(sk, str) and sk.strip():
-        keys.append(sk.strip()[:512])
-    for alt in ("screenshot_keys", "artifact_keys", "poc_screenshot_keys"):
-        raw = poc.get(alt)
-        if not isinstance(raw, list):
-            continue
-        for x in raw[:16]:
-            if isinstance(x, str) and x.strip():
-                keys.append(x.strip()[:512])
-    seen: set[str] = set()
-    out: list[str] = []
-    for k in keys:
-        low = k.lower()
-        if low not in seen:
-            seen.add(low)
-            out.append(k)
-        if len(out) >= 16:
-            break
-    return out
-
-
-def _is_likely_http_url(s: str) -> bool:
-    t = s.strip().lower()
-    return t.startswith("http://") or t.startswith("https://")
-
-
-def _collect_poc_artifact_urls(poc: dict[str, Any]) -> list[str]:
-    """Presigned or public artifact URLs when stored on PoC (distinct from object keys)."""
-    urls: list[str] = []
-    for k in ("poc_screenshot_url", "screenshot_url", "artifact_url"):
-        v = poc.get(k)
-        if isinstance(v, str) and v.strip() and _is_likely_http_url(v):
-            urls.append(v.strip()[:1024])
-    for alt in ("artifact_urls", "poc_screenshot_urls", "screenshot_urls"):
-        raw = poc.get(alt)
-        if not isinstance(raw, list):
-            continue
-        for x in raw[:8]:
-            if isinstance(x, str) and x.strip() and _is_likely_http_url(x):
-                urls.append(x.strip()[:1024])
-    seen: set[str] = set()
-    out: list[str] = []
-    for u in urls:
-        low = u.lower()
-        if low not in seen:
-            seen.add(low)
-            out.append(u)
-        if len(out) >= 8:
-            break
-    return out
-
-
-def _verified_via_browser_from_poc(poc: dict[str, Any]) -> bool | None:
-    raw = poc.get("verified_via_browser")
-    if raw is None:
-        return None
-    if isinstance(raw, bool):
-        return raw
-    if isinstance(raw, str):
-        low = raw.strip().lower()
-        if low in ("true", "1", "yes"):
-            return True
-        if low in ("false", "0", "no"):
-            return False
-    return None
-
-
-def build_xss_structured_rows_from_findings(
-    findings: list[dict[str, Any]],
-    *,
-    max_rows: int = _MAX_XSS_CONTEXT_ROWS,
-) -> list[ValhallaXssStructuredRowModel]:
-    """Extract XSS-oriented PoC fields for Valhalla AI / compact context (no raw HTTP bodies)."""
-    out: list[ValhallaXssStructuredRowModel] = []
-    for i, f in enumerate(findings):
-        if not isinstance(f, dict):
-            continue
-        if not finding_qualifies_for_xss_structured_context(f):
-            continue
-        poc = _poc_as_dict(f)
-        fid = _finding_id_for_risk(f, i)
-        title = _truncate_xss_field(str(f.get("title") or "").strip(), 300) or ""
-        param = poc.get("parameter")
-        param_s = _truncate_xss_field(param.strip() if isinstance(param, str) else None, 256)
-        pe = poc.get("payload_entered")
-        pu = poc.get("payload_used")
-        legacy_pl = poc.get("payload")
-        payload_entered = _truncate_xss_field(pe.strip() if isinstance(pe, str) else None)
-        payload_used = _truncate_xss_field(
-            pu.strip()
-            if isinstance(pu, str)
-            else (legacy_pl.strip() if isinstance(legacy_pl, str) else None)
-        )
-        pref = _normalize_payload_reflected_value(poc)
-        refl_ctx = poc.get("reflection_context") or poc.get("context")
-        reflection_context = _truncate_xss_field(
-            refl_ctx.strip() if isinstance(refl_ctx, str) else None, 400
-        )
-        vm = poc.get("verification_method")
-        verification_method = _truncate_xss_field(vm.strip() if isinstance(vm, str) else None, 128)
-        bat = poc.get("browser_alert_text")
-        browser_alert_text = _truncate_xss_field(bat.strip() if isinstance(bat, str) else None, 400)
-        out.append(
-            ValhallaXssStructuredRowModel(
-                finding_id=fid[:256],
-                title=title or "—",
-                parameter=param_s,
-                payload_entered=payload_entered,
-                payload_reflected=pref,
-                payload_used=payload_used,
-                reflection_context=reflection_context,
-                verification_method=verification_method,
-                verified_via_browser=_verified_via_browser_from_poc(poc),
-                browser_alert_text=browser_alert_text,
-                artifact_keys=_collect_poc_artifact_keys(poc),
-                artifact_urls=_collect_poc_artifact_urls(poc),
-            )
-        )
-        if len(out) >= max_rows:
-            break
-    return out
-
-
-def build_csrf_structured_rows_from_findings(
-    findings: list[dict[str, Any]],
-    *,
-    max_rows: int = 40,
-) -> list[ValhallaCsrfStructuredRowModel]:
-    """Extract CSRF-oriented PoC fields for Valhalla AI / compact context."""
-    out: list[ValhallaCsrfStructuredRowModel] = []
-    for i, f in enumerate(findings):
-        if not isinstance(f, dict):
-            continue
-        title_l = str(f.get("title", "") or "").lower()
-        is_csrf = "csrf" in title_l or "cross-site request" in title_l or "session" in title_l
-        if not is_csrf:
-            continue
-        poc = _poc_as_dict(f)
-        fid = _finding_id_for_risk(f, i)
-        title = _truncate_xss_field(str(f.get("title") or "").strip(), 300) or ""
-        endpoint = poc.get("url") or poc.get("endpoint") or f.get("affected_endpoint", "")
-        endpoint_s = (
-            _truncate_xss_field(endpoint.strip() if isinstance(endpoint, str) else None, 512)
-            or None
-        )
-        method = str(poc.get("method", "POST") or "POST")
-        state_changing = poc.get("state_changing")
-        token_status = str(poc.get("csrf_token_status", "missing") or "missing")
-        raw_form = str(poc.get("raw_html_form", "") or "")[:1024] or None
-        raw_post = str(poc.get("raw_post", poc.get("payload", "")) or "")[:512] or None
-        cookies = str(poc.get("cookies", "") or "")
-        origin_ref = str(poc.get("origin", poc.get("referer", "")) or "")
-        nc = str(poc.get("negative_control", "") or "")
-        nc_s = _truncate_xss_field(nc, 256) or None
-        verified = bool(poc.get("verified_via_browser")) or bool(poc.get("exploit_demonstrated"))
-        out.append(
-            ValhallaCsrfStructuredRowModel(
-                finding_id=fid[:256],
-                title=title or "—",
-                endpoint=endpoint_s,
-                method=method,
-                state_changing=state_changing,
-                token_status=token_status,
-                raw_html_form=raw_form,
-                raw_post=raw_post,
-                cookies=cookies,
-                origin_referer=origin_ref,
-                negative_control=nc_s,
-                verified=verified,
-            )
-        )
-        if len(out) >= max_rows:
-            break
-    return out
-
-
-def build_cmdi_structured_rows_from_findings(
-    findings: list[dict[str, Any]],
-    *,
-    max_rows: int = 40,
-) -> list[ValhallaCmdiStructuredRowModel]:
-    """Extract Command Injection-oriented PoC fields for Valhalla AI / compact context."""
-    out: list[ValhallaCmdiStructuredRowModel] = []
-    for i, f in enumerate(findings):
-        if not isinstance(f, dict):
-            continue
-        cwe = str(f.get("cwe", "") or "").upper()
-        title_l = str(f.get("title", "") or "").lower()
-        is_cmdi = "78" in cwe or "command" in title_l or "injection" in title_l
-        if not is_cmdi:
-            continue
-        poc = _poc_as_dict(f)
-        fid = _finding_id_for_risk(f, i)
-        title = _truncate_xss_field(str(f.get("title") or "").strip(), 300) or ""
-        param = poc.get("parameter") or poc.get("input", "")
-        param_s = (
-            _truncate_xss_field(param.strip() if isinstance(param, str) else None, 256) or None
-        )
-        payload = poc.get("payload", "")
-        payload_s = (
-            _truncate_xss_field(payload.strip() if isinstance(payload, str) else None, 512) or None
-        )
-        marker = poc.get("harmless_marker", "")
-        marker_s = (
-            _truncate_xss_field(marker.strip() if isinstance(marker, str) else None, 256) or None
-        )
-        output = poc.get("controlled_output", poc.get("command_output", ""))
-        output_s = (
-            _truncate_xss_field(output.strip() if isinstance(output, str) else None, 512) or None
-        )
-        proof = poc.get("server_proof", poc.get("log_entry", ""))
-        proof_s = (
-            _truncate_xss_field(proof.strip() if isinstance(proof, str) else None, 512) or None
-        )
-        source = str(poc.get("output_source", "stdout") or "stdout")
-        nc = str(poc.get("negative_control", "") or "")
-        nc_s = _truncate_xss_field(nc, 256) or None
-        verified = bool(poc.get("verified_via_browser")) or bool(poc.get("exploit_demonstrated"))
-        out.append(
-            ValhallaCmdiStructuredRowModel(
-                finding_id=fid[:256],
-                title=title or "—",
-                parameter=param_s,
-                payload=payload_s,
-                harmless_marker=marker_s,
-                controlled_output=output_s,
-                server_proof=proof_s,
-                output_source=source,
-                negative_control=nc_s,
-                verified=verified,
-            )
-        )
-        if len(out) >= max_rows:
-            break
-    return out
-
-
-def serialize_xss_structured_for_ai(rows: list[ValhallaXssStructuredRowModel]) -> str:
-    """One JSON object per row (newlines); for tests and optional prompt attachment."""
-    chunks: list[str] = []
-    for r in rows:
-        try:
-            chunks.append(json.dumps(r.model_dump(mode="json"), ensure_ascii=False))
-        except (TypeError, ValueError):
-            continue
-    return "\n".join(chunks)
+# --- Structured PoC rows (XSS/CSRF/CMDi) extracted to valhalla_sections.structured_rows
+#     (Wave 4 / Stage 6, R-6.3). Re-exported at module top so imports from
+#     ``valhalla_report_context`` keep resolving. ---
 
 
 class AppendixToolEntryModel(BaseModel):
@@ -1109,6 +722,7 @@ class OwnershipEvidenceModel(BaseModel):
     ip_whois_org: str = ""
     ip_whois_asn: str = ""
     ip_country: str = ""
+    email_auth: dict[str, str] = Field(default_factory=dict)
     ownership_confidence: str = ""
 
 
@@ -1525,13 +1139,6 @@ def build_appendix_tools(
 
     out.sort(key=lambda e: (e.name.lower(), (e.version or "").lower()))
     return out
-
-
-def _truncate(text: str, max_len: int) -> str:
-    t = (text or "").strip()
-    if len(t) <= max_len:
-        return t
-    return t[: max_len - 1].rstrip() + "…"
 
 
 def _mask_email(addr: str) -> str:
@@ -2067,7 +1674,7 @@ def build_evidence_inventory_rows(
         if ssl_tls.protocols:
             sm_parts.append("TLS protocols observed: " + ", ".join(ssl_tls.protocols[:4]))
         if ssl_tls.hsts:
-            sm_parts.append(f"HSTS: {ssl_tls.hsts}")
+            sm_parts.append(f"HSTS: {clean_hsts_display(ssl_tls.hsts)}")
         sm = "; ".join(sm_parts)
         rows.append(
             EvidenceInventoryRowModel(
@@ -3003,6 +2610,7 @@ def _ssl_from_testssl_json(blob: dict[str, Any]) -> SslTlsAnalysisModel:
     protocols: list[str] = []
     weak: list[str] = []
     weak_proto: list[str] = []
+    not_offered_canon: list[str] = []
     hsts: str | None = None
     issuer: str | None = None
     scan_result = blob.get("scanResult")
@@ -3019,26 +2627,24 @@ def _ssl_from_testssl_json(blob: dict[str, Any]) -> SslTlsAnalysisModel:
                 hsts = _truncate(finding, 500)
             if "issuer" in fid or "certificate issuer" in low:
                 issuer = issuer or _truncate(finding, 512)
+            # Protocol-version entries: testssl emits id=SSLv2/SSLv3/TLS1/TLS1_1/
+            # TLS1_2/TLS1_3 with finding "offered" / "not offered". Classify into
+            # authoritative offered vs. not-offered (the latter is a GOOD negative
+            # from a real probe — never a weakness). ``TLS1`` means TLS 1.0.
+            proto_canon = canon_tls_version(fid.replace("_", "."))
+            if proto_canon and "offer" in low:
+                if "not offer" in low:
+                    if proto_canon not in not_offered_canon:
+                        not_offered_canon.append(proto_canon)
+                else:
+                    label = _display_tls_version(proto_canon)
+                    if label not in protocols:
+                        protocols.append(label)
+                    if proto_canon in WEAK_TLS_VERSIONS and label not in weak_proto:
+                        weak_proto.append(label)
+                continue
             if "protocol" in fid or fid.startswith("sslv") or "tls1" in fid:
                 protocols.append(_truncate(finding, 240))
-            if (
-                any(
-                    x in low or x in fid
-                    for x in (
-                        "sslv2",
-                        "sslv3",
-                        "tls1",
-                        "tls 1.0",
-                        "tls1_0",
-                        "tls1.0",
-                        "tls 1.1",
-                        "tls1_1",
-                        "tls1.1",
-                    )
-                )
-                and len(weak_proto) < 32
-            ):
-                weak_proto.append(_truncate(finding, 400))
             if (
                 any(x in low for x in ("cbc", "rc4", "weak", "deprecated", "sslv2", "sslv3"))
                 and len(weak) < 48
@@ -3107,6 +2713,7 @@ def _ssl_from_testssl_json(blob: dict[str, Any]) -> SslTlsAnalysisModel:
         validity=None,
         protocols=protocols[:32],
         weak_protocols=weak_proto[:32],
+        not_offered=not_offered_canon[:16],
         weak_ciphers=weak[:32],
         hsts=hsts,
         tls_versions=tls_versions[:32],
@@ -3454,24 +3061,14 @@ def _parse_testssl_text_output(stdout: str) -> SslTlsAnalysisModel:
                 weak_protocols.append(normalized)
             break
 
-    cn_match = re.search(r"CN\s*=\s*([^\s,]+)", stdout)
-    if cn_match:
-        issuer = cn_match.group(1).strip()[:512]
-
-    issuer_match = re.search(r"(?:Issuer|issuer=|i:)\s*:?\s*(.+)", stdout)
-    if issuer_match:
-        issuer = issuer_match.group(1).strip()[:512]
-
-    not_before = re.search(
-        r"(?:Not Before|notBefore=|Not valid before)\s*:?\s*(.+)", stdout, re.IGNORECASE
-    )
-    not_after = re.search(
-        r"(?:Not After|notAfter=|Not valid after)\s*:?\s*(.+)", stdout, re.IGNORECASE
-    )
-    if not_before and not_after:
-        validity = f"{not_before.group(1).strip()[:120]} - {not_after.group(1).strip()[:120]}"
-    elif not_after:
-        validity = not_after.group(1).strip()[:256]
+    _cf = parse_testssl_cert_fields(stdout)
+    if _cf["issuer"]:
+        issuer = _cf["issuer"]
+    if _cf["validity"]:
+        validity = _cf["validity"]
+    # Remove only versions testssl explicitly reports "not offered" from the noisy
+    # token scan; never drop a legacy-detected weak protocol (no fail-open).
+    protocols, weak_protocols = reconcile_tls_protocols(protocols, weak_protocols, _cf)
 
     hsts_match = re.search(r"Strict.Transport.Security[:\s]+(.+)", stdout, re.IGNORECASE)
     if hsts_match:
@@ -3519,10 +3116,7 @@ def _parse_testssl_text_output(stdout: str) -> SslTlsAnalysisModel:
             hsts_max_age_tt = int(ma_m.group(1))
         hsts_include_subdomains_tt = "includesubdomains" in hsts.lower()
         hsts_preload_tt = "preload" in hsts.lower()
-    cert_subject_tt = ""
-    cn_m_tt = re.search(r"CN\s*=\s*([^\s,]+)", stdout)
-    if cn_m_tt:
-        cert_subject_tt = cn_m_tt.group(1).strip()[:512]
+    cert_subject_tt = _cf["subject"]
     tls_versions_tt = [p for p in protocols if any(v in p.lower() for v in ("tls", "ssl"))]
     cipher_detail_tt: list[dict[str, str]] = []
     for cs in sorted(cipher_set)[:16]:
@@ -3536,9 +3130,14 @@ def _parse_testssl_text_output(stdout: str) -> SslTlsAnalysisModel:
         recommendations_tt.append("Enable HSTS with max-age >= 31536000")
     return SslTlsAnalysisModel(
         issuer=issuer,
+        subject=_cf["subject"] or None,
+        san=list(_cf["san"]),
+        valid_from=_cf["valid_from"] or None,
+        valid_to=_cf["valid_to"] or None,
         validity=validity,
         protocols=protocols[:32],
         weak_protocols=weak_protocols[:32],
+        not_offered=list(_cf.get("not_offered") or [])[:16],
         weak_ciphers=weak_ciphers[:48],
         hsts=hsts,
         tls_versions=tls_versions_tt[:32],
@@ -4285,14 +3884,6 @@ def _score_to_axis_label(score: int) -> Literal["low", "medium", "high"]:
     return "high"
 
 
-def _finding_id_for_risk(f: dict[str, Any], fallback_idx: int) -> str:
-    for key in ("finding_id", "id"):
-        v = f.get(key)
-        if isinstance(v, str) and v.strip():
-            return v.strip()
-    return f"finding-{fallback_idx}"
-
-
 def build_risk_matrix(findings: list[dict[str, Any]]) -> RiskMatrixModel:
     """VHQ-003 — Impact×Likelihood: CIA max from CVSS vector (or severity fallback) × exploit/PoC/AV signals."""
     if not findings:
@@ -5003,25 +4594,6 @@ def _join_weak(lines: list[str] | None, cap: int = 8) -> str:
     return _truncate("; ".join(lines[:cap]), 1200)
 
 
-def _tls_version_cell(proto_blobs: list[str], version: str) -> str:
-    b = " ".join(proto_blobs or []).lower()
-    if not b.strip() and not proto_blobs:
-        return "n/a"
-    needles = {
-        "1.0": ("tls1.0", "tls 1.0", "tls1_0", "ssl3", "1.0"),
-        "1.1": ("tls1.1", "tls 1.1", "tls1_1", "1.1"),
-        "1.2": ("tls1.2", "tls 1.2", "tls1_2", "1.2"),
-        "1.3": ("tls1.3", "tls 1.3", "tls1_3", "1.3"),
-    }
-    for needle in needles.get(version, ()):
-        if needle in b:
-            snip = b[max(0, b.find(needle) - 24) : b.find(needle) + 40]
-            if "not" in snip and "offer" in snip:
-                return "no"
-            return "yes (see scan)"
-    return "unknown"
-
-
 def _header_row_risk_rec(header_display: str, present: bool) -> tuple[str, str]:
     h = (header_display or "").lower()
     if present:
@@ -5072,6 +4644,7 @@ def build_ssl_tls_table_rows(
 ) -> list[SslTlsTableRowModel]:
     """VH-008 — rows from ``ssl_certs`` + aggregate testssl fields."""
     proto_lines = list(ssl_out.protocols or []) + list(ssl_out.weak_protocols or [])
+    not_offered = list(ssl_out.not_offered or [])
     weak_joined = _join_weak(list(ssl_out.weak_ciphers or []), 8)
     rows_out: list[SslTlsTableRowModel] = []
     n = 0
@@ -5098,7 +4671,7 @@ def build_ssl_tls_table_rows(
                     na = str(c.get("validity_not_after") or "").strip()
                     dates = f"{nb} — {na}" if nb and na else (na or nb or "—")
                     iss = str(c.get("issuer") or "").strip() or "—"
-                    hsts_v = (ssl_out.hsts or "—")[:500]
+                    hsts_v = clean_hsts_display(ssl_out.hsts)
                     rows_out.append(
                         SslTlsTableRowModel(
                             domain=_truncate(str(host), 512),
@@ -5106,10 +4679,10 @@ def build_ssl_tls_table_rows(
                             issuer=_truncate(iss, 500),
                             dates=_truncate(dates, 500),
                             days_remaining=_days_remaining_label(na),
-                            tls_1_0=_tls_version_cell(proto_lines, "1.0"),
-                            tls_1_1=_tls_version_cell(proto_lines, "1.1"),
-                            tls_1_2=_tls_version_cell(proto_lines, "1.2"),
-                            tls_1_3=_tls_version_cell(proto_lines, "1.3"),
+                            tls_1_0=_tls_version_cell(proto_lines, "1.0", not_offered),
+                            tls_1_1=_tls_version_cell(proto_lines, "1.1", not_offered),
+                            tls_1_2=_tls_version_cell(proto_lines, "1.2", not_offered),
+                            tls_1_3=_tls_version_cell(proto_lines, "1.3", not_offered),
                             weak_ciphers=weak_joined,
                             hsts=hsts_v,
                             chain_issues="not evaluated by parser",
@@ -5126,12 +4699,12 @@ def build_ssl_tls_table_rows(
                 issuer=(ssl_out.issuer or "—")[:500],
                 dates=(ssl_out.validity or "—")[:500],
                 days_remaining="—",
-                tls_1_0=_tls_version_cell(proto_lines, "1.0"),
-                tls_1_1=_tls_version_cell(proto_lines, "1.1"),
-                tls_1_2=_tls_version_cell(proto_lines, "1.2"),
-                tls_1_3=_tls_version_cell(proto_lines, "1.3"),
+                tls_1_0=_tls_version_cell(proto_lines, "1.0", not_offered),
+                tls_1_1=_tls_version_cell(proto_lines, "1.1", not_offered),
+                tls_1_2=_tls_version_cell(proto_lines, "1.2", not_offered),
+                tls_1_3=_tls_version_cell(proto_lines, "1.3", not_offered),
                 weak_ciphers=weak_joined,
-                hsts=(ssl_out.hsts or "—")[:500],
+                hsts=clean_hsts_display(ssl_out.hsts),
                 chain_issues="not evaluated by parser",
                 evidence_id=f"EV-SSL-{n:04d}",
             )
@@ -5318,11 +4891,11 @@ def build_remediation_matrix_rows(
         verification = "Re-test after fix applied"
         test_case = "Verify finding is no longer reproducible"
         owner = "Development team"
-        layer = "app/unknown"
-        component = "Unknown component"
+        layer = str(f.get("affected_layer") or "—")
+        component = "—"
         rollback = "Assess before deployment"
         acceptance = "Finding no longer reproducible under same conditions"
-        dependencies = "None"
+        dependencies = "—"
         business_impact = str(
             f.get("business_impact", f.get("impact", "Potential security compromise"))
         )[:200]
@@ -6562,13 +6135,11 @@ def _parse_auth_testing_context(
 ) -> AuthTestingContext:
     """Parse authenticated testing context from phase outputs and findings (Step 3)."""
     ctx = AuthTestingContext()
-    scan_opts = scan_options or {}
-    ctx.auth_testing_enabled = bool(scan_opts.get("auth_testing_enabled", False))
-    ctx.auth_credentials_provided = bool(scan_opts.get("auth_credentials_provided", False))
-    ctx.auth_method_used = str(scan_opts.get("auth_method", ""))[:128]
-    roles_tested = scan_opts.get("roles_tested", [])
-    if isinstance(roles_tested, list):
-        ctx.roles_tested = [str(r)[:128] for r in roles_tested if str(r).strip()][:16]
+    _af = derive_auth_scan_flags(scan_options or {})
+    ctx.auth_testing_enabled = _af["enabled"]
+    ctx.auth_credentials_provided = _af["creds_provided"]
+    ctx.auth_method_used = _af["method"]
+    ctx.roles_tested = _af["roles"]
     for _ph, od in phase_outputs:
         if not isinstance(od, dict):
             continue
@@ -6609,13 +6180,17 @@ def _parse_auth_testing_context(
     for f in auth_findings:
         if str(f.get("severity", "")).lower() in ("critical", "high"):
             ctx.auth_bypass_attempts += 1
+    # The role the scanner ACTUALLY operated as — honest and definitive, never "unknown".
+    authenticated = ctx.auth_credentials_provided or ctx.auth_testing_enabled
+    default_role = default_matrix_role(authenticated, ctx.auth_method_used)
     matrix_rows: list[AuthMatrixRow] = []
     for f in auth_findings:
-        role = (
-            str(f.get("auth_state", {}).get("role", "unknown"))[:128]
-            if isinstance(f.get("auth_state"), dict)
-            else "unknown"
-        )
+        role = default_role
+        auth_state = f.get("auth_state")
+        if isinstance(auth_state, dict):
+            explicit_role = str(auth_state.get("role") or "").strip()
+            if explicit_role:
+                role = explicit_role[:128]
         resource = str(f.get("target_url", f.get("title", "")))[:256]
         access = "not_tested"
         sev = str(f.get("severity", "")).lower()
@@ -6641,6 +6216,8 @@ def _parse_auth_testing_context(
             )
         )
     ctx.auth_matrix = matrix_rows[:64]
+    if not authenticated and not ctx.notes:
+        ctx.notes = ANON_NOTE
     return ctx
 
 
@@ -7193,58 +6770,63 @@ def _vh_build_headers(
     )
 
 
+# Fields merged field-wise (``primary.<f> or fallback.<f>``) when the JSON/structured
+# SSL source is filled in by the recon-cert / text-fallback source. Kept explicit (not
+# a dynamic model-field sweep) so the merged surface is exactly these fields and an
+# unrelated future model field can't silently change the merge.
+_SSL_MERGE_FIELDS: tuple[str, ...] = (
+    "issuer",
+    "subject",
+    "san",
+    "valid_from",
+    "valid_to",
+    "validity",
+    "protocols",
+    "weak_protocols",
+    "not_offered",
+    "weak_ciphers",
+    "hsts",
+    "tls_versions",
+    "cipher_detail",
+    "cert_subject",
+    "cert_issuer",
+    "cert_expiry",
+    "hsts_present",
+    "hsts_max_age",
+    "hsts_include_subdomains",
+    "hsts_preload",
+    "recommendations",
+)
+
+
+def _merge_ssl_models(
+    primary: SslTlsAnalysisModel, fallback: SslTlsAnalysisModel
+) -> SslTlsAnalysisModel:
+    """Field-wise ``primary or fallback`` merge of the SSL surface (JSON-first wins,
+    the gap-filler supplies anything the primary left empty). Behaviour-identical to
+    the two hand-rolled merges this consolidates."""
+    return SslTlsAnalysisModel(
+        **{f: (getattr(primary, f, None) or getattr(fallback, f, None)) for f in _SSL_MERGE_FIELDS}
+    )
+
+
 def _vh_build_ssl(fetch_raw_bodies, raw_artifact_keys, recon_results):
-    ssl_out = None
     tls_blob = _latest_tls_blob_from_raw(raw_artifact_keys, fetch_bodies=fetch_raw_bodies)
     ssl_part = _ssl_from_recon_certs(recon_results)
+    # testssl-JSON-first: structured JSON blob wins, recon certs fill the gaps.
     if tls_blob:
-        merged = _ssl_from_testssl_json(tls_blob)
-        ssl_out = SslTlsAnalysisModel(
-            issuer=merged.issuer or ssl_part.issuer,
-            validity=merged.validity or ssl_part.validity,
-            protocols=(merged.protocols or ssl_part.protocols),
-            weak_protocols=(merged.weak_protocols or ssl_part.weak_protocols),
-            weak_ciphers=merged.weak_ciphers or ssl_part.weak_ciphers,
-            hsts=merged.hsts or ssl_part.hsts,
-            tls_versions=merged.tls_versions or ssl_part.tls_versions,
-            cipher_detail=merged.cipher_detail or ssl_part.cipher_detail,
-            cert_subject=merged.cert_subject or ssl_part.cert_subject,
-            cert_issuer=merged.cert_issuer or ssl_part.cert_issuer,
-            cert_expiry=merged.cert_expiry or ssl_part.cert_expiry,
-            hsts_present=merged.hsts_present or ssl_part.hsts_present,
-            hsts_max_age=merged.hsts_max_age or ssl_part.hsts_max_age,
-            hsts_include_subdomains=merged.hsts_include_subdomains
-            or ssl_part.hsts_include_subdomains,
-            hsts_preload=merged.hsts_preload or ssl_part.hsts_preload,
-            recommendations=merged.recommendations or ssl_part.recommendations,
-        )
+        ssl_out = _merge_ssl_models(_ssl_from_testssl_json(tls_blob), ssl_part)
     else:
         ssl_out = ssl_part
 
+    # Only when the JSON/recon surface is still empty do we fall back to plain-text
+    # artifact parsers (testssl/openssl/nmap text); the text result fills the gaps.
     if _ssl_surface_empty(ssl_out):
         text_ssl = _ssl_from_testssl_text_artifacts(
             raw_artifact_keys, fetch_bodies=fetch_raw_bodies
         )
         if text_ssl and not _ssl_surface_empty(text_ssl):
-            ssl_out = SslTlsAnalysisModel(
-                issuer=text_ssl.issuer or ssl_out.issuer,
-                validity=text_ssl.validity or ssl_out.validity,
-                protocols=text_ssl.protocols or ssl_out.protocols,
-                weak_protocols=text_ssl.weak_protocols or ssl_out.weak_protocols,
-                weak_ciphers=text_ssl.weak_ciphers or ssl_out.weak_ciphers,
-                hsts=text_ssl.hsts or ssl_out.hsts,
-                tls_versions=text_ssl.tls_versions or ssl_out.tls_versions,
-                cipher_detail=text_ssl.cipher_detail or ssl_out.cipher_detail,
-                cert_subject=text_ssl.cert_subject or ssl_out.cert_subject,
-                cert_issuer=text_ssl.cert_issuer or ssl_out.cert_issuer,
-                cert_expiry=text_ssl.cert_expiry or ssl_out.cert_expiry,
-                hsts_present=text_ssl.hsts_present or ssl_out.hsts_present,
-                hsts_max_age=text_ssl.hsts_max_age or ssl_out.hsts_max_age,
-                hsts_include_subdomains=text_ssl.hsts_include_subdomains
-                or ssl_out.hsts_include_subdomains,
-                hsts_preload=text_ssl.hsts_preload or ssl_out.hsts_preload,
-                recommendations=text_ssl.recommendations or ssl_out.recommendations,
-            )
+            ssl_out = _merge_ssl_models(text_ssl, ssl_out)
     return (ssl_out,)
 
 

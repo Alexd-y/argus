@@ -837,19 +837,24 @@ REPORT_AI_SECTION_KEYS: frozenset[str] = frozenset(
 
 # Bump segment when template semantics change (invalidates Redis cache for that section).
 REPORT_AI_PROMPT_VERSIONS: dict[str, str] = {
-    REPORT_AI_SECTION_EXECUTIVE_SUMMARY: "vhq015-20260425",
-    REPORT_AI_SECTION_VULNERABILITY_DESCRIPTION: "vhq015-20260425",
-    REPORT_AI_SECTION_REMEDIATION_STEP: "vhq015-20260425",
-    REPORT_AI_SECTION_BUSINESS_RISK: "vhq015-20260425",
-    REPORT_AI_SECTION_COMPLIANCE_CHECK: "vhq015-20260425",
-    REPORT_AI_SECTION_PRIORITIZATION_ROADMAP: "vhq015-20260425",
-    REPORT_AI_SECTION_HARDENING_RECOMMENDATIONS: "vhq015-20260425",
-    REPORT_AI_SECTION_EXECUTIVE_SUMMARY_VALHALLA: "vhq015-20260425",
-    REPORT_AI_SECTION_ATTACK_SCENARIOS: "vhq015-20260425",
-    REPORT_AI_SECTION_EXPLOIT_CHAINS: "vhq015-20260425",
-    REPORT_AI_SECTION_REMEDIATION_STAGES: "vhq015-20260425",
-    REPORT_AI_SECTION_ZERO_DAY_POTENTIAL: "vhq015-20260425",
-    REPORT_AI_SECTION_COST_SUMMARY: "vhq015-20260425",
+    # vhq018: hardening prompt stops emitting bracketed placeholder tokens ([Layer]/[Config/file]/[specific value]).
+    # vhq017: + anti-stub system rule (no 'pending'/'TODO'/'TBD' placeholder words).
+    # vhq016: effort tags moved out of square brackets (prose_gate no longer trips
+    # on the legitimate "[Quick Fix]"/"[Moderate]"/"[Complex Refactor]" tag). Bumped
+    # so cached prose produced by the old bracketed prompt is regenerated.
+    REPORT_AI_SECTION_EXECUTIVE_SUMMARY: "vhq018-20261104",
+    REPORT_AI_SECTION_VULNERABILITY_DESCRIPTION: "vhq018-20261104",
+    REPORT_AI_SECTION_REMEDIATION_STEP: "vhq018-20261104",
+    REPORT_AI_SECTION_BUSINESS_RISK: "vhq018-20261104",
+    REPORT_AI_SECTION_COMPLIANCE_CHECK: "vhq018-20261104",
+    REPORT_AI_SECTION_PRIORITIZATION_ROADMAP: "vhq018-20261104",
+    REPORT_AI_SECTION_HARDENING_RECOMMENDATIONS: "vhq018-20261104",
+    REPORT_AI_SECTION_EXECUTIVE_SUMMARY_VALHALLA: "vhq018-20261104",
+    REPORT_AI_SECTION_ATTACK_SCENARIOS: "vhq018-20261104",
+    REPORT_AI_SECTION_EXPLOIT_CHAINS: "vhq018-20261104",
+    REPORT_AI_SECTION_REMEDIATION_STAGES: "vhq018-20261104",
+    REPORT_AI_SECTION_ZERO_DAY_POTENTIAL: "vhq018-20261104",
+    REPORT_AI_SECTION_COST_SUMMARY: "vhq018-20261104",
 }
 
 REPORT_AI_SYSTEM = (
@@ -916,7 +921,11 @@ REPORT_AI_SYSTEM = (
     "unauthorized transactions; regulatory fines; financial fraud; data breach; zero-day potential; "
     "significant vulnerability; critical HTTP headers; could be exploited by attackers; compromise the application; "
     "absence of effective rate limiting; does not implement rate limiting; allowing attackers to perform rapid login attempts; "
-    "comprehensive penetration test. Use not assessed / inconclusive limitation language instead."
+    "comprehensive penetration test. Use not assessed / inconclusive limitation language instead.\n"
+    "11. NEVER emit placeholder / stub words. Do not write 'pending', 'TODO', 'TBD', 'to be "
+    "determined', 'to be assigned', 'not implemented', or 'анализ будет выполнен'. State the concrete fact "
+    "from the context, or if a value is genuinely unknown name it precisely (e.g. 'owner not "
+    "specified in scope') — never a stub token."
 )
 
 # ---------------------------------------------------------------------------
@@ -1021,9 +1030,10 @@ REPORT_AI_USER_TEMPLATES: dict[str, str] = {
         "For each finding, structure the remediation as follows:\n\n"
         "STRUCTURE PER FINDING:\n"
         "- Finding reference: finding_id, title, CWE, CVSS score (and cvss_vector when available), affected_url\n"
-        "- EFFORT ESTIMATE: tag each fix as [Quick Fix] (< 1 hour, config change or one-liner), "
-        "[Moderate] (1\u20138 hours, code changes in limited scope), or [Complex Refactor] (> 8 hours, "
-        "architectural or multi-component change)\n"
+        "- EFFORT ESTIMATE: tag each fix with an effort level in plain words (never in square "
+        "brackets, e.g. write 'Effort: Quick Fix') \u2014 Quick Fix (< 1 hour, config change or "
+        "one-liner), Moderate (1\u20138 hours, code changes in limited scope), or Complex Refactor "
+        "(> 8 hours, architectural or multi-component change)\n"
         "- IMPLEMENTATION CONTROL: tailor examples only to technology stack detected in tech_stack_structured. "
         "When tech_stack_structured is empty, partial, no_data, or not_assessed, use stack-neutral controls "
         "and avoid Express/Nginx/Node/Django-specific snippets.\n"
@@ -1129,9 +1139,12 @@ REPORT_AI_USER_TEMPLATES: dict[str, str] = {
         "\n\nSTRICT RULES:\n"
         "1. For EVERY recommendation, specify: EXACT config file/path, EXACT parameter, ROLLBACK command, "
         "VERIFICATION command, and ACCEPTANCE CRITERIA.\n"
-        "2. Format: [Layer] [Config/file] → Change: [specific value] → Verify: [curl command]\n"
-        "3. Example: '[CloudFront] Distribution E2ABCXYZ → Response Headers Policy → Add header: "
-        "Content-Security-Policy: default-src … → Verify: curl -sSI https://target | grep CSP'\n"
+        "2. Write each recommendation as plain text in the form: "
+        "<layer> <config file/path> -> Change: <exact value> -> Verify: <command>. "
+        "Use concrete real values, NEVER bracketed placeholder tokens like [Layer], "
+        "[Config/file], [specific value] or [curl command].\n"
+        "3. Example: 'CloudFront distribution E2ABCXYZ -> Response Headers Policy -> Add header: "
+        "Content-Security-Policy: default-src ... -> Verify: curl -sSI https://target | grep CSP'\n"
         "4. NEVER write 'Review and remediate' or 'Apply security best practices' without a specific "
         "configuration directive.\n"
         "5. Match recommendations to tech_stack_structured: if web_server = 'CloudFront', write "
@@ -1215,12 +1228,14 @@ REPORT_AI_USER_TEMPLATES: dict[str, str] = {
         "- Findings with confirmed exploit evidence OR CVSS >= 7.0 OR severity critical/high\n"
         "- For each: WHAT to change, WHERE (application middleware / reverse proxy / WAF / identity provider "
         "unless stack evidence is known), and HOW to verify the fix\n"
-        "- Tag each fix: [Quick Fix] / [Moderate] / [Complex Refactor]\n"
+        "- Tag each fix with an effort level in plain words, no square brackets: "
+        "Quick Fix / Moderate / Complex Refactor\n"
         "- Include a verification command (curl or tool command) for each fix\n\n"
         "TIER 2 \u2014 Fix within 2 weeks:\n"
         "- Medium-priority findings, dependency updates, configuration hardening\n"
         "- For each: specific action, stack-neutral control if the stack is unknown, and verification method\n"
-        "- Tag each fix: [Quick Fix] / [Moderate] / [Complex Refactor]\n\n"
+        "- Tag each fix with an effort level in plain words, no square brackets: "
+        "Quick Fix / Moderate / Complex Refactor\n\n"
         "TIER 3 \u2014 Architectural / SDLC improvements:\n"
         "- Structural issues: missing CSP, no WAF, weak SDLC practices\n"
         "- Process improvements: security testing in CI/CD, dependency scanning, code review policies\n"

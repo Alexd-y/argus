@@ -101,6 +101,7 @@ def _cap_evidence_refs(raw: Any, row: Any) -> list[str]:
         )
     return kept
 
+
 _MAX_TEXT_BYTES = 512 * 1024
 _MAX_JSON_PARSE_PREVIEW = 2048
 
@@ -116,6 +117,13 @@ class ScanRowData(BaseModel):
     progress: int
     phase: str
     options: dict[str, Any] | None = None
+    # Immutable-profile columns needed for the snapshot passport (R-13). Without
+    # them the Valhalla release gate blocks every report as an honest-draft on
+    # "passport field 'execution_mode'/'scan_profile'/... is empty".
+    execution_mode: str | None = None
+    scan_profile: str | None = None
+    resolved_scan_mode: str | None = None
+    scan_mode: str | None = None
     created_at: Any = None
     updated_at: Any = None
 
@@ -183,6 +191,15 @@ class EvidenceRowData(BaseModel):
     finding_id: str
     object_key: str
     description: str | None = None
+    # R-16 integrity/provenance: the ``evidence`` row already stores a sha256
+    # checksum and a collection timestamp at write time; carry them forward so the
+    # snapshot's evidence references are not blank (the release gate blocks a
+    # Valhalla report when an evidence ref has no sha256 / collected_at_utc).
+    sha256: str | None = None
+    created_at: Any = None
+    kind: str | None = None
+    content_type: str | None = None
+    tool_run_id: str | None = None
 
 
 def _first_sentence(text: str) -> str:
@@ -378,6 +395,9 @@ class FindingRow(BaseModel):
     is_provable: bool = True
     unconfirmed_reason: str | None = None
     created_at: Any = None
+    #: R-18 — producer provenance (e.g. {"source_tool": "sqlmap"}); lets a medium+
+    #: finding trace to a validator in the snapshot without a dedicated ORM column.
+    provenance: dict[str, Any] | None = None
 
 
 def finding_rows_from_models(rows: list[Any]) -> list[FindingRow]:
@@ -398,6 +418,10 @@ def finding_rows_from_models(rows: list[Any]) -> list[FindingRow]:
             cwe=row.cwe,
             cvss=row.cvss,
             owasp_category=getattr(row, "owasp_category", None),
+            cvss_score=getattr(row, "cvss", None),
+            cvss_vector=getattr(row, "cvss_vector", None),
+            exploit_demonstrated=bool(getattr(row, "exploit_demonstrated", False)),
+            exploit_summary=getattr(row, "exploit_summary", None),
             proof_of_concept=(
                 row.proof_of_concept
                 if isinstance(getattr(row, "proof_of_concept", None), dict)
@@ -409,6 +433,9 @@ def finding_rows_from_models(rows: list[Any]) -> list[FindingRow]:
             reproducible_steps=getattr(row, "reproducible_steps", None),
             applicability_notes=getattr(row, "applicability_notes", None),
             created_at=row.created_at,
+            provenance=(
+                row.provenance if isinstance(getattr(row, "provenance", None), dict) else None
+            ),
         )
         for row in rows
     ]
@@ -477,6 +504,8 @@ class ScanReportData(BaseModel):
     evidence: list[EvidenceRowData] = Field(default_factory=list)
     #: HIBP Pwned Passwords aggregate (opt-in); same dict as AI payload and Valhalla appendix.
     hibp_pwned_password_summary: dict[str, Any] | None = None
+    #: Dark Web Monitoring summary (DarkWebReport.to_summary_dict()); None/absent unless DWM ran.
+    dark_web_monitoring: dict[str, Any] | None = None
     #: CONT-009 — honest coverage statuses + occurrence key references for export/AI.
     coverage_occurrence: dict[str, Any] = Field(default_factory=dict)
 
@@ -491,6 +520,10 @@ def _scan_row_from_orm(row: ScanModel) -> ScanRowData:
         progress=row.progress,
         phase=row.phase,
         options=row.options,
+        execution_mode=getattr(row, "execution_mode", None),
+        scan_profile=getattr(row, "scan_profile", None),
+        resolved_scan_mode=getattr(row, "resolved_scan_mode", None),
+        scan_mode=getattr(row, "scan_mode", None),
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -853,6 +886,11 @@ class ReportDataCollector:
             .where(
                 cast(EvidenceModel.scan_id, String) == sid,
                 cast(EvidenceModel.tenant_id, String) == tid,
+                # Wave 2 (R-5.3.1): raw tool-run evidence may have no finding yet
+                # (finding_id IS NULL). This finding-centric report view only
+                # carries finding-linked rows; unlinked raw evidence is surfaced
+                # via the Evidence Register / ledger (wave 4), not here.
+                EvidenceModel.finding_id.isnot(None),
             )
             .order_by(EvidenceModel.created_at.asc().nullsfirst(), EvidenceModel.id.asc())
         )
@@ -861,6 +899,11 @@ class ReportDataCollector:
                 finding_id=str(row.finding_id),
                 object_key=str(row.object_key),
                 description=row.description,
+                sha256=row.checksum_value,
+                created_at=row.created_at,
+                kind=row.kind,
+                content_type=row.content_type,
+                tool_run_id=row.tool_run_id,
             )
             for row in ev_result.scalars().all()
         ]
@@ -983,6 +1026,10 @@ class ReportDataCollector:
                 max_checks=5,
             )
 
+        dark_web_monitoring = await _collect_dark_web_summary(
+            session, tid, sid, getattr(scan_data, "target", "") or ""
+        )
+
         out = ScanReportData(
             scan_id=sid,
             tenant_id=tid,
@@ -1008,6 +1055,7 @@ class ReportDataCollector:
             tool_runs=tool_runs,
             evidence=evidence_rows,
             hibp_pwned_password_summary=hibp_pwned_password_summary,
+            dark_web_monitoring=dark_web_monitoring,
             coverage_occurrence=valhalla_ctx.coverage_occurrence,
         )
         logger.info(
@@ -1028,3 +1076,77 @@ class ReportDataCollector:
             },
         )
         return out
+
+
+async def _collect_dark_web_summary(
+    session: AsyncSession, tenant_id: str, scan_id: str, target: str
+) -> dict[str, Any] | None:
+    """Assemble the Dark Web Monitoring summary from persisted observations.
+
+    Returns ``None`` when no DWM rows exist (the report section then shows
+    ``not_collected`` — DWM is off by default). Never raises: a failure degrades
+    to ``None`` so report generation is unaffected.
+    """
+
+    try:
+        from src.intel.dark_web.contracts import (
+            DarkWebObservation as _Obs,
+        )
+        from src.intel.dark_web.contracts import (
+            DarkWebReport as _Report,
+        )
+        from src.intel.dark_web.contracts import (
+            DarkWebReportStatus as _Status,
+        )
+        from src.intel.dark_web.models import DarkWebObservation as _Row
+
+        rows = (
+            (
+                await session.execute(
+                    select(_Row)
+                    .where(
+                        cast(_Row.scan_id, String) == scan_id,
+                        cast(_Row.tenant_id, String) == tenant_id,
+                    )
+                    .order_by(_Row.created_at.asc().nullsfirst(), _Row.id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not rows:
+            return None
+
+        observations = [
+            _Obs(
+                id=r.id,
+                selector_kind=r.selector_kind,
+                selector_value_hash=r.selector_value_hash or "",
+                finding_id=r.finding_id or "",
+                source_network=r.source_network,
+                source_ref=r.source_ref or "",
+                exposure_type=r.exposure_type,
+                severity=r.severity,
+                confidence=r.confidence,
+                evidence_tier=r.evidence_tier,
+                observed_at=r.observed_at,
+                raw_object_key=r.raw_object_key or "",
+                raw_sha256=r.raw_sha256 or "",
+                chain_hash=r.chain_hash or "",
+                redacted_summary=r.redacted_summary or "",
+                collector=r.collector or "",
+                provenance=r.provenance or {},
+            )
+            for r in rows
+        ]
+        report = _Report(
+            scan_id=scan_id,
+            target=target,
+            selectors_count=len({r.selector_value_hash for r in rows}),
+            observations=observations,
+            status=_Status.PRESENT,
+        )
+        return report.to_summary_dict()
+    except Exception:  # noqa: BLE001 - never break report generation on DWM
+        logger.warning("dark_web_summary_collect_failed", extra={"scan_id": scan_id})
+        return None

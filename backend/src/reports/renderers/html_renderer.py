@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from html import escape
 
+from src.reports.renderers._redact import redact_internal_paths
 from src.reports.renderers.markdown_renderer import severity_distribution
 from src.reports.report_document import ReportDocumentV1
+from src.reports.section_registry import iter_sections
 
 
 def _na(value: object) -> str:
@@ -48,6 +50,9 @@ def _render_finding_html(parts: list[str], f) -> None:  # noqa: ANN001 - ReportF
     parts.append(f"<li>severity: <code>{escape(f.severity)}</code></li>")
     parts.append(f"<li>verification_status: <code>{escape(f.verification_status)}</code></li>")
     parts.append(f"<li>confidence: <code>{f.confidence:.4f}</code></li>")
+    # Cross-cutting observation identity + first-contact provenance (R-6.2.1).
+    _li(parts, "observation_id", f.observation_id)
+    _li(parts, "provenance", f.provenance)
     parts.append(f"<li>cwe: <code>{_na(f.cwe)}</code></li>")
     _li(parts, "category", f.category)
     _li(parts, "owasp_category", f.owasp_category)
@@ -66,10 +71,14 @@ def _render_finding_html(parts: list[str], f) -> None:  # noqa: ANN001 - ReportF
     _li(parts, "priority_rationale", f.priority_rationale)
     _li_list(parts, "acceptance_criteria", f.acceptance_criteria)
     _li_list(parts, "retest_plan", f.retest_plan)
-    if f.cvss_vector:
+    # Emit the CVSS trio whenever ANY of score/version/vector is present — not only
+    # when a vector exists. Gating the whole block behind cvss_vector silently
+    # dropped a heuristic CVSS score (no vector) from HTML while md/xml kept it, and
+    # the content-parity gate skips numeric leaves so the divergence shipped unseen.
+    if f.cvss_score is not None or f.cvss_vector or f.cvss_version:
         parts.append(
             f"<li>cvss: <code>{_na(f.cvss_score)}</code> "
-            f"<code>{_na(f.cvss_version)}</code> <code>{escape(f.cvss_vector)}</code></li>"
+            f"<code>{_na(f.cvss_version)}</code> <code>{_na(f.cvss_vector)}</code></li>"
         )
     _li(parts, "established_or_hypothesis", f.established_or_hypothesis)
     _li(parts, "confirmation_class", f.confirmation_class)
@@ -80,6 +89,16 @@ def _render_finding_html(parts: list[str], f) -> None:  # noqa: ANN001 - ReportF
     parts.append(f"<li>tool_run_id: <code>{_na(f.tool_run_id)}</code></li>")
     parts.append(f"<li>validator_id: <code>{_na(f.validator_id)}</code></li>")
     parts.append(f"<li>raw_artifact_ref: <code>{_na(f.raw_artifact_ref)}</code></li>")
+    # Forensic data (R-6.4): fingerprint, taint path, sanitised payloads.
+    _li(parts, "fingerprint_key", f.fingerprint_key)
+    if f.taint_path:
+        parts.append(f"<li>taint_path: {escape(' → '.join(f.taint_path))}</li>")
+    _li(parts, "payload_attempted", f.payload_attempted)
+    _li(parts, "payload_successful", f.payload_successful)
+    # Exploitation outcome (C2): proven-exploitable marker + one-line summary.
+    if f.exploit_demonstrated:
+        parts.append("<li>exploit_demonstrated: <code>true</code></li>")
+    _li(parts, "exploit_summary", f.exploit_summary)
     ev = ", ".join(f"<code>{escape(e)}</code>" for e in f.evidence_ids) or "<em>none</em>"
     parts.append(f"<li>evidence_ids: {ev}</li>")
     parts.append("</ul>")
@@ -219,6 +238,19 @@ def _attack_step_html(step) -> str:  # noqa: ANN001 - ReportAttackStep
 
 
 def _render_tail_sections_html(parts: list[str], doc: ReportDocumentV1) -> None:
+    if doc.dark_web_monitoring:
+        parts.append(f"<h2>Dark Web Exposure ({len(doc.dark_web_monitoring)})</h2><ul>")
+        for r in doc.dark_web_monitoring:
+            meta = [x for x in (r.source_ref, r.confidence) if x]
+            meta_s = (" " + " ".join(escape(m) for m in meta)) if meta else ""
+            extra = f" — {escape(r.summary)}" if r.summary else ""
+            parts.append(
+                f"<li><code>{escape(r.exposure_type)}</code> "
+                f"<code>{escape(r.severity)}</code>/<code>{escape(r.source_network)}</code> "
+                f"(tier {r.evidence_tier}){meta_s}{extra}</li>"
+            )
+        parts.append("</ul>")
+
     if doc.unconfirmed_observations:
         parts.append(f"<h2>Unconfirmed Observations ({len(doc.unconfirmed_observations)})</h2><ul>")
         for f in doc.unconfirmed_observations:
@@ -383,7 +415,9 @@ def _render_skipped_failed_html(parts: list[str], doc: ReportDocumentV1) -> None
         if isinstance(sk, dict):
             parts.append(
                 "<li>skipped: "
-                + ", ".join(f"{escape(str(k))}=<code>{escape(str(v))}</code>" for k, v in sk.items())
+                + ", ".join(
+                    f"{escape(str(k))}=<code>{escape(str(v))}</code>" for k, v in sk.items()
+                )
                 + "</li>"
             )
         else:
@@ -692,9 +726,18 @@ def render_html(doc: ReportDocumentV1) -> str:
             )
         parts.append("</ul>")
 
+    # Section Coverage (Wave 4 / Stage 2) — the canonical registry walked; every section
+    # carries an explicit status, so an empty section is reported, never omitted.
+    parts.append("<h2>Section Coverage</h2>")
+    parts.append("<table><tr><th>Section</th><th>Status</th></tr>")
+    for st in iter_sections(doc):
+        status = "present" if st.present else st.status
+        parts.append(f"<tr><td>{escape(st.title)}</td><td><code>{escape(status)}</code></td></tr>")
+    parts.append("</table>")
+
     parts.append("</main>")
     parts.append("</body></html>")
-    return "".join(parts)
+    return redact_internal_paths("".join(parts))
 
 
 __all__ = ["render_html"]

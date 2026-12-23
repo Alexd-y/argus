@@ -125,8 +125,18 @@ def _project_midgard(
     The sanitiser is idempotent so the change is purely additive.
     """
     ctx = sanitize_context or SanitizeContext(target=data.target or "")
-    top = _top_n_findings(list(data.findings), MIDGARD_TOP_FINDINGS)
-    sanitised = [_sanitise_finding(f, sanitize_ctx=ctx) for f in top]
+    # B3 (product decision 2026-10-30): the free Midgard report lists EVERY finding
+    # in the inventory (title/severity/CWE/CVSS only — leak-safe), not a top-10
+    # subset, so the severity rollup and executive total reflect the true totals.
+    # The paid tiers remain the upsell for per-finding detail; the teaser is still
+    # a single finding selected downstream in build_free_payload.
+    sanitised = [_sanitise_finding(f, sanitize_ctx=ctx) for f in list(data.findings)]
+    # NB: exploit_demonstrated/exploit_summary are deliberately LEFT INTACT here.
+    # The free-payload teaser gate (_is_safe_teaser_candidate in midgard_free)
+    # reads exploit_demonstrated to exclude proven-exploit findings from the free
+    # sample — clearing it here would blind that gate (fail-open). The paid-tier
+    # exploit detail is instead stripped where the full finding set is actually
+    # rendered for free: the canonical snapshot (report_pipeline._rgp_canonical_snapshot).
     return replace(
         data,
         findings=sanitised,
@@ -139,6 +149,8 @@ def _project_midgard(
         remediation=[],
         raw_artifacts=[],
         hibp_pwned_password_summary=None,
+        # Dark Web Monitoring is a PAID capability — stripped from the free tier.
+        dark_web_monitoring=None,
     )
 
 
@@ -171,15 +183,25 @@ def _project_asgard(
     return replace(
         data,
         findings=sanitised_findings,
-        timeline=list(data.timeline),
-        phase_outputs=list(data.phase_outputs),
-        evidence=list(data.evidence),
-        screenshots=list(data.screenshots),
+        # Asgard reads as a customer-facing brief: the pipeline timeline / phase
+        # outputs are phase-artefact noise and stay Valhalla-only (prompt §2 /
+        # A-asgard-paid §7.2). Drop them by default.
+        timeline=[],
+        phase_outputs=[],
+        # Evidence/screenshot OBJECT-KEY registers are the raw dump the Asgard
+        # customer must not see; per-finding written evidence is rebuilt from the
+        # Finding fields by ``asgard_paid.build_asgard_payload``.
+        evidence=[],
+        screenshots=[],
         ai_insights=data.ai_insights if isinstance(data.ai_insights, list) else [data.ai_insights],
         executive_summary=data.executive_summary,
         remediation=data.remediation if isinstance(data.remediation, list) else [data.remediation],
         raw_artifacts=[],
-        hibp_pwned_password_summary=None,
+        # Asgard now sells leaked-credential (dark-web) monitoring, so the tier
+        # keeps the HIBP *summary* (counts + status only; the renderer never
+        # writes plaintext secrets — see ``asgard_paid.build_dark_web_summary``).
+        hibp_pwned_password_summary=data.hibp_pwned_password_summary,
+        dark_web_monitoring=data.dark_web_monitoring,
     )
 
 
@@ -252,6 +274,7 @@ def _project_valhalla(
         remediation=data.remediation if isinstance(data.remediation, list) else [data.remediation],
         raw_artifacts=list(data.raw_artifacts),
         hibp_pwned_password_summary=data.hibp_pwned_password_summary,
+        dark_web_monitoring=data.dark_web_monitoring,
     )
 
 

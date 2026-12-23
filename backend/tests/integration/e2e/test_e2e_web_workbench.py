@@ -94,10 +94,14 @@ def _request(
 def _build_attack_template() -> tuple[str, list[dict[str, int]]]:
     """Return ``(base64_template, positions)`` for a sniper GET with one marker.
 
-    The payload is injected byte-exact over the ``§INJECT§`` span, so the
-    position offsets are computed against the raw bytes of the template.
+    The ARGUS intruder engine parses insertion points from the template using
+    the Mustache-style ``{{ }}`` delimiters (``positions.DEFAULT_OPEN`` /
+    ``DEFAULT_CLOSE``); the stored ``positions`` array is metadata only and is
+    not consumed by ``parse_template``. The payload is injected byte-exact over
+    the ``{{INJECT}}`` span, so the position offsets are computed against the
+    raw bytes of the template (``{{INJECT}}`` is 10 bytes, like the old marker).
     """
-    marker = "§INJECT§".encode()
+    marker = b"{{INJECT}}"
     prefix = b"GET /rest/products/search?q="
     suffix = (
         f" HTTP/1.1\r\n"
@@ -174,7 +178,9 @@ def created_attack(wb_project: WbProject) -> WbAttack:
                 }
             ]
         },
-        "config": {"max_requests": MAX_REQUESTS},
+        # scheme=http: the e2e target (juice-shop) serves plaintext HTTP on :3000,
+        # so the origin-form replay must not default to https (TLS handshake fail).
+        "config": {"max_requests": MAX_REQUESTS, "scheme": "http"},
     }
     status, body = _request(
         "POST",
@@ -239,7 +245,7 @@ def test_intruder_requests_recorded_metadata_only(
     assert isinstance(body, dict)
     items = body.get("items") or []
     assert items, "no intruder requests were recorded"
-    forwarded = [r for r in items if r.get("forward_outcome") == "forwarded"]
+    forwarded = [r for r in items if r.get("forward_outcome") == "forward"]
     assert forwarded, "no request passed the ForwardGate (scope) to the target"
     # Result rows are metadata-only — never a raw request/response body.
     for row in items:
@@ -248,7 +254,7 @@ def test_intruder_requests_recorded_metadata_only(
         assert "response_body" not in row
         assert "payload_value" not in row
         # A forwarded row carries a response fingerprint, not the body.
-        if row.get("forward_outcome") == "forwarded" and row.get("status_code") is not None:
+        if row.get("forward_outcome") == "forward" and row.get("status_code") is not None:
             assert row.get("response_sha256"), f"forwarded row missing sha256: {row}"
 
 

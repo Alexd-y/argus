@@ -53,6 +53,7 @@ OBJECT_TYPE_EVIDENCE = "evidence"
 OBJECT_TYPE_REPORTS = "reports"
 OBJECT_TYPE_ATTACHMENTS = "attachments"
 OBJECT_TYPE_POC = "poc"
+OBJECT_TYPE_DARKWEB = "darkweb"
 # PoC screenshot objects live under .../poc/screenshots/ (not top-level object_type segment)
 POC_SCREENSHOTS_DIR = "screenshots"
 
@@ -140,9 +141,11 @@ def _get_client():
 
 
 def _bucket_for_object_type(object_type: str) -> str:
-    """Resolve bucket for path segment object_type (reports → dedicated bucket)."""
+    """Resolve bucket for path segment object_type (reports / darkweb → dedicated buckets)."""
     if object_type == OBJECT_TYPE_REPORTS:
         return settings.minio_reports_bucket
+    if object_type == OBJECT_TYPE_DARKWEB:
+        return settings.minio_darkweb_bucket
     return settings.minio_bucket
 
 
@@ -151,7 +154,33 @@ def _bucket_for_object_key(object_key: str) -> str:
     parts = object_key.split("/")
     if len(parts) >= 4 and parts[2] == OBJECT_TYPE_REPORTS:
         return settings.minio_reports_bucket
+    if len(parts) >= 4 and parts[2] == OBJECT_TYPE_DARKWEB:
+        return settings.minio_darkweb_bucket
     return settings.minio_bucket
+
+
+def object_key_exists(object_key: str) -> bool:
+    """Return True iff an object with ``object_key`` actually exists in storage.
+
+    Used as the integrity gate for evidence-tier adjudication (R-5.1.2, wave 3):
+    a model-authored PoC may *assert* a content-addressed artifact key, but only
+    a genuine, stored object passes this check. Fail-closed — any error (no
+    client, missing key, transport failure) returns False, so a finding is never
+    credited an artifact the store cannot confirm.
+    """
+    if not isinstance(object_key, str) or not object_key.strip():
+        return False
+    if not _validate_object_key(object_key):
+        return False
+    client = _get_client()
+    if not client:
+        return False
+    bucket = _bucket_for_object_key(object_key)
+    try:
+        client.head_object(Bucket=bucket, Key=object_key)
+        return True
+    except Exception:
+        return False
 
 
 def _normalize_raw_ext(ext: str) -> str:

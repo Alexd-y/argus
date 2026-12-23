@@ -61,8 +61,10 @@ def _base_steps_for_mode(mode: str) -> list[ReconStepId]:
 
 
 def _optional_full_steps(cfg: ReconRuntimeConfig) -> list[ReconStepId]:
-    if cfg.mode != "full":
-        return []
+    """Optional heavy recon steps, added ADDITIVELY by their own flags.
+
+    Each flag only ever ADDS its step — it never subtracts one. Flags are read in
+    every mode (not gated on mode="full"): the step plan is not reduced by mode."""
     out: list[ReconStepId] = []
     if cfg.enable_content_discovery:
         out.append(ReconStepId.CONTENT_DISCOVERY)
@@ -78,25 +80,15 @@ def _optional_full_steps(cfg: ReconRuntimeConfig) -> list[ReconStepId]:
 
 
 def plan_recon_steps(cfg: ReconRuntimeConfig) -> list[ReconStepId]:
-    """Ordered plan: base mode steps + optional full-only extras/flags; then tool_selection filter."""
-    steps = _base_steps_for_mode(cfg.mode)
-    steps = list(dict.fromkeys(steps))  # stable dedup
-    for extra in _optional_full_steps(cfg):
-        if extra not in steps:
-            steps.append(extra)
+    """Ordered plan: the FULL recon surface — nothing is ever cut.
 
-    if cfg.tool_selection is not None:
-        sel = set(cfg.tool_selection)
-        if "url_history" in sel:
-            sel.add(ReconStepId.CONTENT_DISCOVERY.value)
-        if "js_analysis" in sel:
-            sel.add(ReconStepId.JS_ANALYSIS.value)
-        if "asnmap" in sel:
-            sel.add(ReconStepId.ASN_MAP.value)
-        if "screenshots" in sel:
-            sel.add(ReconStepId.SCREENSHOTS.value)
-        if "security_headers" in sel:
-            sel.add(ReconStepId.SECURITY_HEADERS.value)
-        steps = [s for s in steps if s.value in sel]
-
-    return steps
+    Policy (operator request): recon runs every step; ``tool_selection``, ``mode``
+    and ``passive_only`` never REMOVE a step. The base plan is always the full
+    surface (WHOIS / DIG / DNS depth / crt.sh / subdomain / Shodan / kal-DNS /
+    nmap / HTTP surface / security headers / dependency manifests); optional heavy
+    steps are added additively by their own flags. A step whose tool is missing is
+    skipped at run time by the pipeline (logged), not pruned here.
+    """
+    base = list(dict.fromkeys(_base_steps_for_mode("full")))  # always the full surface
+    extras = [e for e in _optional_full_steps(cfg) if e not in base]
+    return base + extras

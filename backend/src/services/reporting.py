@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -620,6 +621,43 @@ def recon_summary_for_jinja(data: ScanReportData) -> dict[str, Any]:
     technologies: list[str] = []
     if data.report and data.report.technologies:
         technologies = [str(t) for t in data.report.technologies]
+
+    def _stage1_json(filename: str) -> Any:
+        for it in getattr(getattr(data, "stage1", None), "items", None) or []:
+            if getattr(it, "filename", "") == filename:
+                return getattr(it, "json_value", None)
+        return None
+
+    # Technology fingerprint fallback: the Report row's technologies column is often
+    # empty, but Stage-1 persists tech_profile.json (Vercel/Next.js/etc.). Use it so
+    # the Target Intelligence technology list is populated across tiers.
+    if not technologies:
+        tp = _stage1_json("tech_profile.json")
+        if isinstance(tp, list):
+            seen: set[str] = set()
+            for ent in tp:
+                val = (
+                    str((ent or {}).get("value") or "").strip()
+                    if isinstance(ent, dict)
+                    else str(ent).strip()
+                )
+                if val and val.lower() not in seen:
+                    seen.add(val.lower())
+                    technologies.append(val)
+    # Subdomains discovered — Stage-1 anomalies_structured.json carries the list;
+    # expose it as pipeline_subdomains for the Target Intelligence block.
+    pipeline_subdomains: list[str] = []
+    anomalies = _stage1_json("anomalies_structured.json")
+    if isinstance(anomalies, dict):
+        subs = anomalies.get("subdomains")
+        if isinstance(subs, list):
+            sseen: set[str] = set()
+            for sd in subs:
+                sv = str(sd).strip()
+                if sv and sv.lower() not in sseen:
+                    sseen.add(sv.lower())
+                    pipeline_subdomains.append(sv)
+
     summary_counts: dict[str, Any] = dict(
         executive_severity_totals_from_finding_rows(data.findings)
     )
@@ -635,6 +673,7 @@ def recon_summary_for_jinja(data: ScanReportData) -> dict[str, Any]:
         "scan": data.scan.model_dump(mode="json") if data.scan else None,
         "summary_counts": summary_counts,
         "technologies": technologies,
+        "pipeline_subdomains": pipeline_subdomains,
         "timeline_preview": timeline_preview,
         "phase_inputs_count": len(data.phase_inputs),
         "phase_outputs_count": len(data.phase_outputs),
@@ -1360,7 +1399,10 @@ class ReportGenerator:
             "scan_id": data.scan_id,
             "tenant_id": data.tenant_id,
             "report_language": settings.report_language,
-            "finding_count": len(data.findings),
+            # Count the SAME headline population the severity breakdown is built from, so
+            # the prose gate never sees ``finding_count`` disagree with the band totals
+            # (R-10). ``executive_severity_totals`` sums to the headline population.
+            "finding_count": sum(executive_severity_totals.values()),
             "severity_counts": severity_counts,
             "executive_severity_totals": executive_severity_totals,
             "findings": findings_short,
@@ -1547,8 +1589,7 @@ class ReportGenerator:
                     "where": f"ai_section:{key}",
                     "reason_code": reason_code,
                     "message": (
-                        f"AI section '{key}' not generated "
-                        f"(status={status}, error={error})"
+                        f"AI section '{key}' not generated " f"(status={status}, error={error})"
                     ),
                 }
             )
@@ -1646,6 +1687,42 @@ class ReportGenerator:
                 if not has_any_llm_key()
                 else REPORT_AI_SKIPPED_GENERATION_FAILED
             )
+        # R-12: align the displayed/grounded WSTG headline to the authoritative
+        # evidence-gated coverage BEFORE the quality gate reads it. gate.wstg_coverage_pct
+        # feeds safe_section_text ("WSTG coverage: N%") and the coverage table; left as the
+        # legacy capability heuristic (coverage_percentage), it leaks a figure that
+        # disagrees with the release gate's canonical value and forces honest-draft (R-12).
+        if tier_norm == "valhalla":
+            try:
+                from src.reports.snapshot_builder import _build_wstg_block
+
+                _wblock = _build_wstg_block(data, None, scan_meta={"tier": "valhalla"})
+                _wpct = _wblock.get("coverage_pct") if isinstance(_wblock, dict) else None
+                if isinstance(_wpct, (int, float)) and not isinstance(_wpct, bool):
+                    _auth = round(float(_wpct), 4)
+                    _vc = getattr(data, "valhalla_context", None)
+                    _vcov = getattr(_vc, "wstg_coverage", None)
+                    if isinstance(_vcov, dict):
+                        _vcov["coverage_percentage"] = _auth
+                        _vcov["coverage_pct"] = _auth
+                    # The scalar some renderers / AI-grounding read directly.
+                    if _vc is not None and hasattr(_vc, "wstg_coverage_pct"):
+                        # frozen/model field — best-effort
+                        with contextlib.suppress(Exception):
+                            _vc.wstg_coverage_pct = _auth
+                    # Ground any WSTG percentage already written into AI section prose
+                    # (the sections were generated upstream with the legacy value) so the
+                    # narrative can never disagree with the canonical coverage — same
+                    # pattern the R-12 gate flags with.
+                    _wre = re.compile(
+                        r"(WSTG[^%\d]{0,40}?)(\d+(?:\.\d+)?)(\s*%)", re.IGNORECASE
+                    )
+                    _fmt = f"{_auth:.2f}"
+                    for _k, _v in list(texts.items()):
+                        if _v and "wstg" in _v.lower() and "%" in _v:
+                            texts[_k] = _wre.sub(lambda m: f"{m.group(1)}{_fmt}{m.group(3)}", _v)
+            except Exception:  # noqa: BLE001 — alignment must never break generation
+                pass
         quality_gate = build_report_quality_gate(data)
         texts, ai_quality_warnings = sanitize_ai_sections_for_quality(
             texts,
@@ -1901,4 +1978,123 @@ async def build_report_export_payload(
         texts,
         report_id=report_id,
     )
-    return report_data, built.template_context
+    template_context = built.template_context
+
+    # Free-tier (Midgard) single projection point (prompt §5.3): project the
+    # ReportData ONCE here so every downstream ``generate_*`` receives the
+    # trimmed data (no timeline / phase_outputs / evidence / screenshots /
+    # remediation / raw_artifacts) regardless of format, then derive the
+    # free-tier content (target intelligence, one teaser, deterministic exec
+    # summary, upsell) and strip the raw template sections so the PDF/HTML
+    # templates cannot render Phase Artifacts / raw tool output / curl PoC.
+    tier_norm = normalize_report_tier(tier or "midgard")
+    if tier_norm == "midgard":
+        report_data, template_context = _apply_midgard_free_projection(
+            report_data, template_context
+        )
+    elif tier_norm == "asgard":
+        report_data, template_context = _apply_asgard_paid_projection(report_data, template_context)
+
+    # Layer the tier assembly slot (executive lens + Dark-Web Exposure) into the
+    # context so the ON-DEMAND export (download_report -> generate_html/pdf/json/xml)
+    # renders it. The scan pipeline builds this via ReportService, but the download
+    # path builds its context through prepare_template_context, which omits the
+    # assembly — leaving the Dark-Web Exposure section and executive lens silently
+    # empty even when DWM observations were collected. Additive + fail-soft.
+    # Valhalla's executive_report partial (business lens + Dark-Web Exposure) binds to
+    # the ``valhalla_executive_report`` slot, which the download path's
+    # prepare_template_context omits (only ReportService built it). Without this the
+    # section is silently empty even when DWM observations were collected. Additive +
+    # fail-soft. (Asgard builds its own dark-web section via _apply_asgard_paid_projection.)
+    if tier_norm == "valhalla" and "valhalla_executive_report" not in template_context:
+        try:
+            from src.reports.valhalla_tier_renderer import (
+                assemble_valhalla_sections,
+                valhalla_assembly_to_jinja_context,
+            )
+
+            _slot = valhalla_assembly_to_jinja_context(
+                assemble_valhalla_sections(report_data), base_context={}
+            )
+            for _k in ("valhalla_executive_report", "valhalla_executive_section_order"):
+                if _slot.get(_k) is not None:
+                    template_context[_k] = _slot[_k]
+        except Exception:  # noqa: BLE001 — exec-lens/DWM slot is additive; never break export
+            logger.warning(
+                "report_export_valhalla_slot_failed",
+                extra={"event": "report_export_valhalla_slot_failed"},
+            )
+
+    return report_data, template_context
+
+
+def _apply_asgard_paid_projection(
+    report_data: ReportData,
+    template_context: dict[str, Any],
+) -> tuple[ReportData, dict[str, Any]]:
+    """Project ``report_data``/``template_context`` to the paid Asgard tier.
+
+    Single source of truth for the Asgard report. Applies
+    ``classify_for_tier(..., ASGARD)`` (keeps full findings + remediation + the
+    dark-web summary, strips raw_artifacts/phase_outputs/raw timeline), builds
+    the one Asgard payload, and neutralises the raw template sections (Phase
+    Artifacts, recon dump, raw Active Web Scan) so neither the PDF nor the HTML
+    path resurfaces Valhalla-only material (prompt §2).
+    """
+    from src.reports.asgard_paid import build_asgard_payload
+    from src.reports.report_bundle import ReportTier
+    from src.reports.tier_classifier import classify_for_tier
+
+    projected = classify_for_tier(report_data, ReportTier.ASGARD)
+
+    ctx = dict(template_context or {})
+    payload = build_asgard_payload(projected, ctx)
+    ctx["asgard_payload"] = payload
+    ctx["severity_counts"] = payload["severity_counts"]
+    # Strip the raw sections the legacy base template would otherwise render.
+    ctx["scan_artifacts"] = {"status": "skipped", "phase_blocks": []}
+    ctx["active_web_scan"] = {"status": "skipped", "tools": [], "show": False}
+    ctx["raw_artifacts"] = []
+    return projected, ctx
+
+
+def _apply_midgard_free_projection(
+    report_data: ReportData,
+    template_context: dict[str, Any],
+) -> tuple[ReportData, dict[str, Any]]:
+    """Project ``report_data``/``template_context`` to the free Midgard tier.
+
+    Single source of truth for what the free report may contain. Applies
+    ``classify_for_tier(..., MIDGARD)`` (strips raw/evidence/PoC), derives the
+    free-tier payload (intel, inventory, one teaser, exec summary, upsell) and
+    neutralises the raw template sections (Phase Artifacts, raw Active Web Scan)
+    so neither the PDF nor the HTML path can resurface the paid layer.
+    """
+    from src.reports.midgard_free import (
+        UPSELL_TEXT,
+        build_free_payload,
+        build_midgard_intel,
+    )
+    from src.reports.report_bundle import ReportTier
+    from src.reports.tier_classifier import classify_for_tier
+
+    projected = classify_for_tier(report_data, ReportTier.MIDGARD)
+
+    ctx = dict(template_context or {})
+    free_payload = build_free_payload(projected, ctx)
+    ctx["midgard_intel"] = free_payload["target_intelligence"]
+    ctx["midgard_free_payload"] = free_payload
+    ctx["sample_finding"] = free_payload["sample_finding"]
+    ctx["severity_counts"] = free_payload["severity_counts"]
+    ctx["midgard_executive_summary"] = free_payload["executive_summary"]
+    ctx["midgard_upsell"] = UPSELL_TEXT
+    # Belt-and-suspenders in case a caller rebuilds intel off the context.
+    ctx.setdefault(
+        "midgard_intel",
+        build_midgard_intel(ctx, projected),
+    )
+    # Strip the raw sections the legacy base template would otherwise render.
+    ctx["scan_artifacts"] = {"status": "skipped", "phase_blocks": []}
+    ctx["active_web_scan"] = {"status": "skipped", "tools": [], "show": False}
+    ctx["raw_artifacts"] = []
+    return projected, ctx
