@@ -13,6 +13,17 @@
 # Lab-only override (enables host-process / CLI-parity Cairn drivers):
 #   ALLOW_LAB_UNRESTRICTED=1 bash deploy_aws.sh
 #
+# Sync strategy (post-merge ae501b80, 2026-12-23):
+#   - GitHub main (Alexd-y/argus) is the source of truth; the host checkout
+#     /home/ubuntu/ARGUS is a deploy mirror on branch hardening/platform-a.
+#   - Until the host fast-forwards to main (`git fetch origin && git merge
+#     --ff-only origin/main`), sync files by scp local->host — NEVER `git
+#     pull` on the host while its branch carries diverged production history.
+#   - Compose on the host ALWAYS uses BOTH files (base + expose overlay); a
+#     base-only recreate silently drops the minio host port mappings
+#     (19000/12701). This script appends infra/docker-compose.expose.yml
+#     automatically when present (see COMPOSE_FILES below).
+#
 set -euo pipefail
 
 # --- Resolve repo root (script lives at repo root) -------------------------
@@ -20,6 +31,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 COMPOSE_FILE="infra/docker-compose.yml"
+# Overlay with host-specific port exposures (minio 19000/12701, ...). Tracked
+# in-repo; appended to every compose invocation when present so deploys never
+# silently drop the mappings (a base-only recreate loses them).
+COMPOSE_OVERLAY="infra/docker-compose.expose.yml"
+COMPOSE_FILES=(-f "$COMPOSE_FILE")
+if [ -f "$COMPOSE_OVERLAY" ]; then
+  COMPOSE_FILES+=(-f "$COMPOSE_OVERLAY")
+fi
 ENV_FILE="infra/.env"
 ALLOW_LAB_UNRESTRICTED="${ALLOW_LAB_UNRESTRICTED:-0}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-40}"
@@ -46,12 +65,12 @@ if [ -z "$ENGINE" ]; then
 fi
 
 if [ "$ENGINE" = podman ]; then
-  if   podman compose version >/dev/null 2>&1;  then DC=(podman compose -f "$COMPOSE_FILE")
-  elif command -v podman-compose >/dev/null 2>&1; then DC=(podman-compose -f "$COMPOSE_FILE")
+  if   podman compose version >/dev/null 2>&1;  then DC=(podman compose "${COMPOSE_FILES[@]}")
+  elif command -v podman-compose >/dev/null 2>&1; then DC=(podman-compose "${COMPOSE_FILES[@]}")
   else die "podman present but no compose provider (install podman-compose or the compose plugin)"; fi
 else
   docker compose version >/dev/null 2>&1 || die "docker compose v2 plugin required"
-  DC=(docker compose -f "$COMPOSE_FILE")
+  DC=(docker compose "${COMPOSE_FILES[@]}")
 fi
 
 # --- 0. Preconditions ------------------------------------------------------
