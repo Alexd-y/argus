@@ -161,6 +161,19 @@ class Settings(BaseSettings):
             "whiterabbitneo_seed",
         ),
     )
+    # Qwen3 hybrid-thinking control: when true (default), every WRB/vLLM request
+    # carries chat_template_kwargs={"enable_thinking": False} so the served
+    # Qwen3 model answers directly instead of burning tokens on a reasoning
+    # trace (proven E2E on qwen3-32b-awq via vLLM). Set false when pointing the
+    # adapter at a backend that rejects the kwarg (e.g. a non-Jinja llama.cpp
+    # GGUF cold fallback).
+    whiterabbitneo_disable_thinking: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "WHITERABBITNEO_DISABLE_THINKING",
+            "whiterabbitneo_disable_thinking",
+        ),
+    )
     # Real context window (tokens) of the served WhiteRabbitNeo model. Set this
     # to the backing server's actual n_ctx (e.g. a Q4_K_M gguf served with
     # n_ctx=8192) so the adapter trims prompts to fit and large pentest prompts
@@ -1743,7 +1756,6 @@ class Settings(BaseSettings):
 
     # VDF-008 — optional gospider/parsero after robots/sitemap fetch. Env: VA_ROBOTS_EXTENDED_PIPELINE
     va_robots_extended_pipeline: bool = False
-
 
     # KAL-006 — Pwned Passwords k-anonymity API during reporting only; requires explicit opt-in.
     # Never log plaintext passwords. Env: HIBP_PASSWORD_CHECK_OPT_IN

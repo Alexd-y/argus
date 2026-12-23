@@ -54,6 +54,7 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         max_context_tokens: int = WRB_DEFAULT_MAX_CONTEXT_TOKENS,
         temperature: float = WRB_DEFAULT_TEMPERATURE,
         seed: int | None = None,
+        disable_thinking: bool = True,
     ) -> None:
         self._base_url: str = base_url.rstrip("/") if base_url else ""
         self._api_key: str = api_key
@@ -63,6 +64,9 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         self._temperature: float = max(0.0, float(temperature))
         #: Deterministic sampling seed forwarded to vLLM (None → server default).
         self._seed: int | None = seed if (seed is not None and seed >= 0) else None
+        #: Qwen3 hybrid-thinking kill switch: send chat_template_kwargs with
+        #: enable_thinking=False on every request (vLLM → Jinja template).
+        self._disable_thinking: bool = bool(disable_thinking)
 
     def _httpx_timeout(self) -> httpx.Timeout:
         return httpx.Timeout(
@@ -126,6 +130,12 @@ class WhiteRabbitNeoAdapter(LLMAdapter):
         }
         if self._seed is not None:
             payload["seed"] = self._seed
+        if self._disable_thinking:
+            # Qwen3 hybrid models emit a reasoning trace unless the chat template
+            # disables thinking; vLLM forwards chat_template_kwargs into the Jinja
+            # template. Backends that reject the kwarg: construct with
+            # disable_thinking=False (settings: WHITERABBITNEO_DISABLE_THINKING).
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         return payload
 
     async def call(
@@ -320,6 +330,7 @@ def get_whiterabbitneo_adapter() -> WhiteRabbitNeoAdapter:
             max_context_tokens=_resolve_wrb_max_context(),
             temperature=float(settings.whiterabbitneo_temperature),
             seed=int(settings.whiterabbitneo_seed),
+            disable_thinking=bool(settings.whiterabbitneo_disable_thinking),
         )
     return _wrb_adapter
 

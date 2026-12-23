@@ -456,6 +456,7 @@ class UnifiedLlmGateway:
                 api_key=os.environ.get(record.env_key, ""),
                 temperature=float(settings.whiterabbitneo_temperature),
                 seed=int(settings.whiterabbitneo_seed),
+                disable_thinking=bool(settings.whiterabbitneo_disable_thinking),
             )
         if not adapter.is_configured:
             raise ProviderCallError("wrb_not_configured", "provider_unavailable")

@@ -206,3 +206,61 @@ class TestAdapterSingleton:
         reset_whiterabbitneo_adapter()
         a2 = get_whiterabbitneo_adapter()
         assert a1 is not a2
+
+
+class TestThinkingControl:
+    """chat_template_kwargs enable_thinking injection for Qwen3/vLLM backends."""
+
+    @staticmethod
+    def _mock_response() -> MagicMock:
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+        return resp
+
+    @pytest.mark.asyncio
+    async def test_call_payload_disables_thinking_by_default(self):
+        adapter = WhiteRabbitNeoAdapter(base_url="http://wr:8000/v1")
+        with patch(
+            "httpx.AsyncClient.post",
+            new=AsyncMock(return_value=self._mock_response()),
+        ) as mock_post:
+            await adapter.call("test")
+        payload = mock_post.call_args[1]["json"]
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+
+    @pytest.mark.asyncio
+    async def test_call_with_usage_payload_disables_thinking(self):
+        adapter = WhiteRabbitNeoAdapter(base_url="http://wr:8000/v1")
+        with patch(
+            "httpx.AsyncClient.post",
+            new=AsyncMock(return_value=self._mock_response()),
+        ) as mock_post:
+            await adapter.call_with_usage("test")
+        payload = mock_post.call_args[1]["json"]
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+
+    @pytest.mark.asyncio
+    async def test_payload_omits_thinking_kwargs_when_disabled(self):
+        adapter = WhiteRabbitNeoAdapter(base_url="http://wr:8000/v1", disable_thinking=False)
+        with patch(
+            "httpx.AsyncClient.post",
+            new=AsyncMock(return_value=self._mock_response()),
+        ) as mock_post:
+            await adapter.call("test")
+        payload = mock_post.call_args[1]["json"]
+        assert "chat_template_kwargs" not in payload
+
+    def test_factory_wires_disable_thinking_from_settings(self):
+        from src.core.config import settings
+
+        reset_whiterabbitneo_adapter()
+        try:
+            expected = bool(settings.whiterabbitneo_disable_thinking)
+            adapter = get_whiterabbitneo_adapter()
+            assert adapter._disable_thinking == expected
+        finally:
+            reset_whiterabbitneo_adapter()
