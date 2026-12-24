@@ -14,12 +14,13 @@ RUN apk add --no-cache git \
     && git clone --depth 1 --branch "${INTERACTSH_VERSION}" \
         https://github.com/projectdiscovery/interactsh /src
 WORKDIR /src
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /interactsh ./cmd/interactsh
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /interactsh ./cmd/interactsh-server
 
 FROM scratch
 COPY --from=build /interactsh /interactsh
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-# 8080 = HTTP API/poller (backend + sandbox reach it on the argus_oast net);
-# 53/udp+53/tcp = DNS interaction listener (internal to argus_oast).
-EXPOSE 8080 53 53/udp
+# 80 = HTTP (register/poll API + http:// payload callbacks), 443 = HTTPS
+# (https:// callbacks), 53 = DNS interaction listener. All internal to the
+# compose networks (backend + argus_oast); no host ports are published.
+EXPOSE 80 443 53 53/udp
 ENTRYPOINT ["/interactsh"]
