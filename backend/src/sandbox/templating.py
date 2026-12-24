@@ -488,7 +488,10 @@ def _validate_basedn(name: str, value: str) -> None:
 #
 #  1. The catalog tags every such tool with ``requires_approval: true``
 #     (≥ 2 approvers) — the credential value never reaches the renderer
-#     until a human reviewer has signed off on the job.
+#     until a reviewer has signed off on the job. Under §5.7 lab
+#     auto-approval (``AUTO_APPROVE_LAB_TOOLS``, default on) a lab scan's
+#     deterministic auto-approval id stands in for that sign-off; production
+#     keeps the ≥-2-approver workflow. Invariants 2–3 are unconditional.
 #  2. The validator below refuses whitespace, quoting, control chars,
 #     ``${...}``-style shell expansion, and back-tick / pipe metacharacters,
 #     so the value cannot ever break out of an argv slot or get re-evaluated

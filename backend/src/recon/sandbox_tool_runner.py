@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from src.core.config import settings
+from src.orchestration.execution_mode_context import lab_auto_approve_enabled
 from src.orchestration.signed_tool_runner import run_coro_sync, run_signed_tool
 from src.pipeline.contracts.tool_job import TargetKind
 from src.sandbox.docker_gateway import DockerGatewayError, build_exec_argv, exec_in_sync
@@ -198,6 +199,7 @@ def run_argv_simple_sync(
                     else TargetKind.HOST
                 ),
                 correlation_id="argus-recon-tool",
+                auto_approve=lab_auto_approve_enabled(scan_options),
             )
         )
         if signed is not None:

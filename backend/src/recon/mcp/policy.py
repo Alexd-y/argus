@@ -472,7 +472,8 @@ def evaluate_tool_approval_for_scan(
 
     * usable LAB lease → ``verified_lab_unrestricted`` (no per-action approval);
     * ``lab_unrestricted`` requested but no usable lease → deny with
-      ``lab_lease_required`` (mirrors ``DENY_OUTSIDE_LAB``);
+      ``lab_lease_required`` (mirrors ``DENY_OUTSIDE_LAB``) — or auto-approve
+      (``lab_auto_approved``) when ``AUTO_APPROVE_LAB_TOOLS`` is on (§5.7);
     * production / quick → the standard per-tool approval gate.
 
     ``engagement_id`` is accepted for signature parity with the lab-lease
@@ -496,6 +497,16 @@ def evaluate_tool_approval_for_scan(
             lab_lease_active=True,
         )
     if lab_mode_requested:
+        # §5.7 lab auto-approval: a lab scan without a usable lease no longer
+        # blocks approval-gated tools when AUTO_APPROVE_LAB_TOOLS is on (default).
+        from src.core.config import settings as _app_settings
+
+        if _app_settings.auto_approve_lab_tools:
+            return McpPolicyDecision(
+                allowed=True,
+                reason="lab_auto_approved",
+                policy_id=TOOL_APPROVAL_POLICY_ID,
+            )
         return McpPolicyDecision(
             allowed=False,
             reason="lab_lease_required",

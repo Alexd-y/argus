@@ -169,7 +169,11 @@ def test_mcp_high_risk_production_approval_pending() -> None:
     assert result.tool_run_id is None
 
 
-def test_executor_lab_without_lease_raises_permission_error() -> None:
+def test_executor_lab_without_lease_raises_permission_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # §5.7: flag off → executor lease gate stays fail-closed.
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     with pytest.raises(PermissionError, match="lab_lease_required"):
         execute_command(
             "sqlmap -u https://app.lab.argus/login --batch",
@@ -183,7 +187,10 @@ def test_executor_lab_without_lease_raises_permission_error() -> None:
         )
 
 
-def test_executor_kill_switched_lease_denies() -> None:
+def test_executor_kill_switched_lease_denies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     lease = _usable_lease()
     killed = lease.revoke(reason=LabLeaseStatus.KILL_SWITCHED)
     options = _lab_options_with_lease(killed)

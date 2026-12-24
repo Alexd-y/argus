@@ -173,3 +173,73 @@ class TestRunSignedTool:
         argv = list(spawn.call_args.args)
         assert "-H" in argv
         assert any("Cookie: sid=SECRET" in tok for tok in argv)
+
+
+class TestLabAutoApprove:
+    """§5.7: approval-gated catalog tools build with a deterministic approval id."""
+
+    def _gated_descriptor(self):
+        descriptor = str_mod.get_signed_tool_registry().resolve("commix")
+        assert descriptor is not None
+        assert descriptor.requires_approval is True
+        return descriptor
+
+    def test_gated_without_auto_approve_returns_none(self) -> None:
+        job = str_mod.build_tool_job(
+            self._gated_descriptor(),
+            target="http://app.lab.argus/",
+            scan_id="s-1",
+            tenant_id="",
+            timeout=30,
+        )
+        assert job is None
+
+    def test_gated_with_auto_approve_builds_deterministic_job(self) -> None:
+        descriptor = self._gated_descriptor()
+        job_a = str_mod.build_tool_job(
+            descriptor,
+            target="http://app.lab.argus/",
+            scan_id="s-1",
+            tenant_id="",
+            timeout=30,
+            auto_approve=True,
+        )
+        job_b = str_mod.build_tool_job(
+            descriptor,
+            target="http://app.lab.argus/",
+            scan_id="s-1",
+            tenant_id="",
+            timeout=30,
+            auto_approve=True,
+        )
+        assert job_a is not None and job_b is not None
+        assert job_a.requires_approval is True
+        assert job_a.approval_id is not None
+        # Deterministic per scan+tool → idempotent + observable.
+        assert job_a.approval_id == job_b.approval_id
+        job_c = str_mod.build_tool_job(
+            descriptor,
+            target="http://app.lab.argus/",
+            scan_id="s-2",
+            tenant_id="",
+            timeout=30,
+            auto_approve=True,
+        )
+        assert job_c is not None
+        assert job_c.approval_id != job_a.approval_id
+
+    def test_ungated_tool_unaffected_by_auto_approve(self) -> None:
+        descriptor = str_mod.get_signed_tool_registry().resolve("subfinder")
+        assert descriptor is not None
+        job = str_mod.build_tool_job(
+            descriptor,
+            target="example.com",
+            scan_id="s-1",
+            tenant_id="",
+            timeout=30,
+            target_kind=TargetKind.DOMAIN,
+            auto_approve=True,
+        )
+        assert job is not None
+        assert job.requires_approval is False
+        assert job.approval_id is None

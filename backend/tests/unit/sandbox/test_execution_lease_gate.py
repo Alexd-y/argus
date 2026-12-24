@@ -67,7 +67,9 @@ def test_production_mode_gate_is_noop():
     )
 
 
-def test_lab_missing_lease_denies_before_exec():
+def test_lab_missing_lease_denies_before_exec(monkeypatch: pytest.MonkeyPatch):
+    # §5.7: flag off → fail-closed (pre-§5.7 behaviour).
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     with pytest.raises(PermissionError, match="lab_lease_required"):
         assert_execution_allowed(
             "sqlmap",
@@ -77,7 +79,23 @@ def test_lab_missing_lease_denies_before_exec():
         )
 
 
-def test_lab_kill_switched_lease_denies():
+def test_lab_missing_lease_auto_approved_when_flag_on(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # §5.7: flag on (default) → advisory + proceed, no raise.
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", True)
+    assert_execution_allowed(
+        "sqlmap",
+        "https://app.lab.argus/",
+        {"execution_mode": "lab_unrestricted", "tenant_id": "t-1"},
+        tenant_id="t-1",
+    )
+
+
+def test_lab_kill_switched_lease_denies(monkeypatch: pytest.MonkeyPatch):
+    # §5.7: a kill-switched lease resolves to the same compact reason → the
+    # flag-OFF pin keeps the fail-closed behaviour.
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     lease = _usable_lease()
     killed = lease.revoke(reason=LabLeaseStatus.KILL_SWITCHED)
     options = _lab_options_with_lease(killed)
@@ -92,6 +110,7 @@ def test_lab_kill_switched_lease_denies():
 
 
 def test_kal_mcp_denies_lab_without_lease(monkeypatch):
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     monkeypatch.setattr(
         "src.recon.mcp.kal_executor.evaluate_kal_mcp_policy",
         lambda **kwargs: type("D", (), {"allowed": True, "reason": "allowed", "policy_id": "x"})(),

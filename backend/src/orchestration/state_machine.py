@@ -35,6 +35,7 @@ from src.db.models import (
     ScanStep,
     ScanTimeline,
 )
+from src.execution_mode.mode import ExecutionMode
 from src.findings.cvss_auto_score import CVSSAutoScorer
 from src.llm.invocation_outcome import OutcomeRecord, persist_invocation_outcomes
 from src.llm.telemetry import llm_telemetry_scope
@@ -3361,23 +3362,39 @@ async def _run_scan_state_machine_impl(
                 session, tenant_id, scan_id, options
             )
             if needs_approval:
-                await _update_scan_phase_status(
-                    session, scan_id, phase_str, "awaiting_approval", progress
-                )
-                await _record_event(
-                    session,
-                    tenant_id,
-                    scan_id,
-                    "progress",
-                    phase_str,
-                    progress,
-                    message="Exploitation requires approval",
-                    data={"code": "approval_required"},
-                )
-                await session.commit()
-                raise ExploitationApprovalRequiredError(
-                    "Exploitation phase requires approval per policy"
-                )
+                # §5.7 lab auto-approval: in lab_unrestricted the tenant
+                # exploitation-approval policy becomes advisory (log + continue);
+                # production / quick keep the awaiting_approval stop.
+                if (
+                    exec_preflight.mode == ExecutionMode.LAB_UNRESTRICTED.value
+                    and settings.auto_approve_lab_tools
+                ):
+                    logger.warning(
+                        "exploitation_approval_advisory",
+                        extra={
+                            "event": "exploitation_approval_advisory",
+                            "scan_id": str(scan_id),
+                            "phase": phase_str,
+                        },
+                    )
+                else:
+                    await _update_scan_phase_status(
+                        session, scan_id, phase_str, "awaiting_approval", progress
+                    )
+                    await _record_event(
+                        session,
+                        tenant_id,
+                        scan_id,
+                        "progress",
+                        phase_str,
+                        progress,
+                        message="Exploitation requires approval",
+                        data={"code": "approval_required"},
+                    )
+                    await session.commit()
+                    raise ExploitationApprovalRequiredError(
+                        "Exploitation phase requires approval per policy"
+                    )
 
         # --- Record scan step ---
         step = await _record_step(session, tenant_id, scan_id, phase, "running", order_index)

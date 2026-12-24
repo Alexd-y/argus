@@ -171,7 +171,9 @@ def test_lab_outside_boundary_denies_outside_lab():
     assert decision.lab_lease_active is False
 
 
-def test_lab_kill_switched_lease_not_active():
+def test_lab_kill_switched_lease_not_active(monkeypatch: pytest.MonkeyPatch):
+    # §5.7: pin the pre-§5.7 denial semantics (flag off).
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     lease = _usable_lease()
     killed = lease.revoke(reason=LabLeaseStatus.KILL_SWITCHED)
     assert killed.is_usable() is False
@@ -239,8 +241,9 @@ def test_aggressive_exploit_skips_outside_boundary_not_policy_in_lab(monkeypatch
     )
     assert len(enqueued) == 1
 
-    # Outside boundary / missing lease — no enqueue even in LAB mode.
+    # Missing lease — §5.7 flag OFF keeps the skip (pre-§5.7 behaviour)…
     enqueued.clear()
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     aet.maybe_run_aggressive_exploit_tools(
         findings,
         "t-1",
@@ -253,3 +256,18 @@ def test_aggressive_exploit_skips_outside_boundary_not_policy_in_lab(monkeypatch
         },
     )
     assert enqueued == []
+
+    # …flag ON (default) makes the missing-lease denial advisory → enqueue.
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", True)
+    aet.maybe_run_aggressive_exploit_tools(
+        findings,
+        "t-1",
+        "s-1",
+        "https://app.lab.argus/login",
+        scan_approval_flags=None,
+        scan_options={
+            "execution_mode": "lab_unrestricted",
+            "engagement_id": "e-1",
+        },
+    )
+    assert len(enqueued) == 1

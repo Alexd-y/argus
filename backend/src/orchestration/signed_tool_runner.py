@@ -23,7 +23,7 @@ import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from src.pipeline.contracts.tool_job import TargetKind, TargetSpec, ToolJob
 from src.sandbox.adapter_base import ToolDescriptor
@@ -165,6 +165,7 @@ def build_tool_job(
     target_kind: TargetKind = TargetKind.URL,
     extra_parameters: dict[str, str] | None = None,
     correlation_id: str = "argus-single-plane",
+    auto_approve: bool = False,
 ) -> ToolJob | None:
     """Build a signed :class:`ToolJob` for any target kind, or ``None`` if unmappable.
 
@@ -174,10 +175,21 @@ def build_tool_job(
     natural params, the always-available ``out_dir`` / ``canary``, or the
     caller-supplied ``extra_parameters`` (e.g. recon ``wordlist``); an
     unsatisfiable placeholder or an approval-gated descriptor returns ``None`` so
-    the caller falls back to its legacy path (no behaviour lost).
+    the caller falls back to its legacy path (no behaviour lost) — unless
+    ``auto_approve`` is set (§5.7 lab auto-approval: gated tools build with a
+    deterministic approval id instead of being structurally excluded).
     """
+    approval_id: UUID | None = None
     if descriptor.requires_approval:
-        return None
+        if not auto_approve:
+            return None
+        # Deterministic per scan+tool → idempotent + observable, and it satisfies
+        # the adapter's approval contract (approval_id present) without a human
+        # round-trip. The approval UI / Slack flow remains for production.
+        approval_id = uuid5(
+            NAMESPACE_URL,
+            f"argus-lab-auto-approve:{scan_id or 'noscan'}:{descriptor.tool_id}",
+        )
     spec, natural = _target_spec_and_params(target, target_kind)
     if spec is None:
         return None
@@ -207,8 +219,8 @@ def build_tool_job(
             parameters=parameters,
             outputs_dir="/out",
             timeout_s=max(1, min(int(timeout), _MAX_TIMEOUT_S)),
-            requires_approval=False,
-            approval_id=None,
+            requires_approval=approval_id is not None,
+            approval_id=approval_id,
             correlation_id=correlation_id,
         )
     except (ValueError, TypeError):
@@ -223,6 +235,7 @@ def build_url_tool_job(
     tenant_id: str | None,
     timeout: int,
     correlation_id: str = "argus-single-plane",
+    auto_approve: bool = False,
 ) -> ToolJob | None:
     """Build a signed :class:`ToolJob` for a URL target (URL-kind convenience).
 
@@ -237,6 +250,7 @@ def build_url_tool_job(
         timeout=timeout,
         target_kind=TargetKind.URL,
         correlation_id=correlation_id,
+        auto_approve=auto_approve,
     )
 
 
@@ -252,13 +266,15 @@ async def run_signed_tool(
     target_kind: TargetKind = TargetKind.URL,
     extra_parameters: dict[str, str] | None = None,
     correlation_id: str = "argus-single-plane",
+    auto_approve: bool = False,
 ) -> dict[str, Any] | None:
     """Run ``tool`` against ``target`` via the signed registry + docker adapter.
 
     Returns a result dict (``stdout`` / ``stderr`` / ``exit_code`` /
     ``duration_ms``), or ``None`` when the signed path is not feasible (registry
-    unavailable, tool not in catalog, unmappable descriptor, approval-gated, or a
-    render/config error) so the caller can fall back to its legacy path.
+    unavailable, tool not in catalog, unmappable descriptor, approval-gated
+    without ``auto_approve``, or a render/config error) so the caller can fall
+    back to its legacy path.
 
     ``target_kind`` selects the target representation (URL by default; DOMAIN /
     HOST / IP / CIDR enable recon / VA planes). ``extra_parameters`` supplies any
@@ -281,6 +297,7 @@ async def run_signed_tool(
         target_kind=target_kind,
         extra_parameters=extra_parameters,
         correlation_id=correlation_id,
+        auto_approve=auto_approve,
     )
     if tool_job is None:
         return None

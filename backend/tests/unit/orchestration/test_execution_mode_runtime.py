@@ -92,7 +92,10 @@ def test_lab_lease_allows_destructive_without_approval(tool_name: str):
     assert mcp.reason == "verified_lab_unrestricted"
 
 
-def test_lab_missing_lease_denies_destructive():
+def test_lab_missing_lease_denies_destructive(monkeypatch: pytest.MonkeyPatch):
+    # §5.7: pin the pre-§5.7 denial semantics (flag off). The decision-layer
+    # resolve_tool_policy pins below are flag-invariant by design.
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     decision = resolve_tool_policy(
         "sqlmap",
         mode=ExecutionMode.LAB_UNRESTRICTED,
@@ -148,7 +151,24 @@ def test_assert_execution_allowed_production_noop():
     )
 
 
-def test_assert_execution_allowed_lab_without_lease_raises():
+def test_assert_execution_allowed_lab_without_lease_auto_approves_flag_on(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # §5.7: flag on → advisory + proceed, no raise.
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", True)
+    assert_execution_allowed(
+        "sqlmap",
+        "https://app.lab.argus/",
+        {"execution_mode": "lab_unrestricted", "tenant_id": "t-1"},
+        tenant_id="t-1",
+    )
+
+
+def test_assert_execution_allowed_lab_without_lease_raises(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # §5.7: flag off → fail-closed (pre-§5.7 behaviour).
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     with pytest.raises(PermissionError, match="lab_lease_required"):
         assert_execution_allowed(
             "sqlmap",
@@ -170,7 +190,11 @@ def test_assert_execution_allowed_lab_with_lease_passes():
     )
 
 
-def test_assert_execution_allowed_kill_switched_lease_denies():
+def test_assert_execution_allowed_kill_switched_lease_denies(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # §5.7: a killed lease resolves to the same compact reason → flag-OFF pin.
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     lease = _usable_lease()
     killed = lease.revoke(reason=LabLeaseStatus.KILL_SWITCHED)
     options = _lab_options_with_lease(killed)
@@ -249,8 +273,12 @@ def test_exploitation_approval_skipped_when_lab_lease_active():
     assert asyncio.run(_run()) is False
 
 
-def test_vuln_analysis_lab_allow_all_and_outside_boundary_deny():
+def test_vuln_analysis_lab_allow_all_and_outside_boundary_deny(
+    monkeypatch: pytest.MonkeyPatch,
+):
     """vuln_analysis phase: LAB+lease allows nuclei; missing lease denies."""
+    # §5.7: pin the pre-§5.7 denial semantics (flag off).
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     from src.orchestration.handlers import (
         _attach_phase_execution_mode,
         _lab_tool_dispatch_allowed,
@@ -296,8 +324,12 @@ def test_vuln_analysis_lab_allow_all_and_outside_boundary_deny():
     )
 
 
-def test_exploitation_lab_allow_all_and_outside_boundary_deny():
+def test_exploitation_lab_allow_all_and_outside_boundary_deny(
+    monkeypatch: pytest.MonkeyPatch,
+):
     """exploitation_executor: LAB+lease skips approval deny; missing lease denies tool."""
+    # §5.7: pin the pre-§5.7 denial semantics (flag off).
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     from src.orchestration import exploitation_executor as ee
 
     lease = _usable_lease()
@@ -350,7 +382,11 @@ def test_production_tool_dispatch_unchanged():
     )
 
 
-def test_evaluate_tool_approval_for_scan_lab_and_production():
+def test_evaluate_tool_approval_for_scan_lab_and_production(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # §5.7: pin the pre-§5.7 denial semantics (flag off).
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     lease = _usable_lease()
     mcp_lab = evaluate_tool_approval_for_scan(
         "sqlmap",
@@ -372,7 +408,10 @@ def test_evaluate_tool_approval_for_scan_lab_and_production():
     assert mcp_out.reason == "lab_lease_required"
 
 
-def test_evaluate_tool_approval_for_scan_kill_switched_lease_denies():
+def test_evaluate_tool_approval_for_scan_kill_switched_lease_denies(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     lease = _usable_lease()
     killed = lease.revoke(reason=LabLeaseStatus.KILL_SWITCHED)
     mcp = evaluate_tool_approval_for_scan(
@@ -428,3 +467,15 @@ def test_state_machine_preflight_lab_without_lease_is_advisory():
     assert preflight.lab_lease_active is False
     # Advisory trigger condition still computed from the same fields.
     assert bool(preflight.deny_code and not preflight.lab_lease_active)
+
+
+def test_lab_auto_approve_enabled_helper(monkeypatch: pytest.MonkeyPatch):
+    """§5.7 helper: lab+flag → True; production/None/flag-off → False."""
+    from src.orchestration.execution_mode_context import lab_auto_approve_enabled
+
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", True)
+    assert lab_auto_approve_enabled({"execution_mode": "lab_unrestricted"}) is True
+    assert lab_auto_approve_enabled({"execution_mode": "production"}) is False
+    assert lab_auto_approve_enabled(None) is False
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
+    assert lab_auto_approve_enabled({"execution_mode": "lab_unrestricted"}) is False

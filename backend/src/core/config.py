@@ -1824,6 +1824,21 @@ class Settings(BaseSettings):
             "va_lab_profile_allow_destructive_tools",
         ),
     )
+    # §5.7 — lab auto-approval for approval-gated catalog tools. When True (default),
+    # ``lab_unrestricted`` scans execute ``requires_approval`` tools without a human
+    # approval round-trip: enforcement points substitute a deterministic approval id
+    # and log advisories (``execution_lease_gate_auto_approved``,
+    # ``phase_tool_policy_auto_approved``, ``lab_auto_approved``,
+    # ``exploitation_approval_advisory``). Production / quick keep the approval
+    # gates; the approval UI / Slack flow remains for observation.
+    # Env: ``AUTO_APPROVE_LAB_TOOLS``.
+    auto_approve_lab_tools: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "AUTO_APPROVE_LAB_TOOLS",
+            "auto_approve_lab_tools",
+        ),
+    )
     #: Opt-in: allow destructive VA tools only when True AND per-scan ``scan_approval_flags`` grants
     #: the tool. Safe default False (never treat production as a lab). Env: ``ARGUS_LAB_MODE``.
     argus_lab_mode: bool = Field(

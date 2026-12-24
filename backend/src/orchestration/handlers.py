@@ -159,7 +159,9 @@ def _lab_tool_dispatch_allowed(
     """Gate tool dispatch for LAB phases via ``resolve_tool_policy_from_options``.
 
     Production always returns True (existing downstream gates unchanged).
-    LAB + valid lease → True; outside boundary / missing lease → False.
+    LAB + valid lease → True; outside boundary / missing lease → False — except
+    under §5.7 lab auto-approval (``AUTO_APPROVE_LAB_TOOLS``, default on), where
+    the compact ``lab_lease_required`` denial becomes advisory (True + log).
     """
     opts = scan_options if isinstance(scan_options, dict) else {}
     mode = extract_execution_mode(opts)
@@ -172,6 +174,17 @@ def _lab_tool_dispatch_allowed(
         tenant_id=tenant_id,
     )
     if decision.allowed and (decision.lab_lease_active or not decision.requires_approval):
+        return True
+    if settings.auto_approve_lab_tools and (decision.reason or "") == "lab_lease_required":
+        logger.info(
+            "phase_tool_policy_auto_approved",
+            extra={
+                "event": "phase_tool_policy_auto_approved",
+                "tool": tool_name,
+                "reason": decision.reason,
+                "deny_code": decision.deny_code,
+            },
+        )
         return True
     logger.info(
         "phase_tool_policy_denied",

@@ -143,7 +143,11 @@ def test_attach_stamps_execution_mode_for_all_eight_phases(phase_name: str):
     "scenario",
     ["production", "lab_lease", "missing_lease"],
 )
-def test_destructive_tool_policy_production_lab_missing_lease(tool_name: str, scenario: str):
+def test_destructive_tool_policy_production_lab_missing_lease(
+    tool_name: str,
+    scenario: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
     """Production keeps approval; LAB+lease allow-all; missing lease deny."""
     if scenario == "production":
         decision = resolve_tool_policy_from_options(
@@ -204,6 +208,8 @@ def test_destructive_tool_policy_production_lab_missing_lease(tool_name: str, sc
     assert decision.allowed is False
     assert decision.lab_lease_active is False
     assert decision.deny_code == "DENY_OUTSIDE_LAB"
+    # §5.7: flag off → dispatch gate stays fail-closed…
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     assert (
         _lab_tool_dispatch_allowed(
             tool_name,
@@ -212,6 +218,17 @@ def test_destructive_tool_policy_production_lab_missing_lease(tool_name: str, sc
             tenant_id="t-1",
         )
         is False
+    )
+    # …flag on → the lab_lease_required denial becomes advisory at dispatch.
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", True)
+    assert (
+        _lab_tool_dispatch_allowed(
+            tool_name,
+            options,
+            target="https://app.lab.argus/",
+            tenant_id="t-1",
+        )
+        is True
     )
 
 
@@ -293,8 +310,15 @@ def test_pipeline_has_eight_named_phases():
 
 @pytest.mark.parametrize("phase_name", _PHASE_NAMES)
 @pytest.mark.parametrize("scenario", _GATE_SCENARIOS)
-def test_phase_mutating_tool_gate_matrix(phase_name: str, scenario: str):
+def test_phase_mutating_tool_gate_matrix(
+    phase_name: str,
+    scenario: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
     """8 phases × production keeps gate / LAB+lease allow-all / missing lease deny."""
+    # §5.7: pin the pre-§5.7 denial semantics (flag off); the flag-ON advisory
+    # path is covered by test_destructive_tool_policy_production_lab_missing_lease.
+    monkeypatch.setattr("src.core.config.settings.auto_approve_lab_tools", False)
     options = _attach_phase_execution_mode(
         _options_for_scenario(scenario),
         tenant_id="t-1",

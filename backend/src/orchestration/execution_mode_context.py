@@ -128,6 +128,22 @@ def extract_execution_mode(options: dict[str, Any] | None) -> ExecutionMode:
     return fallback if fallback is not None else ExecutionMode.PRODUCTION
 
 
+def lab_auto_approve_enabled(options: dict[str, Any] | None) -> bool:
+    """§5.7: is lab auto-approval of approval-gated tools active?
+
+    True only when the scan runs ``lab_unrestricted`` AND
+    ``settings.auto_approve_lab_tools`` is on. Enforcement points (lease gate,
+    phase tool dispatch, VA approval wrapper, signed-tool builder, exploitation
+    approval gate) consult this helper instead of re-deriving mode + flag.
+    """
+    from src.core.config import settings
+
+    mode = extract_execution_mode(options)
+    return mode is ExecutionMode.LAB_UNRESTRICTED and bool(
+        getattr(settings, "auto_approve_lab_tools", True)
+    )
+
+
 def extract_lab_lease_id(options: dict[str, Any] | None) -> str | None:
     """Return lab lease id from options or embedded lease payload."""
     opts = _as_dict(options)
