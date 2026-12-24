@@ -25,9 +25,14 @@ FROM docker.io/kalilinux/kali-rolling:latest AS base
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     python3 python3-pip python3-venv python3-dev \
-    git curl wget gdb strace ltrace wordlists \
+    git curl wget gdb strace ltrace wordlists dirb \
     libssl-dev libffi-dev libxml2-dev libxslt1-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# dirb ships wordlists under /usr/share/dirb — symlink them into the canonical
+# /usr/share/wordlists location that ARGUS tool defaults reference
+# (backend/src/api/routers/tools.py uses /usr/share/wordlists/dirb/common.txt).
+RUN ln -sfn /usr/share/dirb/wordlists /usr/share/wordlists/dirb
 
 # Create non-root user (matches ephemeral_worker.py ContainerSpec user 1000:1000)
 RUN groupadd -g 1000 argus && useradd -m -u 1000 -g 1000 -s /bin/bash argus
@@ -49,11 +54,16 @@ RUN apt-get update \
     whatweb wafw00f arjun theharvester enum4linux-ng \
     hydra medusa crackmapexec impacket-scripts smbclient \
     sslscan testssl.sh \
+    exploitdb socat evil-winrm rustscan paramspider \
     jq whois \
     && rm -rf /var/lib/apt/lists/*
 
 # bloodhound — provides `bloodhound-python` for AD collection (exploitation phase).
 RUN pip3 install --no-cache-dir --break-system-packages bloodhound
+
+# dnstwist (permutation-DNS OSINT) + certipy-ad (ADCS enumeration/escape) — §11 Tools v2
+# OSINT/AD rows. Both published on PyPI (verified 2026-12-24).
+RUN pip3 install --no-cache-dir --break-system-packages dnstwist certipy-ad
 
 # corscanner — CORS misconfiguration scanner; the planner (cors_testing deep mode) invokes it
 # as the `cors` binary. The PyPI `corscanner` package does NOT register the `cors` console_script,
@@ -111,6 +121,53 @@ RUN FINDOMAIN_VERSION=$(curl -sL --retry 5 https://api.github.com/repos/Findomai
 # xsstrike (Python tool — not in Kali apt)
 RUN pip3 install --no-cache-dir --break-system-packages xsstrike
 
+# ssrfmap (swisskyrepo/SSRFmap — Python SSRF toolkit; not in Kali apt, not on PyPI).
+# Clone + thin launcher (LinkFinder/WhatWaf pattern). Upstream layout verified 2026-12-24:
+# ssrfmap.py at repo root, no requirements.txt (uses stdlib + requests).
+RUN git clone --depth 1 https://github.com/swisskyrepo/SSRFmap.git /opt/ssrfmap \
+    && test -f /opt/ssrfmap/ssrfmap.py \
+    && pip3 install --no-cache-dir --break-system-packages requests \
+    && printf '#!/bin/sh\nexport HOME=/tmp/ssrfmap-home\nmkdir -p "$HOME"\nexec python3 /opt/ssrfmap/ssrfmap.py "$@"\n' > /usr/local/bin/ssrfmap \
+    && chmod +x /usr/local/bin/ssrfmap \
+    && command -v ssrfmap >/dev/null 2>&1 \
+    || { echo "ERROR: ssrfmap install failed (upstream layout changed?)"; exit 1; }
+
+# jwt_tool (ticarpi/jwt_tool — JWT analysis/attack toolkit; not in Kali apt, not on PyPI).
+# Clone + requirements + thin launcher; upstream layout verified 2026-12-24 (master root).
+RUN git clone --depth 1 https://github.com/ticarpi/jwt_tool.git /opt/jwt_tool \
+    && test -f /opt/jwt_tool/jwt_tool.py \
+    && pip3 install --no-cache-dir --break-system-packages -r /opt/jwt_tool/requirements.txt \
+    && printf '#!/bin/sh\nexport HOME=/tmp/jwt_tool-home\nmkdir -p "$HOME"\nexec python3 /opt/jwt_tool/jwt_tool.py "$@"\n' > /usr/local/bin/jwt_tool \
+    && chmod +x /usr/local/bin/jwt_tool \
+    && command -v jwt_tool >/dev/null 2>&1 \
+    || { echo "ERROR: jwt_tool install failed (upstream layout changed?)"; exit 1; }
+
+# kerbrute (ropnop/kerbrute — AD user/SPN enumeration; Go release binary, v1.0.3 latest).
+# Upstream ships linux_amd64/linux_386 only → aarch64 builds skip non-fatally.
+RUN ARCH=$(uname -m) && \
+    if [ "$ARCH" = "x86_64" ]; then \
+      curl -sL --retry 5 "https://github.com/ropnop/kerbrute/releases/download/v1.0.3/kerbrute_linux_amd64" -o /usr/local/bin/kerbrute && \
+      chmod +x /usr/local/bin/kerbrute && \
+      command -v kerbrute >/dev/null 2>&1; \
+    else \
+      echo "kerbrute: no linux_$ARCH release asset — skipping (non-fatal)"; \
+    fi
+
+# chisel (jpillora/chisel — TCP/UDP tunnel, §11 pivot row). go install is non-fatal:
+# pivot tooling is optional for scan-tool execution.
+RUN go install github.com/jpillora/chisel@latest \
+    || echo "chisel: go install failed (non-fatal — pivot tooling)"
+
+# PEASS-ng linpeas (Linux privesc audit — §11 PrivEsc row). Release asset verified
+# 2026-12-24. winpeas.ps1 is target-side (fetched on-target), not bundled here.
+RUN mkdir -p /opt/peass \
+    && curl -sL --retry 5 "https://github.com/carlospolop/PEASS-ng/releases/latest/download/linpeas.sh" -o /opt/peass/linpeas.sh \
+    && chmod +x /opt/peass/linpeas.sh \
+    && printf '#!/bin/sh\nexec bash /opt/peass/linpeas.sh "$@"\n' > /usr/local/bin/linpeas \
+    && chmod +x /usr/local/bin/linpeas \
+    && command -v linpeas >/dev/null 2>&1 \
+    || { echo "ERROR: linpeas install failed"; exit 1; }
+
 # linkfinder (js_analysis endpoint extraction) — Python tool not published to PyPI.
 # ARGUS invokes it as `linkfinder -i <file> -o cli`. Clone source, install runtime
 # deps, and expose a thin launcher on PATH. HOME is anchored under /tmp because the
@@ -148,7 +205,7 @@ RUN set -e; \
 RUN printf '%s\n' \
     '#!/bin/sh' \
     "echo '=== ARGUS Sandbox tool check (web/recon) ==='" \
-     'for t in nmap masscan subfinder amass katana gau waybackurls assetfinder findomain naabu dnsx asnmap unfurl linkfinder dnsrecon gobuster ffuf feroxbuster wfuzz nuclei httpx sqlmap nikto wpscan dirsearch commix whatweb wafw00f whatwaf cors arjun theharvester sslscan testssl.sh hydra medusa crackmapexec; do' \
+     'for t in nmap masscan subfinder amass katana gau waybackurls assetfinder findomain naabu dnsx asnmap unfurl linkfinder dnsrecon gobuster ffuf feroxbuster wfuzz nuclei httpx sqlmap nikto wpscan dirsearch commix whatweb wafw00f whatwaf cors arjun theharvester sslscan testssl.sh hydra medusa crackmapexec dirb searchsploit socat evil-winrm rustscan paramspider ssrfmap jwt_tool kerbrute chisel linpeas dnstwist certipy impacket-GetUserSPNs impacket-GetNPUsers impacket-secretsdump; do' \
     '  if command -v "$t" >/dev/null 2>&1; then echo "$t: OK"; else echo "$t: MISSING"; fi' \
     'done' \
     > /usr/local/bin/argus-tool-check \
@@ -163,6 +220,26 @@ RUN apt-get update \
 
 # ---- Binary profile: standard + ALL fuzzing/symbolic/reverse tools ----
 FROM standard AS binary
+
+# Metasploit community (msfconsole/msfvenom — §11 Exploits row; MetasploitAdapter in
+# src/recon/exploitation/adapters/metasploit_adapter.py + planner.py "cve"→metasploit).
+# Opt-in via the INSTALL_MSF build arg — compose passes it (docker-compose.yml :784),
+# host infra/.env sets INSTALL_MSF=true. Default false keeps lean builds; kali-runner
+# never sets it (compose passes only SANDBOX_PROFILE there).
+ARG INSTALL_MSF=false
+RUN if [ "$INSTALL_MSF" = "true" ]; then \
+      apt-get update \
+      && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends metasploit-framework \
+      && rm -rf /var/lib/apt/lists/* \
+      && printf '%s\n' \
+        "echo '=== INSTALL_MSF=true extras (metasploit) ==='" \
+        'for t in msfconsole msfvenom; do' \
+        '  if command -v "$t" >/dev/null 2>&1; then echo "$t: OK"; else echo "$t: MISSING"; fi' \
+        'done' \
+        >> /usr/local/bin/argus-tool-check; \
+    else \
+      echo "INSTALL_MSF=false — metasploit-framework skipped"; \
+    fi
 
 # AFL++ — state-of-the-art fuzzer (install from Kali repos to avoid source compilation)
 RUN apt-get update \
