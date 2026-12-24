@@ -22,6 +22,12 @@ services:
       - "3000:3000"
     networks:
       - argus-vuln-targets
+      # E2d (§8.6): OAST plane — app-side callbacks (XXE/SSRF) reach interactsh.
+      - argus-oast
+    extra_hosts:
+      # E2d (§8.6): exact-name OAST host → interactsh static IP (no wildcard
+      # DNS; the 33-char token rides in the payload URL path).
+      - "oast.argus.internal:172.30.90.10"
     environment:
       NODE_ENV: ci
       JUICE_SHOP_VERBOSE: "false"
@@ -71,3 +77,9 @@ networks:
   argus-vuln-targets:
     name: argus-vuln-targets
     driver: bridge
+  # E2d (§8.6): OAST plane network created by the MAIN stack
+  # (infra/docker-compose.yml, project ``argus`` → ``argus_argus_oast``).
+  # Start the main stack FIRST; this external reference must resolve.
+  argus-oast:
+    external: true
+    name: argus_argus_oast

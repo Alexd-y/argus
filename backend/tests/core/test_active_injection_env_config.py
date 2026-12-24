@@ -15,7 +15,12 @@ def test_active_injection_defaults() -> None:
     assert s.argus_lab_signed_approval_id == ""
     assert s.argus_ai_payload_candidates == ""
     assert s.argus_ai_generated_lab_payloads is False
-    assert s.argus_oast_enabled is False
+    # §8.6 (E2d): OAST is LIVE by default — interactsh server, exact-name
+    # host, token in the URL path (no wildcard DNS).
+    assert s.argus_oast_enabled is True
+    assert s.oast_backend == "interactsh"
+    assert s.oast_server_url == "http://interactsh:8080"
+    assert s.oast_base_domain == "oast.argus.internal"
     assert s.argus_kill_switch_required is False  # gate-3 (§5): kill-switch default OFF
     assert s.argus_active_injection_rate_limit_per_sec == 10.0
     assert s.argus_active_injection_timeout_sec == 120.0

@@ -1926,9 +1926,28 @@ class Settings(BaseSettings):
             "argus_payload_engine_enabled",
         ),
     )
+    # §8.6 (PLAN 2026-12-22): OAST is LIVE by default — the interactsh server
+    # (compose service ``interactsh``) captures out-of-band callbacks; the
+    # ``oast.invalid`` placeholder is only the fallback when disabled.
     argus_oast_enabled: bool = Field(
-        default=False,
+        default=True,
         validation_alias=AliasChoices("ARGUS_OAST_ENABLED", "argus_oast_enabled"),
+    )
+    # §8.6: interactsh server endpoint (compose network ``argus_oast``) and
+    # the exact-name OAST host payloads are pointed at. Wildcard DNS is NOT
+    # required: the server runs ``-scan-everywhere`` and the 33-char token
+    # rides in the URL path (see ``src/oast/interactsh_provisioner.py``).
+    oast_backend: str = Field(
+        default="interactsh",
+        validation_alias=AliasChoices("ARGUS_OAST_BACKEND", "oast_backend"),
+    )
+    oast_server_url: str = Field(
+        default="http://interactsh:8080",
+        validation_alias=AliasChoices("ARGUS_OAST_SERVER_URL", "oast_server_url"),
+    )
+    oast_base_domain: str = Field(
+        default="oast.argus.internal",
+        validation_alias=AliasChoices("ARGUS_OAST_BASE_DOMAIN", "oast_base_domain"),
     )
     # §5.3 (PLAN 2026-12-22): flipped to False — the destructive-lab preflight
     # no longer hard-requires kill-switch clearance; the kill switch itself is

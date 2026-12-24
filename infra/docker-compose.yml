@@ -836,6 +836,12 @@ services:
       # Segmented off `data` (postgres/redis/minio/adminer) — see the `sandbox`
       # network definition at the bottom of this file.
       - sandbox
+      # E2d (§8.6): OAST plane — tool callbacks (XXE/SSRF) reach interactsh.
+      - argus_oast
+    extra_hosts:
+      # E2d (§8.6): exact-name OAST host → interactsh static IP (no wildcard
+      # DNS; the 33-char token rides in the payload URL path).
+      - "oast.argus.internal:172.30.90.10"
     deploy:
       resources:
         # Workers `docker exec` active-scan tools (nuclei, dalfox, sqlmap, …) into
@@ -866,6 +872,36 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # E2d (PLAN §8.6): self-hosted interactsh OAST server — captures the
+  # out-of-band callbacks for OAST payload families (XXE/SSRF/blind-RCE/...).
+  # Runs with -scan-everywhere so the 33-char token in the URL PATH correlates
+  # (no wildcard DNS): targets + the tool sandbox resolve the exact name
+  # ``oast.argus.internal`` via extra_hosts to this container's static IP on
+  # the isolated ``argus_oast`` network. TLS = self-signed pair from
+  # gen-tls.sh (gitignored certs dir) with -skip-acme. No host ports: the
+  # backend/sandbox reach it exclusively through the argus_oast network.
+  interactsh:
+    build:
+      context: ../infra/interactsh
+    image: argus-interactsh
+    container_name: argus-interactsh
+    restart: unless-stopped
+    command:
+      - "-server"
+      - "-scan-everywhere"
+      - "-http-port"
+      - "8080"
+      - "-skip-acme"
+      - "-cert"
+      - "/etc/interactsh/interactsh.crt"
+      - "-privkey"
+      - "/etc/interactsh/interactsh.key"
+    volumes:
+      - ./interactsh/certs:/etc/interactsh:ro
+    networks:
+      argus_oast:
+        ipv4_address: 172.30.90.10
 
   # Ephemeral sandbox for fuzzing, symbolic execution, and binary analysis.
   # Uses the 'binary' profile with AFL++, angr, Z3, Jazzer, radare2, binwalk.
@@ -1184,3 +1220,13 @@ networks:
   # working; `docker exec` itself goes via the daemon socket and is unaffected.
   sandbox:
     driver: bridge
+  # E2d (PLAN §8.6): isolated segment for the OAST plane. The interactsh
+  # server captures out-of-band callbacks; the tool sandbox and the vuln
+  # targets (see docker-compose.vuln-targets.yml, external reference) join so
+  # ``oast.argus.internal`` resolves via a static extra_hosts entry — no
+  # wildcard DNS required (server runs -scan-everywhere; token rides in path).
+  argus_oast:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.90.0/24

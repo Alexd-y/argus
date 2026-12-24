@@ -197,13 +197,23 @@ class OASTToken(BaseModel):
             raise ValueError("expires_at must be strictly after created_at")
         if self.created_at.tzinfo is None or self.expires_at.tzinfo is None:
             raise ValueError("created_at / expires_at must be timezone-aware")
-        if not self.subdomain.startswith(self.dns_label + "."):
+        # E2d (§8.6): interactsh tokens use an exact-name host — the server
+        # runs -scan-everywhere and correlates the 33-char token in the URL
+        # path — so the label-prefix invariant only applies to the internal
+        # wildcard-subdomain scheme.
+        if (
+            self.backend is not OASTBackendKind.INTERACTSH
+            and not self.subdomain.startswith(self.dns_label + ".")
+        ):
             raise ValueError("subdomain must start with the issued dns_label")
         return self
 
     @property
     def http_url(self) -> str:
         """Canonical HTTPS callback URL for the path-based channel."""
+        if self.backend is OASTBackendKind.INTERACTSH:
+            # exact-name host; the token rides directly in the path
+            return f"https://{self.subdomain}/{self.path_token}"
         host = self.subdomain.split(".", 1)[1] if "." in self.subdomain else self.subdomain
         return f"https://{host}/p/{self.path_token}"
 
