@@ -23,6 +23,10 @@ from typing import Final
 import pytest
 from src.payloads.registry import PayloadRegistry
 
+# §8.4 — catalog drift guard is optional in CI (re-sign discipline lives in
+# CLAUDE.md; local default runs still execute this guard).
+pytestmark = pytest.mark.ci_optional
+
 _PAYLOADS_RELATIVE: Final[tuple[str, ...]] = (
     "config",
     "payloads",

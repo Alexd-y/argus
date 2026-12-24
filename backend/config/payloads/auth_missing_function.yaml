@@ -1,0 +1,48 @@
+# §8.3 — taxonomy gap-fill family: AUTH anchor CWE-306 (missing authentication
+# for critical function). auth_bypass covers CWE-287/290/305/798 header-forgery
+# bypasses; this family covers wholly unauthenticated critical-function access.
+family_id: auth_missing_function
+description: >-
+  Missing-authentication probes for critical functions (CWE-306): direct
+  unauthenticated access to admin consoles, actuator/debug endpoints, and
+  diagnostic surfaces. Read-only GET-path seeds; differential vs 401 control
+  confirms the missing gate.
+cwe_ids: [306]
+owasp_top10:
+  - 'A07:2021'
+risk_level: low
+requires_approval: false
+oast_required: false
+payloads:
+  - id: admin_direct
+    template: '/admin/{canary}'
+    confidence: likely
+    notes: Direct admin-console GET without auth headers; differential vs 401 control.
+  - id: actuator_env
+    template: '/actuator/env'
+    confidence: likely
+    notes: Spring Boot actuator env endpoint; frequently unauthenticated (CWE-306).
+  - id: server_status
+    template: '/server-status'
+    confidence: suspected
+    notes: Apache mod_status; unauthenticated server-state disclosure.
+  - id: phpinfo_probe
+    template: '/phpinfo.php'
+    confidence: suspected
+    notes: phpinfo diagnostic surface; unauthenticated configuration disclosure.
+  - id: wp_users_api
+    template: '/wp-json/wp/v2/users'
+    confidence: suspected
+    notes: WordPress REST user enumeration without authentication.
+mutations:
+  - name: case_flip
+    description: Path case variations; case-insensitive servers/frameworks may route the probe.
+  - name: whitespace_alt
+    description: Whitespace-padded path variants probe routing-parser robustness.
+encodings:
+  - name: identity
+    stages: []
+    description: Raw path probe.
+  - name: url_only
+    stages: [url]
+    description: URL-encoded for query-string sinks.

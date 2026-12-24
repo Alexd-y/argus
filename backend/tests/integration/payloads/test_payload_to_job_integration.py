@@ -92,6 +92,9 @@ def test_real_catalog_sqli_to_job_manifest(builder: PayloadBuilder) -> None:
             parameters={
                 "param": "id",
                 "canary": "argus-canary-001",
+                # sqli family is oast_required (OOB seeds reference {oast_host});
+                # production substitutes DEFAULT_OAST_PLACEHOLDER (context.py:81).
+                "oast_host": "oast.invalid",
             },
         )
     )

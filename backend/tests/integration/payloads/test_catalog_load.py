@@ -96,6 +96,17 @@ EXPECTED_FAMILIES: Final[frozenset[str]] = frozenset(
         "api_bfla",
         "resource_consumption_safe",
         "unsafe_api_consumption",
+        # BugHunter wave families (pre-existing catalog drift — registered and
+        # pinned in test_schema_per_family.py but never listed here).
+        "account_takeover",
+        "clickjacking",
+        "grpc_misconfig",
+        "host_header_injection",
+        "llm_prompt_injection",
+        "websocket_hijacking",
+        # §8.3 — taxonomy gap-fill families (CRYPTO anchors 327/326, AUTH anchor 306).
+        "crypto_weak_algorithm",
+        "auth_missing_function",
     }
 )
 

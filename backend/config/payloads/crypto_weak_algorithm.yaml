@@ -1,0 +1,52 @@
+# §8.3 — taxonomy gap-fill family: CRYPTO anchors (CWE-327 broken/risky algorithm,
+# CWE-326 insufficient entropy). JWT algorithm probes live in the ``jwt`` family
+# (CWE-347); this family covers non-JWT cryptographic-failure surfaces with
+# conservative read-only marker seeds.
+family_id: crypto_weak_algorithm
+description: >-
+  Cryptographic-failure probes: weak digest algorithm acceptance (CWE-327) and
+  insufficient session-token entropy (CWE-326). Read-only marker seeds —
+  differential vs control responses confirms weak crypto acceptance.
+cwe_ids: [327, 326]
+owasp_top10:
+  - 'A02:2021'
+risk_level: low
+requires_approval: false
+oast_required: false
+payloads:
+  - id: weak_digest_md5
+    template: 'MD5'
+    confidence: suspected
+    notes: >-
+      Weak-digest acceptance marker (CWE-327): ETag/If-Match, signature or
+      checksum fields echoing MD5 indicate a broken hash choice.
+  - id: weak_digest_sha1
+    template: 'SHA1'
+    confidence: suspected
+    notes: >-
+      SHA1 acceptance marker (CWE-327): collision-broken digest in signature,
+      integrity, or token-binding fields.
+  - id: session_entropy_zero
+    template: '00000000000000000000000000000000'
+    confidence: suspected
+    notes: >-
+      Zero-entropy 32-hex session-token probe (CWE-326): acceptance of a
+      trivially predictable token indicates weak randomness.
+  - id: session_entropy_sequential
+    template: '00000000000000000000000000000001'
+    confidence: suspected
+    notes: >-
+      Sequential neighbour of session_entropy_zero (CWE-326): a differential
+      accept pair exposes predictable, low-entropy session generation.
+mutations:
+  - name: case_flip
+    description: Lenient parsers accept case-varied algorithm markers; flips defeat substring filters.
+  - name: whitespace_alt
+    description: Whitespace-padded variants probe digest/entropy-field parser robustness.
+encodings:
+  - name: identity
+    stages: []
+    description: Raw marker payload.
+  - name: url_only
+    stages: [url]
+    description: URL-encoded for query-string sinks.
