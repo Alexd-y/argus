@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy.exc import IntegrityError
 
+from src.core.tenant import get_tenant_id_fail_open
 from src.execution_mode.boundary_verifier import LabBoundaryVerifier
 from src.execution_mode.lab_lease import LabExecutionLease, LabLeaseService
 from src.execution_mode.lab_scope import LabScopeManifest
@@ -64,14 +65,6 @@ class LabLeaseCreateRequest(BaseModel):
     kill_switch_cleared: StrictBool = True
 
 
-def _tenant_from_header(
-    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
-) -> str:
-    if not x_tenant_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="tenant_required")
-    return x_tenant_id
-
-
 def _lease_from_payload(payload: dict[str, Any]) -> LabExecutionLease | None:
     try:
         fields = set(LabExecutionLease.model_fields)
@@ -110,7 +103,7 @@ async def lookup_usable_lease(lease_id: str | None) -> LabExecutionLease | None:
 @router.get("/{engagement_id}/execution-mode")
 async def get_execution_mode(
     engagement_id: str,
-    tenant_id: str = Depends(_tenant_from_header),
+    tenant_id: str = Depends(get_tenant_id_fail_open),
 ) -> dict[str, Any]:
     repo = get_execution_mode_repository()
     row = await repo.get_execution_mode(tenant_id=tenant_id, engagement_id=engagement_id)
@@ -130,7 +123,7 @@ async def get_execution_mode(
 async def set_execution_mode(
     engagement_id: str,
     body: SetExecutionModeRequest,
-    tenant_id: str = Depends(_tenant_from_header),
+    tenant_id: str = Depends(get_tenant_id_fail_open),
 ) -> dict[str, Any]:
     repo = get_execution_mode_repository()
     existing = await repo.get_execution_mode(tenant_id=tenant_id, engagement_id=engagement_id)
@@ -160,7 +153,7 @@ async def set_execution_mode(
 async def create_lab_scope(
     engagement_id: str,
     body: LabScopeCreateRequest,
-    tenant_id: str = Depends(_tenant_from_header),
+    tenant_id: str = Depends(get_tenant_id_fail_open),
     x_user_id: str | None = Header(default=None, alias="X-User-Id"),
 ) -> dict[str, Any]:
     repo = get_execution_mode_repository()
@@ -220,7 +213,7 @@ async def create_lab_scope(
 async def create_lab_lease(
     engagement_id: str,
     body: LabLeaseCreateRequest,
-    tenant_id: str = Depends(_tenant_from_header),
+    tenant_id: str = Depends(get_tenant_id_fail_open),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
     repo = get_execution_mode_repository()

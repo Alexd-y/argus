@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from src.api.routers import execution_mode as em_api
+from src.core.auth import AuthContext, get_optional_auth
 from src.execution_mode.lab_lease import LabLeaseService
 from src.execution_mode.lab_scope import LabScopeManifest
 from src.execution_mode.mode import (
@@ -20,6 +22,15 @@ from src.execution_mode.repository import (
     set_execution_mode_repository,
     strip_lease_storage_meta,
 )
+
+
+def _principal(tenant: str) -> Callable[[], Awaitable[AuthContext]]:
+    """Build a ``get_optional_auth`` override resolving to ``tenant`` (§5.1)."""
+
+    async def _p() -> AuthContext:
+        return AuthContext(user_id="u-1", tenant_id=tenant, is_api_key=False)
+
+    return _p
 
 
 def _manifest(**overrides):
@@ -166,6 +177,7 @@ async def test_api_mode_immutable_after_first_execution(
     set_execution_mode_repository(repo)
     app = FastAPI()
     app.include_router(em_api.router, prefix="/api/v1")
+    app.dependency_overrides[get_optional_auth] = _principal("t-1")
     client = TestClient(app)
     headers = {"X-Tenant-Id": "t-1"}
 

@@ -7,7 +7,7 @@ import logging
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from src.api.routers.execution_mode import lookup_usable_lease
@@ -15,6 +15,9 @@ from src.api.schemas import ScanCoverageResponse, ScanCoverageResultItem
 from src.api_surface.openapi_ingest import OpenApiIngestError, ingest_openapi
 from src.api_surface.schemas import ApiDocumentDTO
 from src.capabilities.graph import default_capability_graph
+from src.core.auth import AuthContext, get_optional_auth
+from src.core.config import settings
+from src.core.tenant import get_tenant_id_fail_open
 from src.core.unified_ai_metrics import record_lab_execution
 from src.execution_mode.lab_lease import LabExecutionLease
 from src.execution_mode.mode import ExecutionMode, parse_execution_mode
@@ -148,14 +151,6 @@ class OastTraceRecordRequest(BaseModel):
 
 def _sha(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
-
-
-def _tenant_from_header(
-    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
-) -> str:
-    if not x_tenant_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="tenant_required")
-    return x_tenant_id
 
 
 async def _require_usable_lease(lease_id: str | None) -> LabExecutionLease:
@@ -331,13 +326,14 @@ def rollback_nuclei_release(release_id: str) -> dict[str, Any]:
 @lab_router.post("/scripts", status_code=status.HTTP_201_CREATED)
 async def create_lab_script(
     body: LabScriptRequest,
-    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    auth: AuthContext | None = Depends(get_optional_auth),
 ) -> dict[str, Any]:
     lease = await _require_usable_lease(body.lease_id)
     script_id = str(uuid4())
     payload = {
         "script_id": script_id,
-        "tenant_id": x_tenant_id or lease.tenant_id,
+        "tenant_id": (auth.tenant_id if auth is not None and auth.tenant_id else None)
+        or lease.tenant_id,
         "language": body.language,
         "source": body.source,
         "argv": body.argv,
@@ -459,7 +455,7 @@ def get_lab_execution(execution_id: str) -> dict[str, Any]:
 async def add_assessment(
     finding_key: str,
     body: AssessmentRequest,
-    tenant_id: str = Depends(_tenant_from_header),
+    tenant_id: str = Depends(get_tenant_id_fail_open),
 ) -> dict[str, Any]:
     repo = get_findings_repository()
     finding = await repo.get_logical_finding(tenant_id=tenant_id, finding_key=finding_key)
@@ -488,7 +484,7 @@ async def retest_finding(
     finding_key: str,
     scan_id: str | None = Query(default=None),
     outcome: str = Query(default="not_executed"),
-    tenant_id: str = Depends(_tenant_from_header),
+    tenant_id: str = Depends(get_tenant_id_fail_open),
 ) -> dict[str, Any]:
     repo = get_findings_repository()
     finding = await repo.get_logical_finding(tenant_id=tenant_id, finding_key=finding_key)
@@ -525,7 +521,7 @@ async def retest_finding(
 @findings_ext_router.get("/scans/{scan_id}/occurrences")
 async def scan_occurrences(
     scan_id: str,
-    tenant_id: str = Depends(_tenant_from_header),
+    tenant_id: str = Depends(get_tenant_id_fail_open),
 ) -> dict[str, Any]:
     repo = get_findings_repository()
     occurrences = await repo.list_occurrences_for_scan(tenant_id=tenant_id, scan_id=scan_id)
@@ -540,7 +536,7 @@ async def scan_occurrences(
 async def scan_diff(
     scan_id: str,
     baseline_id: str,
-    tenant_id: str = Depends(_tenant_from_header),
+    tenant_id: str = Depends(get_tenant_id_fail_open),
 ) -> dict[str, Any]:
     repo = get_findings_repository()
     baseline = await repo.list_logical_findings_for_scan(tenant_id=tenant_id, scan_id=baseline_id)
@@ -590,9 +586,11 @@ def scan_coverage(scan_id: str) -> ScanCoverageResponse:
 @api_surface_router.post("/ingest", status_code=status.HTTP_201_CREATED)
 def ingest_api_surface(
     body: ApiSurfaceIngestRequest,
-    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    auth: AuthContext | None = Depends(get_optional_auth),
 ) -> dict[str, Any]:
-    tenant_id = x_tenant_id or "unknown"
+    tenant_id = (auth.tenant_id if auth is not None and auth.tenant_id else None) or (
+        settings.default_tenant_id
+    )
     try:
         document = ingest_openapi(
             body.document,

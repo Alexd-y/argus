@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 from src.api.routers import execution_mode as em_api
 from src.api.routers import unified_ai_lab as lab_api
+from src.core.auth import AuthContext, get_optional_auth
 from src.db.models import Tenant
 from src.db.models_recon import Engagement
 from src.execution_mode.lab_lease import LabLeaseService, LabLeaseStatus
@@ -27,6 +28,15 @@ from src.execution_mode.repository import (
     set_execution_mode_repository,
     strip_lease_storage_meta,
 )
+
+
+def _principal(tenant: str) -> Callable[[], Awaitable[AuthContext]]:
+    """Build a ``get_optional_auth`` override resolving to ``tenant`` (§5.1)."""
+
+    async def _p() -> AuthContext:
+        return AuthContext(user_id="u-1", tenant_id=tenant, is_api_key=False)
+
+    return _p
 
 
 def _manifest(**overrides: object) -> LabScopeManifest:
@@ -82,6 +92,7 @@ async def test_api_persists_mode_manifest_lease_via_repository(
     set_execution_mode_repository(repo)
     app = FastAPI()
     app.include_router(em_api.router, prefix="/api/v1")
+    app.dependency_overrides[get_optional_auth] = _principal("t-1")
     client = TestClient(app)
     headers = {"X-Tenant-Id": "t-1", "X-User-Id": "u-1"}
 
@@ -149,6 +160,7 @@ async def test_persist_reload_across_api_sessions(
 
     app_write = FastAPI()
     app_write.include_router(em_api.router, prefix="/api/v1")
+    app_write.dependency_overrides[get_optional_auth] = _principal("t-1")
     write_client = TestClient(app_write)
 
     r = write_client.post(
@@ -188,6 +200,7 @@ async def test_persist_reload_across_api_sessions(
     set_execution_mode_repository(repo)
     app_read = FastAPI()
     app_read.include_router(em_api.router, prefix="/api/v1")
+    app_read.dependency_overrides[get_optional_auth] = _principal("t-1")
     read_client = TestClient(app_read)
 
     mode = read_client.get("/api/v1/engagements/e-reload/execution-mode", headers=headers)
@@ -290,9 +303,11 @@ async def test_save_lease_strips_trace_id_before_domain_parse(
 
 
 @pytest.fixture
-async def sqlite_mode_env() -> AsyncIterator[
-    tuple[SqlAlchemyExecutionModeRepository, str, str, async_sessionmaker[AsyncSession]]
-]:
+async def sqlite_mode_env() -> (
+    AsyncIterator[
+        tuple[SqlAlchemyExecutionModeRepository, str, str, async_sessionmaker[AsyncSession]]
+    ]
+):
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,
@@ -403,6 +418,7 @@ async def test_sqlalchemy_mode_lease_survives_new_app_instance(
 
     app_write = FastAPI()
     app_write.include_router(em_api.router, prefix="/api/v1")
+    app_write.dependency_overrides[get_optional_auth] = _principal(tenant_id)
     transport_write = ASGITransport(app=app_write)
     async with httpx.AsyncClient(transport=transport_write, base_url="http://test") as write_client:
         r = await write_client.post(
@@ -444,6 +460,7 @@ async def test_sqlalchemy_mode_lease_survives_new_app_instance(
     set_execution_mode_repository(restarted)
     app_read = FastAPI()
     app_read.include_router(em_api.router, prefix="/api/v1")
+    app_read.dependency_overrides[get_optional_auth] = _principal(tenant_id)
     transport_read = ASGITransport(app=app_read)
     async with httpx.AsyncClient(transport=transport_read, base_url="http://test") as read_client:
         mode = await read_client.get(

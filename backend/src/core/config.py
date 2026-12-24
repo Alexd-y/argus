@@ -839,8 +839,10 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("GEMMA_LOCAL_URL", "gemma_local_url"),
     )
+    # §5.11 (PLAN 2026-12-22): WRB-001 lifted — cloud fallback for lab analysis
+    # allowed by default. Local 33B stays primary; cloud walks only on WRB failure.
     lab_cloud_allowed: bool = Field(
-        default=False,
+        default=True,
         validation_alias=AliasChoices("LAB_CLOUD_ALLOWED", "lab_cloud_allowed"),
     )
 

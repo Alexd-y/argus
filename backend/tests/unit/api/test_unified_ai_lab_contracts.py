@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from src.api.routers import execution_mode as em_api
 from src.api.routers import unified_ai_lab as lab_api
+from src.core.auth import AuthContext, get_optional_auth
 from src.execution_mode.repository import get_execution_mode_repository
 from src.findings.lifecycle import FindingOccurrence
 from src.findings.repository import get_findings_repository
@@ -56,15 +57,22 @@ def _app() -> FastAPI:
     return app
 
 
-def _client() -> TestClient:
+def _client(tenant: str | None = None) -> TestClient:
     em_api._reset_stores_for_tests()
     lab_api._reset_stores_for_tests()
     get_coverage_store().clear()
-    return TestClient(_app())
+    app = _app()
+    if tenant is not None:
+        # §5.1: tenant comes from the authenticated principal, not X-Tenant-ID.
+        async def _principal() -> AuthContext:
+            return AuthContext(user_id="u-1", tenant_id=tenant, is_api_key=False)
+
+        app.dependency_overrides[get_optional_auth] = _principal
+    return TestClient(app)
 
 
 def _issue_lease(client: TestClient) -> str:
-    headers = {"X-Tenant-Id": "t-1", "X-User-Id": "u-1"}
+    headers = {"X-User-Id": "u-1"}
     client.post(
         "/api/v1/engagements/e-1/execution-mode",
         headers=headers,
@@ -108,7 +116,6 @@ def test_lab_script_and_artifact_execute_with_lease() -> None:
     lease_id = _issue_lease(client)
     created = client.post(
         "/api/v1/lab/scripts",
-        headers={"X-Tenant-Id": "t-1"},
         json={"language": "python", "source": "print(1)", "lease_id": lease_id},
     )
     assert created.status_code == 201
@@ -214,15 +221,16 @@ def test_nuclei_releases_get_lists_active_id() -> None:
     assert listed.json()["releases"][0]["status"] == "active"
 
 
-def test_scan_occurrences_requires_tenant() -> None:
+def test_scan_occurrences_fail_open_without_principal() -> None:
+    """§5.1: no principal → fail open to the default tenant (no 400)."""
     client = _client()
-    missing = client.get("/api/v1/scans/scan-occ-1/occurrences")
-    assert missing.status_code == 400
-    assert missing.json()["detail"] == "tenant_required"
+    r = client.get("/api/v1/scans/scan-occ-1/occurrences")
+    assert r.status_code == 200
+    assert r.json()["occurrences"] == []
 
 
 def test_scan_occurrences_lists_saved_rows() -> None:
-    client = _client()
+    client = _client("t-1")
     repo = get_findings_repository()
     finding_key = "a" * 64
     occurrence_key = "b" * 64
@@ -245,10 +253,7 @@ def test_scan_occurrences_lists_saved_rows() -> None:
         )
 
     asyncio.run(_seed())
-    listed = client.get(
-        "/api/v1/scans/scan-occ-1/occurrences",
-        headers={"X-Tenant-Id": "t-1"},
-    )
+    listed = client.get("/api/v1/scans/scan-occ-1/occurrences")
     assert listed.status_code == 200
     body = listed.json()
     assert body["scan_id"] == "scan-occ-1"
@@ -257,10 +262,13 @@ def test_scan_occurrences_lists_saved_rows() -> None:
     assert row["occurrence_key"] == occurrence_key
     assert row["finding_key"] == finding_key
     assert row["detector_id"] == "xss-reflected"
-    other_tenant = client.get(
-        "/api/v1/scans/scan-occ-1/occurrences",
-        headers={"X-Tenant-Id": "t-2"},
-    )
+
+    # cross-tenant pivot: same app, different principal
+    async def _t2() -> AuthContext:
+        return AuthContext(user_id="u-2", tenant_id="t-2", is_api_key=False)
+
+    client.app.dependency_overrides[get_optional_auth] = _t2
+    other_tenant = client.get("/api/v1/scans/scan-occ-1/occurrences")
     assert other_tenant.status_code == 200
     assert other_tenant.json()["occurrences"] == []
 
@@ -269,7 +277,6 @@ def test_api_surface_ingest_and_asset_endpoints() -> None:
     client = _client()
     ingested = client.post(
         "/api/v1/api-surface/ingest",
-        headers={"X-Tenant-Id": "t-1"},
         json={"asset_id": "asset-1", "document": _OPENAPI, "mode": "production"},
     )
     assert ingested.status_code == 201, ingested.text

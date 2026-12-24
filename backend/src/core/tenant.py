@@ -19,6 +19,7 @@ from typing import Annotated
 from fastapi import Depends, Header, HTTPException, status
 
 from src.core.auth import AuthContext, get_optional_auth
+from src.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -52,3 +53,31 @@ async def get_current_tenant_id(
         detail="Authentication required",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+async def get_tenant_id_fail_open(
+    auth: Annotated[AuthContext | None, Depends(get_optional_auth)],
+    x_tenant_id: Annotated[str | None, Header(alias="X-Tenant-ID")] = None,
+) -> str:
+    """Resolve the request tenant with §5.1 lab fail-open semantics.
+
+    Wraps :func:`get_current_tenant_id` (SEC-001): the principal stays
+    authoritative and a mismatched ``X-Tenant-ID`` header stays a 403 (client
+    error, not an infrastructure failure). The difference: an unresolvable
+    principal — unreachable behind router-level auth, but possible for lab and
+    internal callers — fails OPEN to ``settings.default_tenant_id`` instead of
+    401, so lab scans never brick on tenant-resolution gaps.
+    """
+    try:
+        return await get_current_tenant_id(auth=auth, x_tenant_id=x_tenant_id)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            logger.warning(
+                "Tenant unresolvable — failing open to default lab tenant (§5.1)",
+                extra={
+                    "event_type": "tenant_fail_open",
+                    "fallback_tenant": settings.default_tenant_id,
+                },
+            )
+            return settings.default_tenant_id
+        raise
