@@ -1942,7 +1942,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ARGUS_OAST_BACKEND", "oast_backend"),
     )
     oast_server_url: str = Field(
-        default="http://interactsh:8080",
+        default="http://interactsh",
         validation_alias=AliasChoices("ARGUS_OAST_SERVER_URL", "oast_server_url"),
     )
     oast_base_domain: str = Field(

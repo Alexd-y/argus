@@ -8,7 +8,7 @@ Builds the production OAST plane once per process:
 * true → :class:`InteractshOASTProvisioner` + :class:`OASTCorrelator` +
   :class:`InteractshListener` + :class:`OASTPlane` pointed at the
   configured interactsh server (compose service ``interactsh``,
-  ``http://interactsh:8080``).
+  ``http://interactsh``).
 
 The singleton is lazy and thread-safe; tests reset it via
 :func:`reset_oast_runtime` (or patch :func:`get_oast_plane` directly).

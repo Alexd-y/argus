@@ -879,8 +879,11 @@ services:
   # (no wildcard DNS): targets + the tool sandbox resolve the exact name
   # ``oast.argus.internal`` via extra_hosts to this container's static IP on
   # the isolated ``argus_oast`` network. TLS = self-signed pair from
-  # gen-tls.sh (gitignored certs dir) with -skip-acme. No host ports: the
-  # backend/sandbox reach it exclusively through the argus_oast network.
+  # gen-tls.sh (gitignored certs dir) with -skip-acme. No host ports:
+  # backend/workers reach it through the shared ``backend`` network (service
+  # DNS); sandbox/vuln-targets reach it through ``argus_oast`` (static IP).
+  # Ports: HTTP 80 (register/poll API + http:// callbacks), HTTPS 443
+  # (https:// callbacks) — interactsh defaults, one shared router.
   interactsh:
     build:
       context: ../infra/interactsh
@@ -890,8 +893,6 @@ services:
     command:
       - "-server"
       - "-scan-everywhere"
-      - "-http-port"
-      - "8080"
       - "-skip-acme"
       - "-cert"
       - "/etc/interactsh/interactsh.crt"
@@ -900,6 +901,10 @@ services:
     volumes:
       - ./interactsh/certs:/etc/interactsh:ro
     networks:
+      # Control-plane reachability (listener register/poll resolve "interactsh"
+      # via the shared backend network); argus_oast keeps the static IP that
+      # sandbox/vuln-target extra_hosts entries point at for payload callbacks.
+      backend: {}
       argus_oast:
         ipv4_address: 172.30.90.10
 
