@@ -19,6 +19,8 @@
 training_data
 models_qwythos
 llama.cpp
+**/*.gguf
+**/*.safetensors
 Frontend
 argus
 **/node_modules
