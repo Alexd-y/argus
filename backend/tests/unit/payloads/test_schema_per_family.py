@@ -109,6 +109,9 @@ EXPECTED_FAMILIES: Final[frozenset[str]] = frozenset(
         "host_header_injection",
         "llm_prompt_injection",
         "websocket_hijacking",
+        # §8.3 — taxonomy gap-fill families (CRYPTO anchors 327/326, AUTH anchor 306).
+        "crypto_weak_algorithm",
+        "auth_missing_function",
     }
 )
 
