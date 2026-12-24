@@ -69,11 +69,17 @@ def test_aws_dual_local_routing_yaml_is_valid() -> None:
     assert data["version"] == "2026-09-argus-aws-dual-local-v1"
     phases = data["phases"]
     assert {"recon", "vuln_analysis", "exploitation", "reporting"} <= set(phases)
+    # Reporting tasks route cloud by design (plan §4: report prose carries no raw
+    # exploit payloads, runs on the fast cloud reasoner with WRB fallback); every
+    # analysis phase stays local in the dual-local profile.
+    cloud_routed = {"reporting", "quick_reporter"}
     for phase, spec in phases.items():
         assert spec["mode"] in _VALID_MODES, f"{phase} bad mode {spec['mode']}"
         assert spec["fallback"] in _VALID_FALLBACKS, f"{phase} bad fallback {spec['fallback']}"
-        # No phase in the all-local profile routes primary to cloud.
-        assert spec["mode"] != "cloud", f"{phase} must not route to cloud in dual-local"
+        if phase in cloud_routed:
+            assert spec["mode"] == "cloud", f"{phase} expected cloud routing in dual-local"
+        else:
+            assert spec["mode"] != "cloud", f"{phase} must not route to cloud in dual-local"
 
 
 @pytest.mark.parametrize("phase", ["exploitation", "post_exploitation"])

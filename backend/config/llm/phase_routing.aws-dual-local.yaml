@@ -1,8 +1,9 @@
 # Phase-aware LLM routing — AWS dual-local profile (WhiteRabbitNeo + qwythos).
 #
 # Select with ARGUS_PHASE_ROUTING_CONFIG=config/llm/phase_routing.aws-dual-local.yaml
-# and ARGUS_PHASE_ROUTING_ENABLED=true. Combined with ARGUS_LLM_CLOUD_DISABLED=true,
-# no phase ever reaches a cloud adapter — both reasoners are local.
+# and ARGUS_PHASE_ROUTING_ENABLED=true. Analysis phases never reach a cloud adapter
+# (both reasoners are local); reporting/quick_reporter are declared cloud-routed
+# (subject to the runtime cloud-disable gates) with WRB fallback — plan §4.
 #
 # Roles: WRB = offensive reasoner (exploitation, Cairn explore/bootstrap).
 #        qwythos = structured / long-context reasoner (planning, reason, directives,
