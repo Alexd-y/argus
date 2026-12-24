@@ -1,0 +1,29 @@
+# Root .dockerignore — build context for infra/Dockerfile.sandbox services
+# (`sandbox` and `kali-runner`, compose `context: ..` = repo root).
+# The Dockerfile only COPYs backend/requirements.txt, but the repo checkout also
+# holds multi-GB training data, model weights, frontends and node_modules that
+# must never enter a build context (a context transfer of ~55 GB once stalled a
+# sandbox rebuild for hours). Keep this list in sync when new heavy dirs appear.
+.git
+.cursor
+.opencode
+.venv
+.venv-train
+**/.venv
+**/venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+training_data
+models_qwythos
+llama.cpp
+Frontend
+argus
+**/node_modules
+**/.next
+logs
+*.log
+*.pem
+infra/wordlists
