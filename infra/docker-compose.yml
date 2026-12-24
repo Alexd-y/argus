@@ -893,10 +893,14 @@ services:
     command:
       # v1.4.1 cmd/interactsh-server IS the server binary — no -server flag
       # (flagSet in cmd/interactsh-server/main.go registers scan-everywhere,
-      # skip-acme, cert, privkey, http-port, https-port; verified count:
-      # "server"=0, all others=1).
+      # skip-acme, cert, privkey, http-port, https-port, domain; verified
+      # count: "server"=0, all others=1). -domain is REQUIRED at startup
+      # ("[FTL] No domains specified" otherwise): the exact-name host our
+      # payload canaries use; cert CN/SAN covers it (gen-tls.sh).
       - "-scan-everywhere"
       - "-skip-acme"
+      - "-domain"
+      - "oast.argus.internal"
       - "-cert"
       - "/etc/interactsh/interactsh.crt"
       - "-privkey"
