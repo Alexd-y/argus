@@ -901,6 +901,15 @@ services:
       - "-skip-acme"
       - "-domain"
       - "oast.argus.internal"
+      # -ip (any value) SKIPS the public-IP auto-detection block in
+      # cmd/interactsh-server/main.go:169-199, which otherwise rewrites
+      # ListenIP from "0.0.0.0" to a single detected interface IP — that
+      # stranded the listeners on the backend-net IP and made the argus_oast
+      # static IP (172.30.90.10, what sandbox/vuln-target extra_hosts point
+      # at) unreachable. With -ip set, ListenIP stays 0.0.0.0 → all
+      # interfaces. Also skips the startup scanme.sh outbound probe.
+      - "-ip"
+      - "172.30.90.10"
       - "-cert"
       - "/etc/interactsh/interactsh.crt"
       - "-privkey"
