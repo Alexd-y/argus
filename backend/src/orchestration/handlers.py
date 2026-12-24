@@ -3600,7 +3600,18 @@ async def run_exploit_attempt(
                 execution_mode=effective_mode,
                 scan_options=opts,
             )
-            if exploits:
+            if exploits or evidence:
+                # §6.1 (plan): sandbox tool output is canonical. Keep evidence
+                # even when WRB confirmed no exploit — the LLM fallback below
+                # must never erase it. Per-attempt evidence_tier rides each entry.
+                logger.info(
+                    "exploitation_sandbox_results_kept",
+                    extra={
+                        "scan_id": scan_id,
+                        "exploits": len(exploits),
+                        "evidence_entries": len(evidence),
+                    },
+                )
                 return ExploitationOutput(exploits=exploits, evidence=evidence)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
@@ -3620,6 +3631,11 @@ async def run_exploit_attempt(
         scan_options=opts,
         execution_mode=effective_mode,
     )
+
+    for _ev in exploit_out.evidence or []:
+        if isinstance(_ev, dict):
+            # §6.1: LLM-produced text is an advisory comment, not sandbox evidence.
+            _ev.setdefault("source", "llm_comment")
 
     if not exploit_out.exploits and findings:
         # Analysis-only ReAct fallback. No sandbox tool executor is wired here —
@@ -3827,7 +3843,12 @@ async def run_exploit_verify(
     verified_evidence = [
         ev
         for ev in candidates_output.evidence
-        if not ev.get("finding_id") or str(ev.get("finding_id", "")) in verified_finding_ids
+        # §6.1: sandbox-origin evidence (real tool output) is canonical and kept
+        # even when the finding's PoC probe did not confirm; other evidence
+        # follows the verified-finding filter.
+        if ev.get("source") == "sandbox"
+        or not ev.get("finding_id")
+        or str(ev.get("finding_id", "")) in verified_finding_ids
     ]
 
     return ExploitationOutput(
