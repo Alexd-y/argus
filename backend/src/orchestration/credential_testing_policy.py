@@ -1,10 +1,13 @@
-"""Full-Surface credential-testing authorization policy.
+"""Credential-testing authorization policy.
 
-Encodes the engagement rule: **credential brute-force / password testing is
-authorized automatically only for the Full Surface profile** (``scan_profile=deep``
-/ LAB execution). For every other profile it is force-disabled, even if a config
-explicitly enabled it — a lighter scan must never turn into an account-locking
-brute-force.
+Encodes the engagement rule (§2, plan 2026-12-22): an explicitly-enabled
+credential-testing config is ALWAYS honoured — on any profile — because scan
+data is collected uniformly and the product tier only cuts report output.
+Full Surface (``scan_profile=deep`` / LAB execution) additionally receives
+ARGUS's bounded default set when the operator supplies no config, so
+WSTG-ATHN-02/03 runs without hand-specified credentials. A light scan
+WITHOUT an explicit config still never auto-brute-forces (``None`` stays
+``None``) — the account-locking guard applies to automatic brute-force only.
 
 For Full Surface, when the operator supplies no (or a disabled) credential-testing
 config, ARGUS provides a bounded default drawn from its own wordlist base
@@ -56,19 +59,17 @@ def resolve_credential_testing(
     scan_profile: str | None = None,
     execution_mode: str | None = None,
 ) -> CredentialTestConfig | None:
-    """Apply the Full-Surface authorization rule to a credential-testing config.
+    """Apply the credential-testing authorization rule to a config.
 
-    * Not Full Surface → brute-force is unauthorized: a provided config is
-      force-disabled (``enabled=False``); ``None`` stays ``None``.
-    * Full Surface → authorized: an explicitly-enabled config is kept as-is; a
-      missing/disabled config is replaced by ARGUS's bounded default set.
+    * Explicitly-enabled config → kept as-is on ANY profile (§2: data is
+      always collected; the product tier only cuts report output).
+    * Full Surface with a missing/disabled config → ARGUS's bounded default set.
+    * Any other profile without a config → ``None`` stays ``None`` (no
+      automatic brute-force on light scans).
     """
-    full = is_full_surface(scan_profile=scan_profile, execution_mode=execution_mode)
-    if not full:
-        if config is not None and config.enabled:
-            return config.model_copy(update={"enabled": False})
+    if config is not None and config.enabled:
         return config
-    if config is None or not config.enabled:
+    if is_full_surface(scan_profile=scan_profile, execution_mode=execution_mode):
         return default_full_surface_credential_testing()
     return config
 

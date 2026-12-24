@@ -173,6 +173,13 @@ class ReportService:
 
             async with self._session_factory() as session:
                 await set_session_tenant(session, tenant_id)
+                # §2 (plan 2026-12-22): the product tier is a content CEILING on
+                # the report family — clamp the requested tier before rendering.
+                from src.quota.tier import clamp_report_tier, resolve_product_tier
+
+                _product_tier = await resolve_product_tier(session, tenant_id)
+                if _product_tier is not None:
+                    normalized_tier = clamp_report_tier(normalized_tier, _product_tier)
                 data = await self._load_report_data(
                     session,
                     tenant_id=tenant_id,

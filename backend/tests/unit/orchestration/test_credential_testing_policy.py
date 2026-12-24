@@ -1,4 +1,4 @@
-"""Full-Surface credential-testing authorization policy."""
+"""Credential-testing authorization policy (§2: explicit configs always honoured)."""
 
 from __future__ import annotations
 
@@ -30,11 +30,12 @@ def test_default_is_bounded_and_enabled():
     assert d.lockout_aware is True
 
 
-def test_non_full_surface_force_disables_enabled_config():
+def test_non_full_surface_keeps_explicit_config():
+    # §2: data is always collected — an explicit config is honoured on any profile.
     cfg = CredentialTestConfig(enabled=True, credential_pair_wordlist="argus-default-credentials")
     out = resolve_credential_testing(cfg, scan_profile="light")
-    assert out is not None
-    assert out.enabled is False
+    assert out is cfg
+    assert out.enabled is True
 
 
 def test_non_full_surface_leaves_none():

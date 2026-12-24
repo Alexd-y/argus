@@ -1714,9 +1714,7 @@ class ReportGenerator:
                     # (the sections were generated upstream with the legacy value) so the
                     # narrative can never disagree with the canonical coverage — same
                     # pattern the R-12 gate flags with.
-                    _wre = re.compile(
-                        r"(WSTG[^%\d]{0,40}?)(\d+(?:\.\d+)?)(\s*%)", re.IGNORECASE
-                    )
+                    _wre = re.compile(r"(WSTG[^%\d]{0,40}?)(\d+(?:\.\d+)?)(\s*%)", re.IGNORECASE)
                     _fmt = f"{_auth:.2f}"
                     for _k, _v in list(texts.items()):
                         if _v and "wstg" in _v.lower() and "%" in _v:
@@ -1987,7 +1985,13 @@ async def build_report_export_payload(
     # free-tier content (target intelligence, one teaser, deterministic exec
     # summary, upsell) and strip the raw template sections so the PDF/HTML
     # templates cannot render Phase Artifacts / raw tool output / curl PoC.
-    tier_norm = normalize_report_tier(tier or "midgard")
+    # §2 (plan 2026-12-22): product-tier ceiling on the report family for
+    # on-demand exports — same clamp as the generation path.
+    from src.quota.tier import clamp_report_tier_str
+
+    tier_norm = normalize_report_tier(
+        await clamp_report_tier_str(session, tenant_id, tier or "midgard")
+    )
     if tier_norm == "midgard":
         report_data, template_context = _apply_midgard_free_projection(
             report_data, template_context

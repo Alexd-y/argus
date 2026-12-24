@@ -1,13 +1,16 @@
-"""The three DWM gates (all required) + status resolution.
+"""The DWM collection gates + status resolution.
 
-A DWM sweep runs ONLY when ALL three hold:
+A DWM sweep runs when BOTH hold (§2, plan 2026-12-22 — data is always
+collected; the product tier only cuts report output):
 1. global:      ``settings.dark_web_monitoring_enabled``
 2. per-scan:    ``options.dark_web.enabled``
-3. entitlement: the tenant is entitled (DWM is a paid Asgard/Valhalla capability)
 
-When any gate fails, the sweep does not run and the report carries an explicit
-status (``disabled`` / ``not_entitled`` / ``not_collected``) — never fabricated
-data ("not run != not found").
+Entitlement no longer gates COLLECTION. It survives as a commercial
+resolver (``resolve_entitlement`` / ``entitlement.tenant_has_dwm_entitlement``)
+for report-side and upsell messaging, and the ``not_entitled`` status value
+remains in contracts for legacy rows. When a gate fails, the sweep does not
+run and the report carries an explicit status (``disabled`` /
+``not_collected``) — never fabricated data ("not run != not found").
 """
 
 from __future__ import annotations
@@ -30,11 +33,12 @@ class DarkWebGateDecision:
 def resolve_entitlement(*, tenant_entitled: bool | None = None) -> bool:
     """Resolve whether the tenant is entitled to DWM — FAIL CLOSED.
 
-    DWM is a paid capability (Asgard/Valhalla). Entitlement MUST be resolved
-    server-side (see ``entitlement.tenant_has_dwm_entitlement``) and passed in as
-    ``tenant_entitled``. When it is unknown (``None``), the tenant is treated as
-    NOT entitled — we never fall open, and we never trust a client-supplied
-    options flag (that would be an authorization bypass).
+    §2 (plan 2026-12-22): entitlement is NO LONGER a collection gate — DWM
+    data is collected for every tenant and the report tier decides what is
+    shown. This resolver is kept for report-side / upsell messaging; when it
+    is used, entitlement MUST still be resolved server-side (see
+    ``entitlement.tenant_has_dwm_entitlement``) and never trusted from a
+    client-supplied options flag. Unknown (``None``) → NOT entitled (fail closed).
     """
 
     return bool(tenant_entitled) if tenant_entitled is not None else False
@@ -68,12 +72,13 @@ def evaluate_dark_web_gate(
     options: dict[str, Any] | None,
     *,
     settings_enabled: bool | None = None,
-    tenant_entitled: bool | None = None,
 ) -> DarkWebGateDecision:
-    """Evaluate the three gates and return an allow/deny + explicit status.
+    """Evaluate the collection gates and return an allow/deny + explicit status.
 
-    ``tenant_entitled`` MUST be resolved server-side by the caller (fail-closed:
-    ``None`` => NOT_ENTITLED). Callers without a session should use
+    §2 (plan 2026-12-22): DWM collection is NOT entitlement-gated — data is
+    always collected when the global flag + per-scan opt-in pass; the report
+    tier decides what is SHOWN (``tier_classifier`` strips ``dark_web_monitoring``
+    for midgard). Callers without a session should use
     :func:`pipeline_prefilter_allows` instead and let the task be authoritative.
     """
 
@@ -82,9 +87,7 @@ def evaluate_dark_web_gate(
     )
     if not allowed_prefilter:
         return DarkWebGateDecision(False, status, flags)
-    if not resolve_entitlement(tenant_entitled=tenant_entitled):
-        return DarkWebGateDecision(False, DarkWebReportStatus.NOT_ENTITLED, flags)
-    # All three gates pass; the sweep may run. Until it does, status is "not_collected".
+    # Collection gates pass; the sweep may run. Until it does, status is "not_collected".
     return DarkWebGateDecision(True, DarkWebReportStatus.NOT_COLLECTED, flags)
 
 

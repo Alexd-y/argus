@@ -26,7 +26,6 @@ from src.db.session import create_task_engine_and_session, set_session_tenant
 from src.intel.dark_web.catalog import load_catalog
 from src.intel.dark_web.coordinator import run_sweep
 from src.intel.dark_web.correlation import correlate_findings
-from src.intel.dark_web.entitlement import tenant_has_dwm_entitlement
 from src.intel.dark_web.gates import evaluate_dark_web_gate, pipeline_prefilter_allows
 from src.intel.dark_web.selectors import build_domain_email_selectors
 from src.recon.scan_options_dark_web import scan_dark_web_flags
@@ -72,9 +71,9 @@ def darkweb_sweep_task(
             async with session_factory() as session:
                 if _is_uuid(tenant_id):
                     await set_session_tenant(session, tenant_id)
-                # AUTHORITATIVE gate: resolve entitlement server-side (fail-closed).
-                entitled = await tenant_has_dwm_entitlement(session, tenant_id)
-                gate = evaluate_dark_web_gate(options, tenant_entitled=entitled)
+                # AUTHORITATIVE collection gate (§2): global flag + per-scan opt-in.
+                # Entitlement is report-side only — DWM data is always collected.
+                gate = evaluate_dark_web_gate(options)
                 if not gate.allowed:
                     return {"status": gate.status.value, "observations": 0}
 
@@ -132,8 +131,7 @@ def darkweb_correlate_task(
             async with session_factory() as session:
                 if _is_uuid(tenant_id):
                     await set_session_tenant(session, tenant_id)
-                entitled = await tenant_has_dwm_entitlement(session, tenant_id)
-                gate = evaluate_dark_web_gate(options, tenant_entitled=entitled)
+                gate = evaluate_dark_web_gate(options)
                 if not gate.allowed:
                     return {"status": gate.status.value, "observations": 0}
                 report = await correlate_findings(

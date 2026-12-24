@@ -1436,8 +1436,10 @@ def _align_valhalla_wstg_display(
     def _carrier_cov(carrier: Any) -> None:
         if carrier is None:
             return
-        cov = carrier.get("wstg_coverage") if isinstance(carrier, dict) else getattr(
-            carrier, "wstg_coverage", None
+        cov = (
+            carrier.get("wstg_coverage")
+            if isinstance(carrier, dict)
+            else getattr(carrier, "wstg_coverage", None)
         )
         if isinstance(cov, dict) and id(cov) not in seen:
             seen.add(id(cov))
@@ -1600,6 +1602,11 @@ async def run_generate_report_pipeline(
         report_data.findings = retain_findings_despite_ai_classification(report_data.findings)
 
         tier_str = str(report.tier or "midgard")
+        # §2 (plan 2026-12-22): clamp the requested report family by the tenant's
+        # product-tier ceiling before any projection/render consumes it.
+        from src.quota.tier import clamp_report_tier_str
+
+        tier_str = await clamp_report_tier_str(session, tenant_id, tier_str)
         # R-12 — align the displayed WSTG headline to the authoritative evidence-gated
         # coverage the release gate treats as truth, so a Valhalla report is not forced
         # to honest-draft over the legacy capability-heuristic percentage. Must run
