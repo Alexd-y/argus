@@ -1304,6 +1304,7 @@ async def call_llm_unified(
     prompt_id: str | None = None,
     temperature: float | None = None,
     response_schema: dict | None = None,
+    local_first: bool = False,
 ) -> str:
     """Public entry point — binds the §8.1/§8.3 call scope, then dispatches.
 
@@ -1339,6 +1340,7 @@ async def call_llm_unified(
             prompt_id=prompt_id,
             temperature=temperature,
             response_schema=response_schema,
+            local_first=local_first,
         )
     finally:
         reset_call_scope(token)
@@ -1363,6 +1365,7 @@ async def _call_llm_unified_impl(
     prompt_id: str | None = None,
     temperature: float | None = None,
     response_schema: dict | None = None,
+    local_first: bool = False,
 ) -> str:
     """Primary async entry point for every LLM call in ARGUS.
 
@@ -1493,9 +1496,35 @@ async def _call_llm_unified_impl(
         _safety_check_response(result, task.value)
         return result
 
-    # Exploit / PoC payload generation — prefer a cloud model for valid-JSON output.
+    # §8.1 (plan 2026-12-22): ``local_first`` inverts the exploit/PoC order —
+    # WRB-33B first (data locality, zero cost), cloud only as fallback.
+    _local_first_wrb_failed = False
     if task in _CLOUD_PREFERRED_TASKS:
         mode = _exploit_llm_mode()
+        if local_first and mode != "cloud" and wrb.is_configured:
+            try:
+                result = await _call_via_whiterabbitneo(
+                    system_prompt,
+                    user_prompt,
+                    task=task,
+                    scan_id=scan_id,
+                    phase=phase,
+                    temperature=temperature,
+                    response_schema=response_schema,
+                )
+                _safety_check_response(result, task.value)
+                return result
+            except Exception as exc:
+                _local_first_wrb_failed = True
+                logger.warning(
+                    "exploit_local_first_wrb_failed",
+                    extra={
+                        "event": "exploit_local_first_wrb_failed",
+                        "task": task.value,
+                        "phase": phase,
+                        "error": str(exc),
+                    },
+                )
         if mode != "wrb" and _any_cloud_key_configured():
             try:
                 result = await _call_via_task_router(
@@ -1528,7 +1557,9 @@ async def _call_llm_unified_impl(
             )
 
     # WhiteRabbitNeo configured: use it first for ALL non-OSINT tasks
-    if wrb.is_configured:
+    # (skipped when a §8.1 local-first attempt already failed above — fall
+    # through to the cloud section instead of retrying the same dead endpoint).
+    if wrb.is_configured and not _local_first_wrb_failed:
         semaphore = _get_wrb_semaphore()
         async with semaphore:
             try:

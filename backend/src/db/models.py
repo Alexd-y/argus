@@ -187,6 +187,36 @@ class ScanQuota(Base):
     )
 
 
+class PayloadGenerationCache(Base):
+    """§8.1 payload-engine audit cache — one row per LLM-generated payload batch.
+
+    Keyed by ``(tenant_id, context_hash)``: an identical vulnerability-class +
+    target-context request re-uses a previously generated batch instead of
+    re-calling the LLM. Tenant-scoped with FORCE RLS (migration 088).
+    """
+
+    __tablename__ = "payload_generation_cache"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "context_hash", name="uq_payload_gen_cache_tenant_ctx"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    scan_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("scans.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    vuln_class: Mapped[str] = mapped_column(String(64), nullable=False)
+    context_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    payloads: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB().with_variant(JSON(), "sqlite"), nullable=False
+    )
+    llm_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    task_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Target(Base):
     """Target — scan target, tenant-scoped."""
 

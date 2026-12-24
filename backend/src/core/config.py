@@ -1919,6 +1919,13 @@ class Settings(BaseSettings):
             "argus_ai_generated_lab_payloads",
         ),
     )
+    argus_payload_engine_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ARGUS_PAYLOAD_ENGINE_ENABLED",
+            "argus_payload_engine_enabled",
+        ),
+    )
     argus_oast_enabled: bool = Field(
         default=False,
         validation_alias=AliasChoices("ARGUS_OAST_ENABLED", "argus_oast_enabled"),
