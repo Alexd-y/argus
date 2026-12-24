@@ -85,7 +85,7 @@ def test_per_host_token_bucket_exhausts_then_refills_without_sleep() -> None:
     capacity = snapshot.budget.per_host_budget
     wall = snapshot.budget.wall_clock_budget_seconds
     assert capacity == 400
-    assert wall == 300
+    assert wall == 7200
 
     granted = manager.acquire_lease(
         scan_id=_SCAN_A,
@@ -113,8 +113,8 @@ def test_per_host_token_bucket_exhausts_then_refills_without_sleep() -> None:
     )
     assert other_host.host_key == "api.example.net"
 
-    # compact refill_per_second = 400/300; 75s restores exactly 100 tokens.
-    clock.advance(75)
+    # compact refill_per_second = 400/7200; 1800s restores exactly 100 tokens.
+    clock.advance(1800)
     refilled = manager.acquire_lease(
         scan_id=_SCAN_A,
         kind=QuickBudgetKind.PER_HOST,

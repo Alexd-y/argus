@@ -36,9 +36,9 @@ def _manager(clock: FrozenClock | None = None) -> QuickBudgetManager:
 @pytest.mark.parametrize(
     ("profile", "wall_clock"),
     [
-        (QuickProfileName.COMPACT, 300),
-        (QuickProfileName.BALANCED, 900),
-        (QuickProfileName.EXTENDED, 1800),
+        (QuickProfileName.COMPACT, 7200),
+        (QuickProfileName.BALANCED, 14400),
+        (QuickProfileName.EXTENDED, 36000),
     ],
 )
 def test_stage_plus_reserve_equals_wall_clock_within_one_second(

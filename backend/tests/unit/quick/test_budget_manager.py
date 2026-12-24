@@ -61,10 +61,10 @@ def test_deadline_at_is_started_at_plus_wall_clock_not_worker_clock() -> None:
     snapshot = _open(manager, started_at=_STARTED)
 
     assert snapshot.started_at == _STARTED
-    assert snapshot.deadline_at == _STARTED + timedelta(seconds=900)
-    assert snapshot.deadline_at == compute_deadline_at(_STARTED, 900)
-    assert snapshot.deadline_at != worker_now + timedelta(seconds=900)
-    assert snapshot.budget.wall_clock_budget_seconds == 900
+    assert snapshot.deadline_at == _STARTED + timedelta(seconds=14400)
+    assert snapshot.deadline_at == compute_deadline_at(_STARTED, 14400)
+    assert snapshot.deadline_at != worker_now + timedelta(seconds=14400)
+    assert snapshot.budget.wall_clock_budget_seconds == 14400
 
 
 def test_compute_deadline_at_accepts_naive_started_at_as_utc() -> None:
