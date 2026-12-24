@@ -68,7 +68,7 @@ def test_run_typed_intent_abstains():
 
 
 class TestEnforceFindingEvidence:
-    def test_drops_confirmed_without_evidence(self):
+    def test_confirmed_without_evidence_is_kept_and_labeled(self):
         findings = [
             {
                 "finding_id": "F-1",
@@ -79,16 +79,19 @@ class TestEnforceFindingEvidence:
             {"finding_id": "F-2", "title": "RCE", "verification_status": "confirmed"},
         ]
         kept, dropped = enforce_finding_evidence(findings)
-        assert [f["finding_id"] for f in kept] == ["F-1"]
-        assert [f["finding_id"] for f in dropped] == ["F-2"]
+        assert [f["finding_id"] for f in kept] == ["F-1", "F-2"]
+        assert dropped == []
+        assert kept[1]["evidence_confidence"] == "none"
+        assert "evidence_confidence" not in kept[0]
 
-    def test_drops_cve_without_evidence(self):
+    def test_cve_without_evidence_is_kept_and_labeled(self):
         findings = [
             {"finding_id": "F-1", "title": "Affected by CVE-2021-44228"},
         ]
         kept, dropped = enforce_finding_evidence(findings)
-        assert kept == []
-        assert len(dropped) == 1
+        assert len(kept) == 1
+        assert dropped == []
+        assert kept[0]["evidence_confidence"] == "none"
 
     def test_keeps_cve_with_evidence(self):
         findings = [
@@ -106,12 +109,14 @@ class TestEnforceFindingEvidence:
         assert len(kept) == 1
         assert dropped == []
 
-    def test_validated_status_requires_evidence(self):
+    def test_validated_status_without_evidence_is_labeled(self):
         findings = [
             {"finding_id": "F-1", "title": "x", "validation_status": "validated"},
         ]
         kept, dropped = enforce_finding_evidence(findings)
-        assert dropped and dropped[0]["finding_id"] == "F-1"
+        assert len(kept) == 1
+        assert dropped == []
+        assert kept[0]["evidence_confidence"] == "none"
 
     def test_reproducible_steps_counts_as_evidence(self):
         findings = [
@@ -129,15 +134,16 @@ class TestEnforceFindingEvidence:
 class TestExploitEvidenceGate:
     """Exploitation output: every exploit inherently claims exploitability."""
 
-    def test_exploit_without_poc_dropped(self):
+    def test_exploit_without_poc_is_labeled(self):
         exploits = [{"vuln_type": "xss", "severity": "high"}]
         kept, dropped = enforce_finding_evidence(
             exploits,
             treat_as_provable=True,
             extra_evidence_keys=("poc_url", "browser_evidence", "screenshot_base64"),
         )
-        assert kept == []
-        assert len(dropped) == 1
+        assert len(kept) == 1
+        assert dropped == []
+        assert kept[0]["evidence_confidence"] == "none"
 
     def test_exploit_with_poc_url_kept(self):
         exploits = [{"vuln_type": "xss", "severity": "high", "poc_url": "http://x/?q=<script>"}]

@@ -89,17 +89,19 @@ class TestEvidenceQuality:
 
 
 class TestGate:
-    def test_unknown_findings_are_dropped(self):
+    def test_unknown_findings_are_kept_and_labeled(self):
         findings = [_unknown() for _ in range(10)] + [_real_xss()]
         kept, dropped = gate_findings(findings)
-        assert len(dropped) == 10
-        assert len(kept) == 1
-        assert kept[0]["title"].startswith("Reflected XSS")
+        assert dropped == []
+        assert len(kept) == 11
+        assert sum(1 for f in kept if f["evidence_confidence"] == "none") == 10
+        assert kept[-1]["title"].startswith("Reflected XSS")
 
-    def test_fingerprint_only_dropped(self):
+    def test_fingerprint_only_kept_and_labeled(self):
         kept, dropped = gate_findings([_whatweb_fingerprint()])
-        assert kept == []
-        assert len(dropped) == 1
+        assert dropped == []
+        assert len(kept) == 1
+        assert kept[0]["evidence_confidence"] == "none"
 
     def test_evidence_quality_annotated(self):
         kept, _ = gate_findings([_real_xss()])
@@ -138,7 +140,7 @@ class TestDedupe:
 
 
 class TestMetaNoiseAndSemantic:
-    def test_meta_unknown_with_description_is_dropped(self):
+    def test_meta_unknown_with_description_is_kept_and_labeled(self):
         findings = [
             {
                 "title": "Unknown finding with insufficient evidence",
@@ -154,8 +156,9 @@ class TestMetaNoiseAndSemantic:
         ]
         kept = gate_and_dedupe_findings(findings, scan_id="t")
         titles = [f["title"] for f in kept]
-        assert len(kept) == 1
-        assert titles[0].startswith("Reflected XSS")
+        assert len(kept) == 3
+        assert any(t.startswith("Reflected XSS") for t in titles)
+        assert sum(1 for f in kept if f.get("evidence_confidence") == "none") == 2
 
     def test_paraphrased_rate_limit_collapse_to_one(self):
         findings = [
@@ -231,8 +234,12 @@ class TestMetaNoiseAndSemantic:
 
 
 class TestComposed:
-    def test_real_scan_noise_reduced(self):
-        """The 91dfff21 case: 10 unknown + 2 TLS + 2 rate-limit + 1 xss -> 3 clean."""
+    def test_real_scan_noise_reduced_advisory(self):
+        """The 91dfff21 case, advisory (§5.6): 10 unknown + 2 TLS + 2 rate-limit + 1 xss -> 4.
+
+        Unknowns survive with the ``none`` evidence label; dedup still collapses
+        the 10 identical unknowns and the TLS/rate-limit paraphrase pairs.
+        """
         findings = (
             [_unknown() for _ in range(10)]
             + [_tls_probe(), _tls_probe()]
@@ -241,15 +248,17 @@ class TestComposed:
         )
         result = gate_and_dedupe_findings(findings, scan_id="test")
         titles = [f["title"].split(" — ")[0] for f in result]
-        assert len(result) == 3
-        assert "unknown finding" not in [t.lower() for t in titles]
+        assert len(result) == 4
+        assert "unknown finding" in [t.lower() for t in titles]
         assert titles.count("TLS_PROBE finding") == 1
+        unknown = [f for f in result if f["title"] == "unknown finding"]
+        assert unknown and unknown[0]["evidence_confidence"] == "none"
 
     def test_disabled_returns_all_but_annotates(self):
         findings = [_unknown(), _real_xss()]
         result = gate_and_dedupe_findings(findings, enabled=False)
         assert len(result) == 2
-        assert all("evidence_quality" in f for f in result)
+        assert all("evidence_quality" in f and "evidence_confidence" in f for f in result)
 
 
 class TestScan92c63c81Noise:
@@ -343,7 +352,7 @@ class TestScan92c63c81Noise:
         kept = gate_and_dedupe_findings(findings, scan_id="t")
         assert len(kept) == 1
 
-    def test_unclassified_observation_is_dropped(self):
+    def test_unclassified_observation_is_kept_and_labeled(self):
         findings = [
             {
                 "title": "Unclassified observation",
@@ -362,8 +371,9 @@ class TestScan92c63c81Noise:
         ]
         kept = gate_and_dedupe_findings(findings, scan_id="t")
         titles = [f["title"] for f in kept]
-        assert len(kept) == 1
-        assert titles[0].startswith("Reflected XSS")
+        assert len(kept) == 3
+        assert any(t.startswith("Reflected XSS") for t in titles)
+        assert sum(1 for f in kept if f.get("evidence_confidence") == "none") == 2
 
     def test_survivor_prefers_higher_severity_on_equal_evidence(self):
         base = {

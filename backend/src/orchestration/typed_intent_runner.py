@@ -5,9 +5,11 @@ Two entry points:
 * :func:`run_typed_intent` — the Evidence/context → typed intent → deterministic
   compiler → tool job chain, wiring the profile + signed registries into a
   :class:`CompilerContext`.
-* :func:`enforce_finding_evidence` — a defensive gate that drops fabricated LLM
-  findings (a ``confirmed``/``exploitable`` claim with no evidence, or a CVE
-  asserted with no evidence) from a phase's finding list (R6/R8 defense-in-depth).
+* :func:`enforce_finding_evidence` — an advisory gate (§5.6) that labels
+  fabricated LLM findings (a ``confirmed``/``exploitable`` claim with no
+  evidence, or a CVE asserted with no evidence) with ``evidence_confidence``
+  and emits an evidence-contract-failed event; findings are never removed
+  (R6/R8 defense-in-depth, advisory form).
 
 Both are pure/testable and emit structured events.
 """
@@ -114,20 +116,24 @@ def enforce_finding_evidence(
     extra_evidence_keys: tuple[str, ...] = (),
     treat_as_provable: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Drop fabricated findings (provable/CVE claim without evidence). Returns (kept, dropped).
+    """Advisory evidence gate (§5.6): label fabricated findings, never drop them.
 
-    Conservative: only drops a finding when it *claims* confirmed/exploitable (or
-    asserts a CVE) AND carries no evidence of any recognized kind. Callers may pass
+    Conservative: a finding is only labeled when it *claims* confirmed/exploitable
+    (or asserts a CVE) AND carries no evidence of any recognized kind — then it is
+    kept with ``evidence_confidence="none"`` and an evidence-contract-failed event
+    fires as a durable signal. The returned ``dropped`` list is always empty
+    (signature retained for call-site compatibility). Callers may pass
     ``extra_evidence_keys`` (e.g. exploit PoC keys) and ``treat_as_provable`` for
     phases whose entries inherently assert exploitability.
     """
     kept: list[dict[str, Any]] = []
-    dropped: list[dict[str, Any]] = []
+    labeled: list[dict[str, Any]] = []
     for finding in findings:
         provable = treat_as_provable or _claims_provable(finding)
         cve = _asserts_cve(finding)
         if (provable or cve) and not _has_evidence_ext(finding, extra_evidence_keys):
-            dropped.append(finding)
+            finding["evidence_confidence"] = "none"
+            labeled.append(finding)
             emit_event(
                 EVENT_EVIDENCE_CONTRACT_FAILED,
                 tenant_id=tenant_id,
@@ -137,9 +143,8 @@ def enforce_finding_evidence(
                 reason_code="cve_without_evidence" if cve else "provable_without_evidence",
                 finding_id=finding.get("finding_id"),
             )
-            continue
         kept.append(finding)
-    if dropped:
+    if labeled:
         emit_event(
             EVENT_EVIDENCE_CONTRACT_SATISFIED,
             tenant_id=tenant_id,
@@ -147,9 +152,10 @@ def enforce_finding_evidence(
             scan_profile=scan_profile,
             phase=phase,
             kept=len(kept),
-            dropped=len(dropped),
+            dropped=0,
+            labeled=len(labeled),
         )
-    return kept, dropped
+    return kept, []
 
 
 __all__ = ["enforce_finding_evidence", "run_typed_intent"]

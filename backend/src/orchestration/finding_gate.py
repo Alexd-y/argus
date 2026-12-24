@@ -320,35 +320,37 @@ def gate_findings(
     *,
     scan_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Split findings into (kept, dropped).
+    """Advisory evidence gate (§5.6): annotate, never drop.
 
-    A finding is *dropped* (routed to coverage/informational, not the
-    vulnerability list) when its :class:`EvidenceQuality` is ``NONE`` — i.e. a
-    placeholder title or no evidence/poc/tool_output at all. LLM/normalizer
-    output is never allowed to invent a vulnerability out of nothing.
+    Every finding is kept and labeled with its :class:`EvidenceQuality`
+    (``evidence_quality`` plus the canonical ``evidence_confidence`` label);
+    a placeholder title or missing evidence/poc/tool_output yields the
+    ``none`` label instead of removal. The returned ``dropped`` list is
+    always empty — the tuple signature is retained for call-site
+    compatibility.
     """
     kept: list[dict[str, Any]] = []
-    dropped: list[dict[str, Any]] = []
+    none_labeled: list[dict[str, Any]] = []
     for finding in findings:
         if not isinstance(finding, dict):
             continue
         quality = evidence_quality_of(finding)
         finding["evidence_quality"] = quality.name.lower()
+        finding["evidence_confidence"] = quality.name.lower()
         if quality == EvidenceQuality.NONE:
-            dropped.append(finding)
-        else:
-            kept.append(finding)
-    if dropped:
+            none_labeled.append(finding)
+        kept.append(finding)
+    if none_labeled:
         logger.info(
-            "finding_gate_dropped",
+            "finding_gate_advisory",
             extra={
                 "scan_id": scan_id,
-                "dropped": len(dropped),
+                "none_evidence": len(none_labeled),
                 "kept": len(kept),
-                "titles": [(_s(f.get("title")) or "<empty>")[:60] for f in dropped[:20]],
+                "titles": [(_s(f.get("title")) or "<empty>")[:60] for f in none_labeled[:20]],
             },
         )
-    return kept, dropped
+    return kept, []
 
 
 def _fold_into(primary: dict[str, Any], other: dict[str, Any]) -> None:
@@ -473,7 +475,9 @@ def gate_and_dedupe_findings(
     if not enabled:
         for finding in findings:
             if isinstance(finding, dict):
-                finding.setdefault("evidence_quality", evidence_quality_of(finding).name.lower())
+                quality_name = evidence_quality_of(finding).name.lower()
+                finding.setdefault("evidence_quality", quality_name)
+                finding.setdefault("evidence_confidence", quality_name)
         return findings
     kept, _dropped = gate_findings(findings, scan_id=scan_id)
     fallback_host = _host_of(default_host) or _dominant_host(kept)
