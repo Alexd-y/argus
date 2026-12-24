@@ -77,6 +77,17 @@ class TestIssue:
         key = serialization.load_pem_public_key(pem.encode())
         assert key.key_size == 2048
 
+    def test_public_key_b64_is_pem_body_wire_format(self):
+        import base64
+
+        prov = _prov()
+        # interactsh /register expects bare base64(DER/SPKI); PEM armor fails
+        # server-side with "illegal base64 data at input byte 0".
+        pem_body = "".join(prov.public_key_pem.splitlines()[1:-1])
+        assert prov.public_key_b64 == pem_body
+        der = base64.b64decode(prov.public_key_b64, validate=True)
+        assert serialization.load_der_public_key(der).key_size == 2048
+
     def test_one_keypair_served_to_every_token(self):
         prov = _prov()
         first = prov.issue(tenant_id=TENANT, scan_id=SCAN)

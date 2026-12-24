@@ -154,7 +154,7 @@ class InteractshListener:
         payload = {
             "correlation-id": entry.cid,
             "secret-key": entry.secret,
-            "public-key": self._provisioner.public_key_pem,
+            "public-key": self._provisioner.public_key_b64,
         }
         try:
             resp = httpx.post(f"{self._base}/register", json=payload, timeout=self._timeout)

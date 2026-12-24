@@ -35,6 +35,7 @@ constraints, so a single key serves all ids.
 
 from __future__ import annotations
 
+import base64
 import logging
 import re
 import secrets
@@ -142,6 +143,16 @@ class InteractshOASTProvisioner:
             )
             .decode("ascii")
         )
+        # Wire format for interactsh /register: BARE base64 of the DER/SPKI
+        # key. The server base64-decodes the field and PEM armor ("-----"
+        # prefix) fails with "illegal base64 data at input byte 0" (verified
+        # against live v1.4.1: register 400 with PEM, the exact server error).
+        self._public_key_b64 = base64.b64encode(
+            self._private_key.public_key().public_bytes(
+                encoding=serialization.Encoding.DER,
+                format=serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        ).decode("ascii")
 
     # -- interactsh material -------------------------------------------
 
@@ -149,6 +160,11 @@ class InteractshOASTProvisioner:
     def public_key_pem(self) -> str:
         """PEM (SPKI) public key registered for every issued token."""
         return self._public_key_pem
+
+    @property
+    def public_key_b64(self) -> str:
+        """Bare base64 (DER/SPKI) public key — the /register wire format."""
+        return self._public_key_b64
 
     @property
     def rsa_private_key(self) -> rsa.RSAPrivateKey:

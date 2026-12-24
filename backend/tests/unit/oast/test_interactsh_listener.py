@@ -160,7 +160,7 @@ class TestRegister:
         entry = prov.entry_for_token(token.id)
         assert payload["correlation-id"] == entry.cid
         assert payload["secret-key"] == entry.secret
-        assert payload["public-key"] == prov.public_key_pem
+        assert payload["public-key"] == prov.public_key_b64
         assert lis.registered_count() == 1
 
     def test_failure_is_soft(self, stack, monkeypatch):
