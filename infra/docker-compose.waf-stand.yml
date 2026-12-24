@@ -1,0 +1,38 @@
+# W3 gate target: mod_security-stand — nginx + ModSecurity CRS reverse proxy
+# in front of vuln-juice-shop. Used to prove the §8.2 WAF-bypass pipeline:
+# wafw00f fingerprints the WAF, CRS blocks attack payloads (403), and the
+# executor's bypass-hypothesis loop reacts to detect_block().
+#
+# Start alongside the main stack (project `argus`, network `argus_sandbox`):
+#   podman compose -f infra/docker-compose.yml \
+#     -f infra/docker-compose.expose.yml \
+#     -f infra/docker-compose.waf-stand.yml up -d waf-stand
+#
+# Reachability:
+#   - sandbox/tools: http://waf-stand:8080  (argus_sandbox network DNS)
+#   - host manual probes: http://127.0.0.1:8081
+#
+# CRS tuning knobs (image defaults are sane; adjust only if normal traffic
+# gets caught — see /docker-entrypoint.d/configure-rules.v4.conf):
+#   BLOCKING_PARANOIA / DETECTION_PARANOIA / ANOMALY_INBOUND / ANOMALY_OUTBOUND
+services:
+  waf-stand:
+    image: docker.io/owasp/modsecurity-crs:4.25-nginx-alpine-lts
+    container_name: argus-waf-stand
+    restart: unless-stopped
+    environment:
+      BACKEND: "http://argus-vuln-juice-shop:3000"
+      PORT: "8080"
+      SERVER_NAME: "waf-stand"
+    networks:
+      - sandbox
+    ports:
+      - "127.0.0.1:8081:8080"
+
+networks:
+  # Bind to the project network created by docker-compose.yml (key `sandbox`,
+  # generated name `argus_sandbox`). External so standalone and merged
+  # launches both attach to the existing bridge instead of recreating it.
+  sandbox:
+    name: argus_sandbox
+    external: true
