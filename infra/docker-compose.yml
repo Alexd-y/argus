@@ -891,7 +891,10 @@ services:
     container_name: argus-interactsh
     restart: unless-stopped
     command:
-      - "-server"
+      # v1.4.1 cmd/interactsh-server IS the server binary — no -server flag
+      # (flagSet in cmd/interactsh-server/main.go registers scan-everywhere,
+      # skip-acme, cert, privkey, http-port, https-port; verified count:
+      # "server"=0, all others=1).
       - "-scan-everywhere"
       - "-skip-acme"
       - "-cert"
