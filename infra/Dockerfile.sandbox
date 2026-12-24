@@ -54,18 +54,27 @@ RUN apt-get update \
     whatweb wafw00f arjun theharvester enum4linux-ng \
     hydra medusa crackmapexec impacket-scripts smbclient \
     sslscan testssl.sh \
-    exploitdb socat evil-winrm rustscan paramspider dnstwist certipy \
+    exploitdb socat evil-winrm rustscan paramspider \
     jq whois \
     && rm -rf /var/lib/apt/lists/*
 
 # bloodhound — provides `bloodhound-python` for AD collection (exploitation phase).
 RUN pip3 install --no-cache-dir --break-system-packages bloodhound
 
-# dnstwist + certipy (ADCS) ship as Kali apt packages (pkg.kali.org/pkg/{dnstwist,certipy}
-# verified 2026-12-24) — installed in the standard-stage apt line above. They must NOT go
-# through system pip: dnstwist's deps include `requests`, which collides with the
-# debian-managed requests 2.34.2 (no RECORD → "error: uninstall-no-record-file";
-# build f5fba91d failed exactly here).
+# dnstwist (permutation-DNS OSINT) + certipy-ad (ADCS enumeration/escape) — §11 Tools v2
+# OSINT/AD rows. Installed into an ISOLATED venv from PyPI (both 200 on PyPI, verified
+# 2026-12-24): their dep trees include `requests`, which collides with the debian-managed
+# requests 2.34.2 (no RECORD → "error: uninstall-no-record-file"; build f5fba91d died
+# exactly here). Kali apt is NOT an option for certipy: pkg.kali.org/pkg/certipy has a
+# tracker page but the package is absent from kali-rolling (build 2a5a81f7:
+# "E: Unable to locate package certipy").
+RUN python3 -m venv /opt/adtools-venv \
+    && /opt/adtools-venv/bin/pip install --no-cache-dir dnstwist certipy-ad \
+    && ln -sf /opt/adtools-venv/bin/dnstwist /usr/local/bin/dnstwist \
+    && ln -sf /opt/adtools-venv/bin/certipy /usr/local/bin/certipy \
+    && /usr/local/bin/dnstwist --help >/dev/null 2>&1 \
+    && /usr/local/bin/certipy --help >/dev/null 2>&1 \
+    || { echo "ERROR: adtools venv install failed"; exit 1; }
 
 # corscanner — CORS misconfiguration scanner; the planner (cors_testing deep mode) invokes it
 # as the `cors` binary. The PyPI `corscanner` package does NOT register the `cors` console_script,
