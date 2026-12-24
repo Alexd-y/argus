@@ -75,6 +75,12 @@ dependencies = [
     # Pure-wheel PDF rasteriser (bundles pdfium, no native/poppler deps) for
     # pixel-level Valhalla PDF visual QA.
     "pypdfium2>=4.30.0",
+    # N2 (B3 finding): ``src/policy/audit_db.py`` ``build_production_audit_logger``
+    # builds a SQLAlchemy SYNC engine for postgres:// URLs — SQLAlchemy resolves
+    # that to the psycopg (v3) dialect, so the runtime image (worker services run
+    # the production audit logger) needs the driver even though the async path
+    # stays on asyncpg.
+    "psycopg[binary]>=3.1",
 ]
 
 [project.optional-dependencies]
@@ -129,10 +135,9 @@ dev = [
     # Runtime stays on asyncpg; psycopg2-binary is dev-only (binary wheel — no
     # native build chain required).
     "psycopg2-binary>=2.9",
-    # psycopg v3 — SQLAlchemy 2.x resolves a sync ``postgresql://`` URL to the psycopg
-    # (v3) dialect by default, which the requires_postgres RLS tests
-    # (``tests/db/test_webhook_dlq_migration.py``) use. Dev-only binary wheel.
-    "psycopg[binary]>=3.1",
+    # psycopg v3 moved to [project.dependencies] (N2): the production audit
+    # logger's sync engine needs it at runtime, not just for the
+    # requires_postgres RLS tests (``tests/db/test_webhook_dlq_migration.py``).
 ]
 messaging = [
     "nats-py>=0.9.0",
