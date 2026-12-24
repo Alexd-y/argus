@@ -8,10 +8,10 @@ checks before delegating to the existing scan-launch pipeline:
 1. **Schedule still exists and is enabled.** A row may have been deleted
    or disabled between the beat tick and task pickup; we treat both as
    silent skips with a structured log so operators can audit drops.
-2. **Kill switch.** :class:`src.policy.kill_switch.KillSwitchService.is_blocked`
-   is consulted against the schedule's tenant. A blocked tenant gets a
-   ``skipped_kill_switch`` log entry and the trigger returns without
-   enqueueing anything.
+2. **Kill switch (advisory, §5.3).** :class:`src.policy.kill_switch.KillSwitchService.is_blocked`
+   is consulted against the schedule's tenant. A blocked verdict is logged
+   and durably audited (``scan_schedule.fired_under_kill_switch``), then the
+   scan fires anyway — the switch never drops a scheduled scan.
 3. **Maintenance window.** When the schedule has a non-empty
    ``maintenance_window_cron`` and the current time falls inside it
    (per :func:`src.scheduling.cron_parser.is_in_maintenance_window`), the
@@ -56,7 +56,7 @@ from src.db.session import (
     create_task_engine_and_session,
     set_session_tenant,
 )
-from src.policy.kill_switch import KillSwitchService, KillSwitchUnavailableError
+from src.policy.kill_switch import KillSwitchService
 from src.policy.scan_queue import try_pick_queued_scan
 from src.scheduling.cron_parser import (
     CronValidationError,
@@ -75,6 +75,10 @@ logger = logging.getLogger(__name__)
 EVENT_SKIPPED_EMERGENCY_STOP: str = "scan_schedule.skipped_emergency_stop"
 EVENT_SKIPPED_MAINTENANCE_WINDOW: str = "scan_schedule.skipped_maintenance_window"
 EVENT_SKIPPED_CONCURRENT_SCAN: str = "scan_schedule.skipped_concurrent_scan"
+
+#: Audit-log ``action`` emitted when a fire proceeded DESPITE an active kill
+#: switch verdict (§5.3 advisory semantics — the scan is not skipped).
+EVENT_FIRED_UNDER_KILL_SWITCH: str = "scan_schedule.fired_under_kill_switch"
 
 #: Default duration assumed for a maintenance window when the schedule
 #: stores only the *opening* cron. Matches the
@@ -255,13 +259,13 @@ async def _emit_skip_audit_standalone(
     reason: str,
     extra: dict[str, Any] | None = None,
 ) -> None:
-    """Open a short-lived session and persist a skip-audit row.
+    """Open a short-lived session and persist a pre-dispatch audit row.
 
-    Used by the kill-switch skip branch which runs *before* the main
-    DB session is opened. It uses the shared ``async_session_factory``
-    (not the heavyweight per-task engine) so a skip never provisions a
+    Used by the kill-switch advisory branch (§5.3) which runs *before* the
+    main DB session is opened. It uses the shared ``async_session_factory``
+    (not the heavyweight per-task engine) so the audit never provisions a
     full scan engine. Failures are swallowed + logged so an audit
-    persistence outage does not turn a clean skip into a Celery retry
+    persistence outage does not turn a clean fire into a Celery retry
     loop on every beat tick.
     """
     try:
@@ -297,11 +301,9 @@ def _build_kill_switch() -> KillSwitchService:
     """Build a :class:`KillSwitchService` against the configured Redis.
 
     On import / connection error we return a service with ``redis_client=None``;
-    the service then raises :class:`KillSwitchUnavailableError` from
-    :meth:`is_blocked`, which we catch and treat as fail-closed (skip the
-    fire). Failing closed when the kill switch backend is down is the
-    safer choice — better to drop a scan than to fire one we cannot
-    emergency-stop.
+    reads then fail open (``is_blocked`` returns ``blocked=False``) and the
+    advisory path simply records nothing. The kill switch never prevents a
+    fire (§5.3), so a degraded Redis cannot brick the scheduler.
     """
     try:
         from src.core.redis_client import get_redis
@@ -333,42 +335,29 @@ async def _run_scheduled_scan_async(
     task result; serialisable as JSON for the task backend.
     """
     kill_switch = _build_kill_switch()
-    try:
-        verdict = kill_switch.is_blocked(tenant_id)
-        if verdict.blocked:
-            logger.info(
-                "scan_trigger.skipped_kill_switch",
-                extra={
-                    "event": "scan_trigger.skipped_kill_switch",
-                    "schedule_id": schedule_id,
-                    "tenant_hash": tenant_hash(tenant_id),
-                    "scope": verdict.scope.value if verdict.scope else None,
-                },
-            )
-            # S2.1: emit a durable AuditLog row so operators can audit
-            # WHY a scheduled scan didn't fire, not just THAT a logger
-            # entry was emitted (logs may be sampled or rotated out).
-            await _emit_skip_audit_standalone(
-                action=EVENT_SKIPPED_EMERGENCY_STOP,
-                tenant_id=tenant_id,
-                schedule_id=schedule_id,
-                reason="kill_switch_blocked",
-                extra={
-                    "verdict_scope": (verdict.scope.value if verdict.scope else None),
-                    "verdict_reason": verdict.reason,
-                },
-            )
-            return {"status": "skipped_kill_switch", "schedule_id": schedule_id}
-    except KillSwitchUnavailableError:
-        logger.warning(
-            "scan_trigger.kill_switch_unavailable_fail_closed",
+    verdict = kill_switch.is_blocked(tenant_id)
+    if verdict.blocked:
+        # §5.3 (PLAN 2026-12-22): kill switch is ADVISORY — log + durable
+        # audit, then fire. The old skip / fail-closed branches are gone.
+        logger.info(
+            "scan_trigger.fired_under_kill_switch",
             extra={
-                "event": "scan_trigger.kill_switch_unavailable_fail_closed",
+                "event": "scan_trigger.fired_under_kill_switch",
                 "schedule_id": schedule_id,
                 "tenant_hash": tenant_hash(tenant_id),
+                "scope": verdict.scope.value if verdict.scope else None,
             },
         )
-        return {"status": "skipped_kill_switch_unavailable", "schedule_id": schedule_id}
+        await _emit_skip_audit_standalone(
+            action=EVENT_FIRED_UNDER_KILL_SWITCH,
+            tenant_id=tenant_id,
+            schedule_id=schedule_id,
+            reason="kill_switch_advisory_override",
+            extra={
+                "verdict_scope": (verdict.scope.value if verdict.scope else None),
+                "verdict_reason": verdict.reason,
+            },
+        )
 
     engine, session_factory = create_task_engine_and_session()
     try:
@@ -525,6 +514,7 @@ def run_scheduled_scan(
 
 __all__ = [
     "DEFAULT_MAINTENANCE_WINDOW_DURATION_MINUTES",
+    "EVENT_FIRED_UNDER_KILL_SWITCH",
     "EVENT_SKIPPED_EMERGENCY_STOP",
     "EVENT_SKIPPED_MAINTENANCE_WINDOW",
     "run_scheduled_scan",

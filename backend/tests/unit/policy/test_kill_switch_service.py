@@ -118,6 +118,16 @@ def operator_subject() -> str:
     return "operator-1@argus.example"
 
 
+@pytest.fixture(autouse=True)
+def _master_flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§5.3: production defaults ``kill_switch_enabled`` OFF; pin it ON
+    file-wide so tests exercise the real verdict logic (individual tests
+    may still override)."""
+    from src.core.config import settings
+
+    monkeypatch.setattr(settings, "kill_switch_enabled", True, raising=False)
+
+
 # ---------------------------------------------------------------------------
 # Global stop
 # ---------------------------------------------------------------------------
@@ -186,9 +196,9 @@ class TestGlobalStop:
         # silently overwritten the first.
         assert client.set.call_count == 2
         for call in client.set.call_args_list:
-            assert call.kwargs.get("nx") is True, (
-                "set_global must use SET NX for atomic write-or-fail"
-            )
+            assert (
+                call.kwargs.get("nx") is True
+            ), "set_global must use SET NX for atomic write-or-fail"
 
     def test_set_global_strips_and_caps_reason(
         self, service: KillSwitchService, operator_subject: str
@@ -463,6 +473,48 @@ class TestFailOpenClosedSemantics:
     ) -> None:
         with pytest.raises(KillSwitchUnavailableError):
             offline_service.clear_global()
+
+
+# ---------------------------------------------------------------------------
+# §5.3 master flag
+# ---------------------------------------------------------------------------
+
+
+class TestMasterFlag:
+    def test_flag_off_short_circuits_to_not_blocked(
+        self,
+        fake_redis: _FakeRedis,
+        tenant_a: UUID,
+        operator_subject: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from src.core.config import settings
+
+        svc = KillSwitchService(fake_redis)
+        svc.set_global(
+            reason="global halt set while flag off",
+            operator_subject=operator_subject,
+        )
+        monkeypatch.setattr(settings, "kill_switch_enabled", False, raising=False)
+        verdict = svc.is_blocked(tenant_a)
+        assert verdict.blocked is False, "flag OFF must short-circuit before any Redis read"
+
+    def test_flag_off_still_records_operator_writes(
+        self,
+        fake_redis: _FakeRedis,
+        operator_subject: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from src.core.config import settings
+
+        svc = KillSwitchService(fake_redis)
+        monkeypatch.setattr(settings, "kill_switch_enabled", False, raising=False)
+        state = svc.set_global(
+            reason="recorded anyway",
+            operator_subject=operator_subject,
+        )
+        assert fake_redis.get(EMERGENCY_GLOBAL_KEY) is not None
+        assert state.reason == "recorded anyway"
 
 
 # ---------------------------------------------------------------------------

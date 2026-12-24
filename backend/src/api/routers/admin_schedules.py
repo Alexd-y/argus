@@ -108,7 +108,6 @@ _DETAIL_NAME_CONFLICT: Final[str] = "schedule_name_conflict"
 _DETAIL_INVALID_CRON_EXPRESSION: Final[str] = "invalid_cron_expression"
 _DETAIL_INVALID_MAINTENANCE_CRON: Final[str] = "invalid_maintenance_window_cron"
 _DETAIL_IN_MAINTENANCE_WINDOW: Final[str] = "in_maintenance_window"
-_DETAIL_KILL_SWITCH_ACTIVE: Final[str] = "emergency_active"
 
 #: Audit-log ``action`` taxonomy for scan-schedule mutations.
 EVENT_SCHEDULE_CREATED: Final[str] = "scan_schedule.created"
@@ -786,42 +785,42 @@ async def run_scan_schedule_now(
 
 
 def _ensure_kill_switch_clear(tenant_id: str) -> None:
-    """Raise 409 ``conflict`` when the kill switch blocks ``tenant_id``.
+    """Advisory check (§5.3): log when the kill switch blocks ``tenant_id``.
 
-    409 (not 423) because the request is well-formed but the *current
-    system state* (kill switch active) prevents fulfilling it — exactly
-    the semantics of HTTP 409. Kill-switch unavailability is treated as
-    "not blocked" for this fast-path check: the worker re-runs the gate
-    on dispatch and will fail-closed there. Surfacing 503 from run-now
-    would be confusing for the operator who explicitly asked to fire NOW.
+    The kill switch never rejects run-now — the operator explicitly asked
+    to fire NOW, so a blocked verdict is surfaced as a warning log instead
+    of HTTP 409. The dispatch path re-checks and audits the override there
+    (:mod:`src.scheduling.scan_trigger`). Unavailability is likewise
+    non-fatal: this is an observability-only fast path.
     """
-    from src.policy.kill_switch import (
-        KillSwitchUnavailableError,
-        get_kill_switch_service,
-    )
+    from src.policy.kill_switch import get_kill_switch_service
 
     try:
         ks = get_kill_switch_service()
         if ks.is_blocked(tenant_id).blocked:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=_DETAIL_KILL_SWITCH_ACTIVE,
+            logger.warning(
+                "admin.scan_schedule.run_now.kill_switch_advisory_override",
+                extra={
+                    "event": "argus.admin.scan_schedule.run_now.kill_switch_advisory_override",
+                    "tenant_id_hash": tenant_hash(tenant_id),
+                },
             )
-    except KillSwitchUnavailableError:
+    except Exception:
         logger.warning(
             "admin.scan_schedule.run_now.kill_switch_unavailable",
             extra={
                 "event": "argus.admin.scan_schedule.run_now.kill_switch_unavailable",
                 "tenant_id_hash": tenant_hash(tenant_id),
             },
+            exc_info=True,
         )
 
 
 def _ensure_outside_maintenance_window(row: ScanSchedule) -> None:
     """Raise 409 when ``row`` is currently inside its maintenance window.
 
-    Same 409 rationale as :func:`_ensure_kill_switch_clear`: the request
-    is well-formed but conflicts with current schedule state.
+    The request is well-formed but conflicts with current schedule state —
+    HTTP 409 semantics.
     """
     if not row.maintenance_window_cron:
         return

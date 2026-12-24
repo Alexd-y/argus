@@ -76,6 +76,18 @@ class LabBoundaryVerifier:
                 deny_code=BoundaryDenyCode.EMPTY_TARGET.value,
             )
 
+        # §5.4 (PLAN 2026-12-22): the HMAC signature is OPTIONAL and advisory —
+        # the signing secret is not persisted with the manifest, so true
+        # re-verification is impossible; record presence for audit, never block.
+        logger.debug(
+            "lab_boundary.manifest_signature_state",
+            extra={
+                "event": "lab_boundary.manifest_signature_state",
+                "manifest_id": manifest.manifest_id,
+                "signature_present": manifest.signature is not None,
+            },
+        )
+
         if tenant_id and tenant_id != manifest.tenant_id:
             return BoundaryVerdict(
                 allowed=False,

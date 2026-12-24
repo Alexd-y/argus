@@ -31,6 +31,13 @@ Design constraints honoured here:
   :class:`KillSwitchUnavailableError` so operators see a clear failure when
   trying to ENABLE the kill-switch — refusing to silently no-op an
   emergency-stop request is the safer side of this trade-off.
+* **Master flag + advisory semantics (§5.3, PLAN 2026-12-22)** —
+  ``settings.kill_switch_enabled`` gates :meth:`is_blocked`: OFF (default)
+  short-circuits to ``blocked=False`` without reading Redis; when ON the
+  switch is ADVISORY — callers (scan trigger, admin run-now) log/audit the
+  verdict but still fire. Write paths (``set_global`` /
+  ``set_tenant_throttle``) ignore the flag so operator actions are always
+  recorded and lease revocation still runs.
 * **No global singleton** — the service is instantiated per-request via
   FastAPI's dependency injection so unit tests can inject mocks freely.
 * **Sync redis-py client** — reads/writes are sub-millisecond local Redis
@@ -63,6 +70,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.core.config import settings
 from src.core.observability import user_id_hash
 from src.execution_mode.repository import (
     ExecutionModeRepository,
@@ -496,10 +504,14 @@ class KillSwitchService:
 
         Order of evaluation:
 
+        0. ``settings.kill_switch_enabled`` OFF (default, §5.3) → not blocked
+           without reading Redis.
         1. Global stop wins — returns immediately when set.
         2. Per-tenant throttle (active + non-expired).
         3. Otherwise ``KillSwitchVerdict(blocked=False)``.
         """
+        if not settings.kill_switch_enabled:
+            return KillSwitchVerdict(blocked=False)
         global_state = self.get_global()
         if global_state is not None:
             return KillSwitchVerdict(

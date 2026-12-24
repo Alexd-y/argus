@@ -7,9 +7,9 @@ Coverage:
 * Pure helpers — :func:`_should_skip_for_maintenance_window` (None / valid /
   invalid cron) and :func:`_compute_next_run_at` (success + failure paths).
 * Async task body — every gate of
-  :func:`_run_scheduled_scan_async` (kill-switch blocked, kill-switch
-  unavailable, schedule missing / disabled, in maintenance window, happy
-  path) plus the dispatcher invocation.
+  :func:`_run_scheduled_scan_async` (kill-switch advisory override, schedule
+  missing / disabled, in maintenance window, happy path) plus the
+  dispatcher invocation.
 * Celery wrapper — :func:`run_scheduled_scan` correctly forwards kwargs
   and returns the async result.
 
@@ -27,16 +27,12 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from src.policy.kill_switch import (
-    KillSwitchScope,
-    KillSwitchUnavailableError,
-    KillSwitchVerdict,
-)
+from src.policy.kill_switch import KillSwitchScope, KillSwitchVerdict
 from src.scheduling import scan_trigger
 from src.scheduling.cron_parser import CronValidationError
 from src.scheduling.scan_trigger import (
     DEFAULT_MAINTENANCE_WINDOW_DURATION_MINUTES,
-    EVENT_SKIPPED_EMERGENCY_STOP,
+    EVENT_FIRED_UNDER_KILL_SWITCH,
     EVENT_SKIPPED_MAINTENANCE_WINDOW,
     _compute_next_run_at,
     _run_scheduled_scan_async,
@@ -119,18 +115,10 @@ def _build_session_factory() -> tuple[MagicMock, MagicMock, AsyncMock]:
     return engine, factory, session
 
 
-def _patch_kill_switch(verdict: KillSwitchVerdict | Exception) -> Any:
-    """Patch :func:`_build_kill_switch` so ``is_blocked`` returns / raises.
-
-    Pass an exception instance to simulate
-    :class:`KillSwitchUnavailableError`; pass a verdict to simulate a
-    healthy backend response.
-    """
+def _patch_kill_switch(verdict: KillSwitchVerdict) -> Any:
+    """Patch :func:`_build_kill_switch` so ``is_blocked`` returns ``verdict``."""
     ks = MagicMock()
-    if isinstance(verdict, Exception):
-        ks.is_blocked = MagicMock(side_effect=verdict)
-    else:
-        ks.is_blocked = MagicMock(return_value=verdict)
+    ks.is_blocked = MagicMock(return_value=verdict)
     return patch.object(scan_trigger, "_build_kill_switch", return_value=ks)
 
 
@@ -207,11 +195,20 @@ class TestComputeNextRunAt:
 
 class TestRunScheduledScanAsyncGates:
     @pytest.mark.asyncio
-    async def test_kill_switch_blocked_skips_without_opening_session(self) -> None:
+    async def test_kill_switch_blocked_fires_advisory(self) -> None:
+        """§5.3: a blocked verdict is durably audited, then the scan fires."""
         verdict = KillSwitchVerdict(blocked=True, scope=KillSwitchScope.GLOBAL, reason="exercise")
+        engine, factory, _session = _build_session_factory()
         with (
             _patch_kill_switch(verdict),
-            patch.object(scan_trigger, "create_task_engine_and_session") as factory_mock,
+            patch.object(
+                scan_trigger, "_emit_skip_audit_standalone", new=AsyncMock()
+            ) as audit_mock,
+            patch.object(
+                scan_trigger, "create_task_engine_and_session", return_value=(engine, factory)
+            ) as factory_mock,
+            patch.object(scan_trigger, "set_session_tenant", new=AsyncMock()),
+            patch.object(scan_trigger, "_load_schedule", new=AsyncMock(return_value=None)),
             patch.object(scan_trigger, "_dispatch_scan_phase") as dispatch_mock,
         ):
             result = await _run_scheduled_scan_async(
@@ -219,30 +216,11 @@ class TestRunScheduledScanAsyncGates:
                 tenant_id=_TENANT_ID,
                 fired_at=_FIRED_AT,
             )
-        assert result == {
-            "status": "skipped_kill_switch",
-            "schedule_id": _SCHEDULE_ID,
-        }
-        factory_mock.assert_not_called()
-        dispatch_mock.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_kill_switch_unavailable_fails_closed(self) -> None:
-        with (
-            _patch_kill_switch(KillSwitchUnavailableError("redis down")),
-            patch.object(scan_trigger, "create_task_engine_and_session") as factory_mock,
-            patch.object(scan_trigger, "_dispatch_scan_phase") as dispatch_mock,
-        ):
-            result = await _run_scheduled_scan_async(
-                schedule_id=_SCHEDULE_ID,
-                tenant_id=_TENANT_ID,
-                fired_at=_FIRED_AT,
-            )
-        assert result == {
-            "status": "skipped_kill_switch_unavailable",
-            "schedule_id": _SCHEDULE_ID,
-        }
-        factory_mock.assert_not_called()
+        # Proceeded past the gate (schedule-missing skip proves it) + audited.
+        assert result == {"status": "skipped_missing", "schedule_id": _SCHEDULE_ID}
+        factory_mock.assert_called_once()
+        audit_mock.assert_awaited_once()
+        assert audit_mock.await_args.kwargs["action"] == EVENT_FIRED_UNDER_KILL_SWITCH
         dispatch_mock.assert_not_called()
 
     @pytest.mark.asyncio
@@ -510,17 +488,19 @@ class TestCeleryWrapper:
 
 
 class TestSkipPathAuditEmission:
-    """The kill-switch + maintenance-window skip branches must persist a
-    ``scan_schedule.skipped_*`` AuditLog row so operators can audit WHY
-    a scheduled scan didn't fire (logger.info alone may be sampled or
-    rotated out)."""
+    """Pre-dispatch branches must persist their AuditLog rows (durable
+    operator trail — logger.info alone may be sampled or rotated out): the
+    kill-switch ADVISORY branch (``scan_schedule.fired_under_kill_switch``,
+    §5.3) and the maintenance-window skip
+    (``scan_schedule.skipped_maintenance_window``)."""
 
     @pytest.mark.asyncio
-    async def test_kill_switch_blocked_writes_skipped_emergency_stop_audit(
+    async def test_kill_switch_blocked_writes_fired_under_kill_switch_audit(
         self,
     ) -> None:
-        """Kill-switch blocked path opens its own short-lived session and
-        inserts an ``AuditLog`` row with action ``scan_schedule.skipped_emergency_stop``."""
+        """Kill-switch advisory path (§5.3) persists a
+        ``scan_schedule.fired_under_kill_switch`` AuditLog row, then the
+        scan proceeds (schedule-missing skip proves the gate was passed)."""
         verdict = KillSwitchVerdict(
             blocked=True,
             scope=KillSwitchScope.GLOBAL,
@@ -531,6 +511,7 @@ class TestSkipPathAuditEmission:
         audit_session.add = MagicMock(side_effect=captured_rows.append)
         audit_session.commit = AsyncMock()
         audit_factory = MagicMock(return_value=_AsyncSessionCM(audit_session))
+        engine, factory, _session = _build_session_factory()
 
         with (
             _patch_kill_switch(verdict),
@@ -539,7 +520,13 @@ class TestSkipPathAuditEmission:
                 "async_session_factory",
                 audit_factory,
             ),
-            patch.object(scan_trigger, "create_task_engine_and_session") as engine_factory_mock,
+            patch.object(
+                scan_trigger,
+                "create_task_engine_and_session",
+                return_value=(engine, factory),
+            ) as engine_factory_mock,
+            patch.object(scan_trigger, "set_session_tenant", new=AsyncMock()),
+            patch.object(scan_trigger, "_load_schedule", new=AsyncMock(return_value=None)),
             patch.object(scan_trigger, "_dispatch_scan_phase") as dispatch_mock,
         ):
             result = await _run_scheduled_scan_async(
@@ -548,20 +535,20 @@ class TestSkipPathAuditEmission:
                 fired_at=_FIRED_AT,
             )
 
-        assert result["status"] == "skipped_kill_switch"
-        engine_factory_mock.assert_not_called()
+        assert result["status"] == "skipped_missing"
+        engine_factory_mock.assert_called_once()
         dispatch_mock.assert_not_called()
         # Exactly one AuditLog row inserted.
         assert len(captured_rows) == 1
         row = captured_rows[0]
-        assert row.action == EVENT_SKIPPED_EMERGENCY_STOP
+        assert row.action == EVENT_FIRED_UNDER_KILL_SWITCH
         assert row.tenant_id == _TENANT_ID
         assert row.resource_type == "scan_schedule"
         assert row.resource_id == _SCHEDULE_ID
         # Raw tenant_id MUST NOT appear in details — only the hash.
         assert "tenant_id_hash" in row.details
         assert _TENANT_ID not in str(row.details)
-        assert row.details["reason"] == "kill_switch_blocked"
+        assert row.details["reason"] == "kill_switch_advisory_override"
         assert row.details["verdict_reason"] == "exercise"
         audit_session.commit.assert_awaited_once()
 

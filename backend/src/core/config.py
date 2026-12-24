@@ -1908,12 +1908,21 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("ARGUS_OAST_ENABLED", "argus_oast_enabled"),
     )
+    # §5.3 (PLAN 2026-12-22): flipped to False — the destructive-lab preflight
+    # no longer hard-requires kill-switch clearance; the kill switch itself is
+    # advisory (see ``kill_switch_enabled``).
     argus_kill_switch_required: bool = Field(
-        default=True,
+        default=False,
         validation_alias=AliasChoices(
             "ARGUS_KILL_SWITCH_REQUIRED",
             "argus_kill_switch_required",
         ),
+    )
+    # §5.3: master flag for the Redis kill switch. OFF by default; when ON the
+    # switch is ADVISORY only — verdicts are logged/audited, never blocking.
+    kill_switch_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("KILL_SWITCH_ENABLED", "kill_switch_enabled"),
     )
     argus_active_injection_rate_limit_per_sec: float = Field(
         default=10.0,
@@ -1986,9 +1995,24 @@ class Settings(BaseSettings):
     @field_validator("argus_kill_switch_required", mode="before")
     @classmethod
     def coerce_argus_kill_switch_required(cls, v: object) -> bool:
-        """Default true; explicit false/0/off disables the preflight gate."""
+        """Default false (§5.3); explicit true/1/yes/on re-enables the preflight gate."""
         if v is None or v == "":
-            return True
+            return False
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            s = v.strip().lower()
+            if s in {"false", "0", "no", "off"}:
+                return False
+            return s in {"true", "1", "yes", "on"}
+        return bool(v)
+
+    @field_validator("kill_switch_enabled", mode="before")
+    @classmethod
+    def coerce_kill_switch_enabled(cls, v: object) -> bool:
+        """Default false (§5.3); explicit true/1/yes/on enables the advisory switch."""
+        if v is None or v == "":
+            return False
         if isinstance(v, bool):
             return v
         if isinstance(v, str):
