@@ -25,7 +25,7 @@ FROM docker.io/kalilinux/kali-rolling:latest AS base
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     python3 python3-pip python3-venv python3-dev \
-    git curl wget gdb strace ltrace \
+    git curl wget gdb strace ltrace wordlists \
     libssl-dev libffi-dev libxml2-dev libxslt1-dev \
     && rm -rf /var/lib/apt/lists/*
 

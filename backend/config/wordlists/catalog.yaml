@@ -35,18 +35,24 @@ wordlists:
 
   # ── SecLists (MIT) ─────────────────────────────────────────────────────────
   - id: seclists-passwords-top10k
-    name: "SecLists — 10M password list, top 10000"
+    name: "SecLists — 10k most-common passwords"
     category: password
     source: "https://github.com/danielmiessler/SecLists"
-    fetch_url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10-million-password-list-top-10000.txt"
+    # 2026-12-24 (E2e): the old 10-million-password-list-top-10000.txt URL
+    # 404s (SecLists renamed/moved); 10k-most-common.txt is the current
+    # canonical top-10k list. Provisioned copy: /wordlists/passwords/10k-most-common.txt
+    fetch_url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10k-most-common.txt"
     license: "MIT"
     approx_lines: 10000
 
   - id: seclists-passwords-top1000
-    name: "SecLists — 10M password list, top 1000"
+    name: "SecLists — Pwdb top 1000 passwords"
     category: password
     source: "https://github.com/danielmiessler/SecLists"
-    fetch_url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10-million-password-list-top-1000.txt"
+    # 2026-12-24 (E2e): old 10-million-password-list-top-1000.txt URL 404s;
+    # Pwdb_top-1000.txt is the current canonical top-1000 list.
+    # Provisioned copy: /wordlists/passwords/pwdb-top-1000.txt
+    fetch_url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/Pwdb_top-1000.txt"
     license: "MIT"
     approx_lines: 1000
 
@@ -82,3 +88,14 @@ wordlists:
     fetch_url: "https://raw.githubusercontent.com/xajkep/wordlists/master/discovery/user_field_names.txt"
     license: "see-source"
     approx_lines: 228
+
+# ── §8.5 (E2e) 2026-12-24: non-credential lists are NOT catalogued here ──────
+# (this registry is credential/username-oriented by design; the category
+# validator rejects subdomain/fuzzing). The plan's Discovery/Fuzzing/Subdomains
+# corpora ship via the provisioned mount instead: infra/wordlists_provision.sh
+# → compose bind ./wordlists:/wordlists:ro (subdomains-top1million-110000.txt,
+# Web-Content/common.txt, DirBuster-2007_directory-list-2.3-small.txt, …),
+# consumed by RECON_WORDLIST_PATH / FFUF_VA_WORDLIST_PATH and {wordlist}
+# templates. rockyou.txt likewise ships in the sandbox IMAGE (Kali `wordlists`
+# apt package → /usr/share/wordlists/rockyou.txt.gz, Dockerfile.sandbox base
+# stage) — too large for the registry cache and the git-ignored bind.

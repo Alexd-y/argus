@@ -832,6 +832,11 @@ services:
     volumes:
       - ../plugins/exploit_scripts:/opt/exploit_scripts:ro
       - sandbox_tmp:/tmp/argus-sandbox
+      # §8.5 (E2e): provisioned wordlist mount (infra/wordlists_provision.sh).
+      # Sandbox tools read {wordlist} from this root (templating.py validator
+      # pins /wordlists/); RECON_WORDLIST_PATH / FFUF_VA_WORDLIST_PATH point
+      # here; hydra_adapter fallbacks point here. Read-only.
+      - ./wordlists:/wordlists:ro
     networks:
       # Segmented off `data` (postgres/redis/minio/adminer) — see the `sandbox`
       # network definition at the bottom of this file.
