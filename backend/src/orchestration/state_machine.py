@@ -176,6 +176,7 @@ from src.tools.executor import flush_tool_runs
 logger = logging.getLogger(__name__)
 
 _SCAN_HEARTBEAT_SEC = 30
+_HEARTBEAT_MAX_FAILURES = 5
 
 
 # ---------------------------------------------------------------------------
@@ -183,33 +184,64 @@ _SCAN_HEARTBEAT_SEC = 30
 # ---------------------------------------------------------------------------
 
 
+async def _heartbeat_tick(session: AsyncSession, scan_id: str) -> bool:
+    """One heartbeat update; returns ``False`` when the scan is cancelled."""
+    result = await session.execute(select(Scan.status).where(cast(Scan.id, String) == scan_id))
+    if result.scalar_one_or_none() == "cancelled":
+        return False
+    await session.execute(
+        update(Scan).where(cast(Scan.id, String) == scan_id).values(last_heartbeat=func.now())
+    )
+    await session.commit()
+    return True
+
+
 async def _heartbeat_loop(
     session: AsyncSession,
     scan_id: str,
     interval_sec: int,
+    *,
+    session_factory: Any | None = None,
+    tenant_id: str | None = None,
 ) -> None:
-    """Периодически обновляет Scan.last_heartbeat. Выходит если скан cancelled."""
+    """Периодически обновляет Scan.last_heartbeat. Выходит если скан cancelled.
+
+    §6.5: when ``session_factory`` is supplied, every tick runs on a fresh
+    short-lived tenant-bound session — the heartbeat no longer shares the
+    phase-loop AsyncSession. Consecutive failures are capped so a dead
+    session/DB cannot wedge the loop retrying exceptions forever.
+    """
+    consecutive_failures = 0
     while True:
         await asyncio.sleep(interval_sec)
         try:
-            result = await session.execute(
-                select(Scan.status).where(cast(Scan.id, String) == scan_id)
-            )
-            current_status = result.scalar_one_or_none()
-            if current_status == "cancelled":
+            if session_factory is not None:
+                from src.db.session import set_session_tenant as _set_tenant
+
+                async with session_factory() as hb_session:
+                    await _set_tenant(hb_session, tenant_id or "")
+                    still_running = await _heartbeat_tick(hb_session, scan_id)
+            else:
+                still_running = await _heartbeat_tick(session, scan_id)
+            if not still_running:
                 logger.warning(
                     "Скан отменён — heartbeat остановлен",
                     extra={"scan_id": scan_id},
                 )
                 return
-            await session.execute(
-                update(Scan)
-                .where(cast(Scan.id, String) == scan_id)
-                .values(last_heartbeat=func.now())
-            )
-            await session.commit()
+            consecutive_failures = 0
         except Exception:
-            logger.exception("Heartbeat update failed", extra={"scan_id": scan_id})
+            consecutive_failures += 1
+            logger.exception(
+                "Heartbeat update failed",
+                extra={"scan_id": scan_id, "consecutive_failures": consecutive_failures},
+            )
+            if consecutive_failures >= _HEARTBEAT_MAX_FAILURES:
+                logger.error(
+                    "Heartbeat loop giving up after consecutive failures",
+                    extra={"scan_id": scan_id, "failures": consecutive_failures},
+                )
+                return
 
 
 async def _upload_raw_phase_snapshot(
@@ -869,10 +901,10 @@ async def _persist_report_and_findings(
     #       times accumulates N duplicate reports.
     # If a Report already exists for this scan, finalize has nothing to do.
     existing_report_id = (
-        await session.execute(
-            select(Report.id).where(Report.scan_id == scan_id).limit(1)
-        )
-    ).scalars().first()
+        (await session.execute(select(Report.id).where(Report.scan_id == scan_id).limit(1)))
+        .scalars()
+        .first()
+    )
     if existing_report_id is not None:
         logger.info(
             "persist_report_skipped_already_finalized",
@@ -1111,9 +1143,7 @@ async def _persist_report_and_findings(
             # set when a producer is known — a finding with no source_tool honestly
             # stays unattributed and the provability gate still flags it.
             provenance=(
-                {"source_tool": str(f.get("source_tool"))}
-                if f.get("source_tool")
-                else None
+                {"source_tool": str(f.get("source_tool"))} if f.get("source_tool") else None
             ),
         )
         # Idempotent persist: stable UUID5 finding ids mean a phase retry / resume
@@ -2847,17 +2877,21 @@ async def _finalize_scan(
             "info": NotificationSeverity.INFO,
         }
         _event = NotificationEvent(
-            event_type="scan_completed",
+            event_id=f"scan-completed-{scan_id}",
+            event_type="scan.completed",
             tenant_id=tenant_id,
             scan_id=scan_id,
-            target=target,
             severity=_sev_map.get(_top_sev, NotificationSeverity.INFO),
-            title=f"Scan completed for {target}",
-            message=f"Scan {scan_id} completed. Top severity: {_top_sev}. Findings: {len(findings_for_notify)}.",
-            metadata={
-                "findings_count": len(findings_for_notify),
-                "top_severity": _top_sev,
-            },
+            title=f"Scan completed for {target}"[:300],
+            summary=(
+                f"Scan {scan_id} completed. Top severity: {_top_sev}. "
+                f"Findings: {len(findings_for_notify)}."
+            ),
+            extra_tags=(
+                f"target:{target}"[:200],
+                f"findings:{len(findings_for_notify)}",
+                f"top_severity:{_top_sev}",
+            ),
         )
         _notify_dispatcher = NotificationDispatcher(
             adapters=[DiscordNotifier(), GitHubIssuesNotifier()],
@@ -3065,6 +3099,43 @@ async def run_scan_state_machine(
     tenant_id: str,
     target: str,
     options: dict,
+    *,
+    session_factory: Any | None = None,
+) -> None:
+    """Execute the scan pipeline; guarantees heartbeat teardown on every path.
+
+    §6.5: the heartbeat task is created here and cancelled in ``finally``, so
+    early raises (lease errors, approval gates, timeouts) can no longer leak
+    it. Pass ``session_factory`` (production task caller does) to give the
+    heartbeat its own session instead of sharing the phase-loop session.
+    """
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_loop(
+            session,
+            scan_id,
+            _SCAN_HEARTBEAT_SEC,
+            session_factory=session_factory,
+            tenant_id=tenant_id,
+        )
+    )
+    try:
+        await _run_scan_state_machine_impl(
+            session, scan_id, tenant_id, target, options, heartbeat_task=heartbeat_task
+        )
+    finally:
+        heartbeat_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await heartbeat_task
+
+
+async def _run_scan_state_machine_impl(
+    session: AsyncSession,
+    scan_id: str,
+    tenant_id: str,
+    target: str,
+    options: dict,
+    *,
+    heartbeat_task: asyncio.Task,
 ) -> None:
     """
     Execute the full scan pipeline in ``PHASE_ORDER``: source_analysis -> recon ->
@@ -3080,8 +3151,7 @@ async def run_scan_state_machine(
     # 2. Detect resume plan, restore prior outputs
     resume_plan, ctx = await _detect_resume_plan(session, scan_id, options, target)
 
-    # 3. Start heartbeat
-    heartbeat_task = asyncio.create_task(_heartbeat_loop(session, scan_id, _SCAN_HEARTBEAT_SEC))
+    # 3. Heartbeat task is created and owned by the run_scan_state_machine wrapper (§6.5)
 
     cost_tracker = subsystems.get("cost_tracker")
     evidence_chain = subsystems.get("evidence_chain")
@@ -3471,10 +3541,7 @@ async def run_scan_state_machine(
         )
         await session.commit()
 
-    # 5. Heartbeat cleanup
-    heartbeat_task.cancel()
-    with suppress(asyncio.CancelledError):
-        await heartbeat_task
+    # 5. Heartbeat cleanup is owned by the run_scan_state_machine wrapper finally (§6.5)
 
     if cancelled or await scan_row_is_cancelled(session, scan_id):
         raise ScanCancelledError(scan_id)

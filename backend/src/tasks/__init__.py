@@ -135,7 +135,14 @@ def scan_phase_task(
                 )
                 try:
                     await asyncio.wait_for(
-                        run_scan_state_machine(session, scan_id, tenant_id, target_url, options),
+                        run_scan_state_machine(
+                            session,
+                            scan_id,
+                            tenant_id,
+                            target_url,
+                            options,
+                            session_factory=session_factory,
+                        ),
                         timeout=wait_timeout,
                     )
                     return {"status": "completed", "scan_id": scan_id}
