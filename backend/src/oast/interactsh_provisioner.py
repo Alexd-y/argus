@@ -143,16 +143,14 @@ class InteractshOASTProvisioner:
             )
             .decode("ascii")
         )
-        # Wire format for interactsh /register: BARE base64 of the DER/SPKI
-        # key. The server base64-decodes the field and PEM armor ("-----"
-        # prefix) fails with "illegal base64 data at input byte 0" (verified
-        # against live v1.4.1: register 400 with PEM, the exact server error).
-        self._public_key_b64 = base64.b64encode(
-            self._private_key.public_key().public_bytes(
-                encoding=serialization.Encoding.DER,
-                format=serialization.PublicFormat.SubjectPublicKeyInfo,
-            )
-        ).decode("ascii")
+        # Wire format for interactsh /register, verified against v1.4.1
+        # pkg/storage/util.go ParseB64RSAPublicKeyFromPEM: base64.StdEncoding
+        # of the PEM-ARMORED SPKI key (server: base64-decode -> pem.Decode ->
+        # ParsePKIXPublicKey). Raw PEM fails "illegal base64 data at input
+        # byte 0"; bare base64(DER) fails "failed to parse PEM block".
+        self._public_key_b64 = base64.b64encode(self._public_key_pem.encode("ascii")).decode(
+            "ascii"
+        )
 
     # -- interactsh material -------------------------------------------
 
@@ -163,7 +161,7 @@ class InteractshOASTProvisioner:
 
     @property
     def public_key_b64(self) -> str:
-        """Bare base64 (DER/SPKI) public key — the /register wire format."""
+        """base64(PEM SPKI) public key — the /register wire format."""
         return self._public_key_b64
 
     @property
