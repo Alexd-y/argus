@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "generated_by": "scripts/generate_tool_executables.py",
-  "total_tools": 162,
-  "total_executables": 88,
-  "binary_count": 77,
+  "total_tools": 169,
+  "total_executables": 89,
+  "binary_count": 78,
   "wrapper_count": 11,
   "executables": [
     {
@@ -490,6 +490,16 @@
       ]
     },
     {
+      "name": "msfvenom",
+      "kind": "binary",
+      "tools": [
+        "msfvenom"
+      ],
+      "images": [
+        "argus-kali-network"
+      ]
+    },
+    {
       "name": "naabu",
       "kind": "binary",
       "tools": [
@@ -657,6 +667,7 @@
         "binwalk",
         "bloodhound_python",
         "censys",
+        "certipy",
         "checkov",
         "chrome_csp_probe",
         "cookie_probe",
@@ -664,6 +675,8 @@
         "crackmapexec",
         "crt_sh",
         "detect_secrets",
+        "dirb",
+        "dnstwist",
         "evil_winrm",
         "github_search",
         "gopherus",
@@ -676,6 +689,8 @@
         "hydra",
         "ike_scan",
         "impacket_examples",
+        "impacket_getnpusers",
+        "impacket_getuserspns",
         "impacket_secretsdump",
         "jadx",
         "john",
@@ -701,6 +716,7 @@
         "responder",
         "rpcclient_enum",
         "rustscan",
+        "searchsploit",
         "securitytrails",
         "shodan_cli",
         "smbclient",

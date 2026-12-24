@@ -5,7 +5,7 @@
 <!-- `backend/config/tools/`. The script verifies every signature and -->
 <!-- renders this file deterministically (stable order: phase → tool_id). -->
 
-This document indexes the **162** tool descriptors that the ARGUS Active Pentest Engine ships through cycles **ARG-001..ARG-049** (Backlog/dev1_md §4.1–§4.19). Each entry is loaded via `src.sandbox.tool_registry.ToolRegistry`, validated against `src.sandbox.adapter_base.ToolDescriptor`, and Ed25519-verified against `backend/config/tools/SIGNATURES` before the application starts serving traffic. ARG-040 (Cycle 4 capstone) added the mandatory `version: <semver>` field on every descriptor and pins parser coverage at **mapped: 118 (75.2%) / heartbeat: 39 (24.9%)** — see *Parser coverage* below. ARG-049 (Cycle 5 capstone) ratcheted the per-tool contract matrix from 14 to **16** parametrised gates by adding C15 (`tool-yaml-version-monotonic`, frozen baseline at `backend/tests/snapshots/tool_versions_baseline.json`) and C16 (`image-coverage-completeness`, every tool_id installed by ≥1 of the 6 sandbox image profiles in `infra/sandbox/images/tool_to_package.json`).
+This document indexes the **169** tool descriptors that the ARGUS Active Pentest Engine ships through cycles **ARG-001..ARG-049** (Backlog/dev1_md §4.1–§4.19). Each entry is loaded via `src.sandbox.tool_registry.ToolRegistry`, validated against `src.sandbox.adapter_base.ToolDescriptor`, and Ed25519-verified against `backend/config/tools/SIGNATURES` before the application starts serving traffic. ARG-040 (Cycle 4 capstone) added the mandatory `version: <semver>` field on every descriptor and pins parser coverage at **mapped: 118 (75.2%) / heartbeat: 39 (24.9%)** — see *Parser coverage* below. ARG-049 (Cycle 5 capstone) ratcheted the per-tool contract matrix from 14 to **16** parametrised gates by adding C15 (`tool-yaml-version-monotonic`, frozen baseline at `backend/tests/snapshots/tool_versions_baseline.json`) and C16 (`image-coverage-completeness`, every tool_id installed by ≥1 of the 6 sandbox image profiles in `infra/sandbox/images/tool_to_package.json`).
 
 Build & run pipeline at a glance:
 
@@ -20,7 +20,7 @@ See `Backlog/dev1_md` §4 for the long-term tool roadmap and the intent behind e
 
 ### Recon (`recon`)
 
-_60 tool(s) in this phase._
+_62 tool(s) in this phase._
 
 | tool_id | category | risk_level | network_policy | requires_approval | parse_strategy | parser_status | command_template | description |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -30,9 +30,10 @@ _60 tool(s) in this phase._
 | `censys` | recon | passive | recon-passive | no | json_object | mapped | <code>sh -c censys search &#x27;services.tls.certificates.leaf_data.names:{domain}&#x27; -o {out_dir}/censys.json</code> | Censys CLI passive search for hosts with TLS certs covering the target domain... |
 | `chaos` | recon | passive | recon-passive | no | text_lines | mapped | <code>chaos -d {domain} -o {out_dir}/chaos.txt -silent</code> | ProjectDiscovery chaos passive subdomain dataset; requires CHAOS_API_KEY env.... |
 | `crt_sh` | recon | passive | recon-passive | no | json_object | mapped | <code>sh -c curl -sS --fail-with-body --max-time 60 &#x27;https://crt.sh/?q=%25.{domain}&amp;output=json&#x27; -o {out_dir}/crtsh.json</code> | Certificate Transparency lookup via crt.sh; passive subdomain enumeration wit... |
-| `curl` | recon | passive | recon-passive | no | text_lines | heartbeat | <code>curl -sS --fail-with-body --max-time 30 -i -L -o {out_dir}/curl_body.txt -D {out_dir}/curl_headers.txt {url}</code> | curl HTTP/S probe capturing response headers and body with redirect following... |
+| `curl` | recon | passive | recon-passive | no | text_lines | mapped | <code>curl -sS --fail-with-body --max-time 30 -i -L -o {out_dir}/curl_body.txt -D {out_dir}/curl_headers.txt {url}</code> | curl HTTP/S probe capturing response headers and body with redirect following... |
 | `dig` | recon | passive | recon-passive | no | text_lines | mapped | <code>dig +noall +answer +comments +nocmd {domain} ANY &gt; {out_dir}/dig.txt</code> | dig ANY-record DNS query using public resolvers for A/AAAA/MX/NS/SOA/TXT disc... |
 | `dnsrecon` | recon | passive | recon-passive | no | json_object | mapped | <code>dnsrecon -d {domain} -t std,brt,srv,axfr -j {out_dir}/dnsrecon.json</code> | dnsrecon multi-mode lookup (std/brt/srv/axfr) emitting one JSON object with d... |
+| `dnstwist` | recon | low | recon-active-tcp | no | text_lines | heartbeat | <code>sh -c dnstwist {domain} &#124; tee {out_dir}/dnstwist.txt</code> | dnstwist — DNS permutation fuzzer for typosquatting/camtrending OSINT (plan §... |
 | `dnsx` | recon | passive | recon-passive | no | json_lines | mapped | <code>dnsx -l {in_dir}/subs.txt -a -aaaa -cname -mx -ns -txt -resp -json -o {out_dir}/dnsx.json</code> | ProjectDiscovery dnsx fast DNS resolver for A/AAAA/CNAME/MX/NS/TXT records ov... |
 | `enum4linux_ng` | network | low | recon-smb | no | json_object | mapped | <code>enum4linux-ng -A -oJ {out_dir}/enum4linux.json {ip}</code> | enum4linux-ng full SMB/NetBIOS enumeration including users, groups, shares, a... |
 | `eyewitness` | recon | passive | recon-passive | no | json_object | heartbeat | <code>eyewitness -f {in_dir}/urls.txt -d {out_dir}/eyewitness --no-prompt --web</code> | EyeWitness web screenshots and HTTP report (--no-prompt --web). Backlog/dev1_... |
@@ -45,11 +46,11 @@ _60 tool(s) in this phase._
 | `gospider` | recon | low | recon-active-tcp | no | json_lines | mapped | <code>gospider -s {url} -c 10 -d 3 --js --sitemap --robots --json -o {out_dir}/gospider</code> | Gospider fast Go crawler — concurrency 10, depth 3, follows JS / sitemap.xml... |
 | `gowitness` | recon | passive | recon-passive | no | json_object | mapped | <code>gowitness file -f {in_dir}/urls.txt --destination {out_dir}/screens</code> | gowitness headless-Chrome screenshots from a URL list. Backlog/dev1_md §4.4. |
 | `graphw00f` | web_va | low | recon-active-tcp | no | json_object | heartbeat | <code>graphw00f -d -t {url} -o {out_dir}/graphw00f.json</code> | graphw00f GraphQL fingerprinter — sends 12 small introspection-friendly queri... |
-| `grpcurl_probe` | network | low | recon-active-tcp | no | text_lines | heartbeat | <code>sh -c grpcurl -plaintext {host}:{port} list &gt; {out_dir}/grpc.txt</code> | grpcurl reflection-based service enumerator — issues one `list` reflection ca... |
+| `grpcurl_probe` | network | low | recon-active-tcp | no | text_lines | mapped | <code>sh -c grpcurl -plaintext {host}:{port} list &gt; {out_dir}/grpc.txt</code> | grpcurl reflection-based service enumerator — issues one `list` reflection ca... |
 | `hakrawler` | recon | low | recon-active-tcp | no | text_lines | mapped | <code>hakrawler-wrapper -url {url} -depth 3 -subs -out {out_dir}/hakrawler.txt</code> | hakrawler subdomain + endpoint crawler; depth 3, follows subdomains. Image-si... |
 | `host` | recon | passive | recon-passive | no | text_lines | mapped | <code>host -a {domain} &gt; {out_dir}/host.txt</code> | host -a (all records) DNS lookup, equivalent to nslookup-style zone enumerati... |
 | `httpx` | recon | passive | recon-passive | no | json_lines | mapped | <code>httpx -l {in_dir}/urls.txt -json -title -tech-detect -status-code -tls-probe -favicon -jarm -o {out_dir}/httpx.json</code> | ProjectDiscovery httpx HTTP fingerprinting (status, title, tech, TLS, favicon... |
-| `ike_scan` | network | low | auth-bruteforce | no | text_lines | heartbeat | <code>sh -c ike-scan -M -A {host} &gt; {out_dir}/ike_scan.txt</code> | ike-scan — IKEv1/v2 IPsec endpoint discovery against {host} (UDP/500). -A ena... |
+| `ike_scan` | network | low | auth-bruteforce | no | text_lines | mapped | <code>sh -c ike-scan -M -A {host} &gt; {out_dir}/ike_scan.txt</code> | ike-scan — IKEv1/v2 IPsec endpoint discovery against {host} (UDP/500). -A ena... |
 | `jarm` | recon | passive | recon-passive | no | json_object | mapped | <code>jarm -i {in_dir}/urls.txt -j {out_dir}/jarm.json</code> | JARM TLS server fingerprinting from a URL list. Backlog/dev1_md §4.4. |
 | `katana` | recon | low | recon-active-tcp | no | json_lines | mapped | <code>katana -u {url} -jc -d 3 -rl 50 -jsonl -output {out_dir}/katana.jsonl</code> | ProjectDiscovery katana headless crawler — depth 3, rate-limited 50 req/s, JS... |
 | `ldapsearch` | network | low | auth-bruteforce | no | text_lines | mapped | <code>sh -c ldapsearch -x -H ldap://{host} -b {basedn} -s sub &gt; {out_dir}/ldapsearch.txt</code> | OpenLDAP ldapsearch — anonymous LDAP enumeration (-x simple bind) against {ho... |
@@ -61,17 +62,18 @@ _60 tool(s) in this phase._
 | `nmap_tcp_top` | network | low | recon-active-tcp | no | xml_nmap | mapped | <code>nmap -sS -Pn -T4 --top-ports 1000 -oX {out_dir}/nmap_tcp.xml {ip}</code> | Nmap TCP SYN scan against the 1000 most common ports; baseline service exposu... |
 | `nmap_udp` | network | low | recon-active-udp | no | xml_nmap | mapped | <code>nmap -sU --top-ports 100 -oX {out_dir}/nmap_udp.xml {ip}</code> | Nmap UDP scan across the 100 most common UDP ports; complements TCP discovery... |
 | `nmap_version` | network | low | recon-active-tcp | no | xml_nmap | mapped | <code>nmap -sV -sC -p{ports} --script=default,safe -oX {out_dir}/nmap_v.xml {ip}</code> | Nmap service-version detection plus default+safe NSE scripts on previously-di... |
-| `onesixtyone` | network | low | auth-bruteforce | no | text_lines | heartbeat | <code>sh -c onesixtyone -c {wordlist} -i {in_dir}/hosts.txt -o {out_dir}/onesixtyone.txt</code> | onesixtyone — fast SNMP community string scanner; UDP/161 sweep against the h... |
+| `onesixtyone` | network | low | auth-bruteforce | no | text_lines | mapped | <code>sh -c onesixtyone -c {wordlist} -i {in_dir}/hosts.txt -o {out_dir}/onesixtyone.txt</code> | onesixtyone — fast SNMP community string scanner; UDP/161 sweep against the h... |
 | `otx_alienvault` | recon | passive | recon-passive | no | custom | heartbeat | <code>sh -c curl -sS --fail-with-body --max-time 60 &#x27;https://otx.alienvault.com/api/v1/indicators/domain/{domain}/passive_dns&#x27; -o {out_dir}/otx.json</code> | AlienVault OTX passive DNS lookup for historical resolutions of the target do... |
 | `paramspider` | recon | passive | recon-passive | no | text_lines | mapped | <code>paramspider -d {domain} -o {out_dir}/paramspider.txt</code> | paramspider mines URL parameters from the Wayback Machine archive (passive, n... |
 | `puppeteer_screens` | browser | passive | recon-passive | no | json_object | mapped | <code>sh -c puppeteer-screens --url {url} --output {out_dir}/puppeteer</code> | Puppeteer-driven full-page screenshot + DOM snapshot of {url}. Headless Chrom... |
 | `redis_cli_probe` | network | low | auth-bruteforce | no | text_lines | mapped | <code>sh -c redis-cli -h {host} -p {port} INFO &gt; {out_dir}/redis_info.txt &amp;&amp; redis-cli -h {host} -p {port} CONFIG GET &#x27;*&#x27; &gt;&gt; {out_dir}/redis_info.txt</code> | redis-cli probe — INFO + CONFIG GET against an unauthenticated Redis instance... |
 | `rpcclient_enum` | network | low | recon-smb | no | text_lines | mapped | <code>sh -c rpcclient -U &#x27;&#x27; -N {ip} -c &#x27;enumdomusers; enumdomgroups; querydominfo&#x27; &gt; {out_dir}/rpc.txt</code> | rpcclient null-session enumeration of domain users, groups, and basic domain... |
-| `rustscan` | network | low | recon-active-tcp | no | xml_nmap | heartbeat | <code>sh -c rustscan -a {ip} --ulimit 5000 -- -sC -sV -oX {out_dir}/rustscan.xml</code> | RustScan fast port-discovery handing results to nmap -sC -sV for service fing... |
+| `rustscan` | network | low | recon-active-tcp | no | xml_nmap | mapped | <code>sh -c rustscan -a {ip} --ulimit 5000 -- -sC -sV -oX {out_dir}/rustscan.xml</code> | RustScan fast port-discovery handing results to nmap -sC -sV for service fing... |
+| `searchsploit` | recon | passive | offline-no-egress | no | text_lines | heartbeat | <code>sh -c searchsploit {domain} &#124; tee {out_dir}/searchsploit.txt</code> | searchsploit — local Exploit-DB lookup (plan §11 Exploit row): searches the b... |
 | `securitytrails` | recon | passive | recon-passive | no | custom | heartbeat | <code>sh -c curl -sS --fail-with-body --max-time 60 -H &quot;APIKEY: ${SECURITYTRAILS_API_KEY:?missing}&quot; &#x27;https://api.securitytrails.com/v1/domain/{domain}/subdomains&#x27; -o {out_dir}/securitytrails.json</code> | SecurityTrails passive subdomain lookup via the v1 REST API. Requires SECURIT... |
 | `shodan_cli` | recon | passive | recon-passive | no | csv | heartbeat | <code>sh -c shodan search --fields ip_str,port,org,hostnames hostname:{domain} &gt; {out_dir}/shodan.csv</code> | Shodan CLI passive lookup of exposed services for hostnames matching the targ... |
 | `smbmap` | network | low | recon-smb | no | text_lines | mapped | <code>sh -c smbmap -H {ip} -R -q &gt; {out_dir}/smbmap.txt</code> | smbmap recursively enumerates SMB shares and access rights using anonymous cr... |
-| `snmp_check` | auth | low | auth-bruteforce | no | text_lines | heartbeat | <code>sh -c snmp-check -c {community} {host} &gt; {out_dir}/snmp.txt</code> | snmp-check — SNMPv1/v2c walk against {host} using {community} string (default... |
+| `snmp_check` | auth | low | auth-bruteforce | no | text_lines | mapped | <code>sh -c snmp-check -c {community} {host} &gt; {out_dir}/snmp.txt</code> | snmp-check — SNMPv1/v2c walk against {host} using {community} string (default... |
 | `snmpwalk` | network | low | auth-bruteforce | no | text_lines | mapped | <code>sh -c snmpwalk -v 2c -c {community} -t 5 -r 2 {host} &gt; {out_dir}/snmpwalk.txt</code> | Net-SNMP snmpwalk — full SNMPv2c MIB walk against {host} using {community}. R... |
 | `subfinder` | recon | passive | recon-passive | no | json_object | mapped | <code>subfinder -d {domain} -all -silent -oJ -o {out_dir}/subfinder.json</code> | ProjectDiscovery subfinder passive subdomain enumeration via OSINT sources. B... |
 | `subjs` | recon | passive | recon-passive | no | text_lines | mapped | <code>subjs-wrapper -i {in_dir}/urls.txt -out {out_dir}/subjs.txt</code> | subjs extracts JavaScript file URLs referenced by the URLs in `{in_dir}/urls.... |
@@ -87,7 +89,7 @@ _60 tool(s) in this phase._
 
 ### Vulnerability analysis (`vuln_analysis`)
 
-_80 tool(s) in this phase._
+_82 tool(s) in this phase._
 
 | tool_id | category | risk_level | network_policy | requires_approval | parse_strategy | parser_status | command_template | description |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -96,16 +98,18 @@ _80 tool(s) in this phase._
 | `arjun` | web_va | low | recon-active-tcp | no | json_object | mapped | <code>arjun -u {url} -oJ {out_dir}/arjun.json -m GET,POST</code> | arjun HTTP parameter discovery via reflection / behaviour analysis. Author: s... |
 | `bandit` | misc | passive | offline-no-egress | no | json_object | mapped | <code>bandit -r {path} -f json -o {out_dir}/bandit.json -q</code> | PyCQA Bandit Python SAST — recursively analyses the Python source tree at {pa... |
 | `binwalk` | binary | low | offline-no-egress | no | text_lines | mapped | <code>sh -c binwalk -e --run-as=root --directory={out_dir}/binwalk {file} 2&gt;&amp;1 &#124; tee {out_dir}/binwalk.log</code> | Binwalk — firmware / ELF / PE blob signature scanner. -e auto-extracts every... |
+| `certipy` | auth | medium | auth-bruteforce | yes | text_lines | heartbeat | <code>sh -c certipy find -u &#x27;{user}\{domain}&#x27; -p {pass} -dc-ip {dc} &#124; tee {out_dir}/certipy_find.txt</code> | certipy-ad — ADCS enumeration (plan §11 AD row): authenticated LDAP bind ('{u... |
 | `checkov` | iac | passive | offline-no-egress | no | json_object | mapped | <code>sh -c checkov -d {path} -o json --quiet &gt; {out_dir}/checkov.json</code> | Bridgecrew Checkov IaC static analyser — scans the IaC bundle at {path} (Terr... |
 | `chrome_csp_probe` | browser | low | recon-active-tcp | no | json_object | mapped | <code>sh -c chrome-csp-probe --url {url} --output {out_dir}/csp.json</code> | Headless Chromium Content-Security-Policy probe — loads {url} and emits the m... |
-| `clairvoyance` | web_va | low | recon-active-tcp | no | json_object | heartbeat | <code>clairvoyance {url}/graphql -o {out_dir}/clairvoyance.json</code> | clairvoyance GraphQL field-suggestion oracle — reconstructs the schema (field... |
+| `clairvoyance` | web_va | low | recon-active-tcp | no | json_object | mapped | <code>clairvoyance {url}/graphql -o {out_dir}/clairvoyance.json</code> | clairvoyance GraphQL field-suggestion oracle — reconstructs the schema (field... |
 | `cloudsploit` | cloud | medium | recon-passive | yes | json_object | mapped | <code>cloudsploit scan --config {path} --json {out_dir}/cloudsploit.json</code> | Aqua CloudSploit multi-cloud posture scan — operator config bundle at {path}... |
 | `cmsmap` | web_va | low | recon-active-tcp | no | text_lines | mapped | <code>cmsmap {url} -F -o {out_dir}/cmsmap.txt</code> | CMSmap multi-CMS scanner (WordPress/Joomla/Drupal/Moodle) — force-detect mode... |
-| `commix` | web_va | high | recon-active-tcp | yes | text_lines | heartbeat | <code>commix --url {url} --batch --level 1</code> |  |
+| `commix` | web_va | high | recon-active-tcp | yes | text_lines | mapped | <code>commix --url {url} --batch --level 1</code> | commix (COMMand Injection eXploiter) — automated OS command-injection detecti... |
 | `cookie_probe` | browser | low | recon-active-tcp | no | json_object | heartbeat | <code>sh -c cookie-probe --url {url} --output {out_dir}/cookies.json</code> | Headless cookie attribute auditor — drives the {url} login / landing flow wit... |
 | `cors_probe` | browser | low | recon-active-tcp | no | json_object | heartbeat | <code>sh -c cors-probe --url {url} --output {out_dir}/cors.json</code> | CORS misconfiguration probe — fires a curated Origin-header matrix at {url} (... |
 | `dalfox` | web_va | low | recon-active-tcp | no | json_object | mapped | <code>dalfox url {url} --mining-dom --mining-dict --deep-domxss --skip-bav --no-color --format json --output {out_dir}/dalfox.json --worker 10 --timeout 10</code> | dalfox parameter-aware XSS scanner — DOM mining (--mining-dom), payload minin... |
 | `detect_secrets` | misc | passive | offline-no-egress | no | json_object | mapped | <code>sh -c detect-secrets scan {path} &gt; {out_dir}/detect-secrets.json</code> | Yelp detect-secrets entropy + plugin-based secret scanner — analyses the sour... |
+| `dirb` | web_va | low | recon-active-tcp | no | text_lines | heartbeat | <code>sh -c dirb {url} {wordlist} &#124; tee {out_dir}/dirb.txt</code> | dirb — web content/file discovery (plan §11 Web row): brute-forces paths unde... |
 | `dirsearch` | web_va | low | recon-active-tcp | no | json_object | mapped | <code>dirsearch -u {url} -e php,aspx,js,html -o {out_dir}/dirsearch.json --format json</code> | dirsearch directory / file discovery with extension fuzzing, JSON output. Aut... |
 | `dockle` | cloud | passive | recon-passive | no | json_object | mapped | <code>dockle -f json -o {out_dir}/dockle.json {image}</code> | Goodwith Dockle container best-practice checker — runs the CIS Docker Benchma... |
 | `droopescan` | web_va | low | recon-active-tcp | no | json_object | mapped | <code>droopescan scan --url {url} --enumerate a --output json --threads 8 --output-file {out_dir}/droopescan.json</code> | Droopescan multi-CMS scanner (Drupal/Joomla/SilverStripe/WordPress) — full en... |
@@ -128,7 +132,7 @@ _80 tool(s) in this phase._
 | `kics` | iac | passive | offline-no-egress | no | json_object | mapped | <code>kics scan -p {path} -o {out_dir} --report-formats json --no-progress</code> | Checkmarx KICS (Keeping Infrastructure as Code Secure) — multi-IaC scanner co... |
 | `kiterunner` | web_va | low | recon-active-tcp | no | json_object | mapped | <code>kr scan {url} -w {wordlist} -o {out_dir}/kr.json</code> | kiterunner (kr) API route discovery using Swagger / OpenAPI wordlists. Author... |
 | `kube_bench` | cloud | passive | offline-no-egress | no | json_object | mapped | <code>sh -c kube-bench --json &gt; {out_dir}/kubebench.json</code> | Aqua kube-bench CIS Kubernetes Benchmark scanner — runs the local-node assess... |
-| `kube_hunter` | cloud | medium | recon-active-tcp | yes | json_object | heartbeat | <code>sh -c kube-hunter --remote {host} --report json --log none &gt; {out_dir}/kubehunter.json</code> | Aqua kube-hunter remote Kubernetes attack-surface scanner — sends a fixed cat... |
+| `kube_hunter` | cloud | medium | recon-active-tcp | yes | json_object | mapped | <code>sh -c kube-hunter --remote {host} --report json --log none &gt; {out_dir}/kubehunter.json</code> | Aqua kube-hunter remote Kubernetes attack-surface scanner — sends a fixed cat... |
 | `kxss` | web_va | passive | recon-active-tcp | no | text_lines | mapped | <code>kxss-runner --url {url} --output {out_dir}/kxss.txt</code> | kxss reflected-XSS surface enumerator — image ships /usr/local/bin/kxss-runne... |
 | `magescan` | web_va | low | recon-active-tcp | no | text_lines | mapped | <code>magescan scan:all {url} --format=json --no-ansi --quiet</code> | MageScan Magento e-commerce security scanner — scan:all surface (version, mod... |
 | `mkcert_verify` | web_va | low | tls-handshake | no | custom | heartbeat | <code>sh -c openssl s_client -connect {host}:{port} -servername {host} -showcerts &lt;/dev/null 2&gt;/dev/null &gt; {out_dir}/chain.pem &amp;&amp; openssl verify -CApath /etc/ssl/certs {out_dir}/chain.pem &gt; {out_dir}/mkcert_verify.txt 2&gt;&amp;1</code> | Local TLS chain validation: pulls the live certificate chain via openssl s_cl... |
@@ -151,7 +155,7 @@ _80 tool(s) in this phase._
 | `skipfish` | web_va | medium | recon-active-tcp | yes | text_lines | heartbeat | <code>skipfish -o {out_dir}/skipfish -S {wordlist} -LV -m 5 -l 10 -t 10 -r 200000 {url}</code> | skipfish active web app scanner — crawls + brute-forces {url} (5 host-conn, 1... |
 | `spring_boot_actuator` | web_va | low | recon-active-tcp | no | nuclei_jsonl | mapped | <code>nuclei -target {url} -tags springboot,actuator -severity info,low,medium,high,critical -jsonl -output {out_dir}/spring_boot_actuator.jsonl -disable-update-check -no-color -rate-limit 50 -c 10 -stats</code> | Spring Boot Actuator exposure check — runs nuclei with `springboot,actuator`... |
 | `sqlmap_safe` | web_va | medium | recon-active-tcp | yes | text_lines | mapped | <code>sqlmap -u {url} --batch --level 2 --risk 1 --technique=BT --safe-url={safe} --flush-session --random-agent --timeout=30 --retries=2 --threads=2 --disable-coloring --output-dir={out_dir}/sqlmap</code> | sqlmap conservative passive sweep — boolean+time-based blind only (--techniqu... |
-| `ssl_enum_ciphers` | web_va | low | tls-handshake | no | xml_nmap | heartbeat | <code>nmap --script ssl-enum-ciphers -p {port} {host} -oX {out_dir}/ssl_ciphers.xml</code> | Nmap NSE ssl-enum-ciphers script: per-protocol cipher table with strength gra... |
+| `ssl_enum_ciphers` | web_va | low | tls-handshake | no | xml_nmap | mapped | <code>nmap --script ssl-enum-ciphers -p {port} {host} -oX {out_dir}/ssl_ciphers.xml</code> | Nmap NSE ssl-enum-ciphers script: per-protocol cipher table with strength gra... |
 | `sslscan` | web_va | low | tls-handshake | no | text_lines | mapped | <code>sslscan --xml={out_dir}/sslscan.xml {host}:{port}</code> | sslscan enumerates supported TLS/SSL ciphers and protocol versions, emitting... |
 | `sslyze` | web_va | low | tls-handshake | no | json_object | mapped | <code>sslyze --json_out {out_dir}/sslyze.json {host}:{port}</code> | sslyze structured TLS scan covering protocol support, cipher suites, certific... |
 | `ssrfmap` | web_va | medium | oast-egress | yes | text_lines | heartbeat | <code>sh -c ssrfmap -r {in_dir}/req.txt -p {params} -m readfiles,portscan -o {out_dir}/ssrfmap.txt</code> | SSRFmap — automated SSRF exploitation pipeline that walks a captured request... |
@@ -159,7 +163,7 @@ _80 tool(s) in this phase._
 | `terrascan` | iac | passive | offline-no-egress | no | json_object | mapped | <code>sh -c terrascan scan -i terraform -d {path} -o json &gt; {out_dir}/terrascan.json</code> | Tenable Terrascan IaC scanner — analyses the Terraform module tree at {path}... |
 | `testssl` | web_va | low | tls-handshake | no | json_object | mapped | <code>testssl.sh --jsonfile {out_dir}/testssl.json --severity LOW {host}:{port}</code> | testssl.sh comprehensive TLS/SSL configuration audit (ciphers, protocols, vul... |
 | `tfsec` | iac | passive | offline-no-egress | no | json_object | mapped | <code>sh -c tfsec {path} --format json --soft-fail &gt; {out_dir}/tfsec.json</code> | Aqua tfsec Terraform static analyser — scans the Terraform module tree at {pa... |
-| `tlsx` | web_va | low | tls-handshake | no | json_object | heartbeat | <code>tlsx -host {host} -port {port} -json -o {out_dir}/tlsx.json</code> | ProjectDiscovery tlsx fast TLS handshake summary (cert chain, SAN, protocol,... |
+| `tlsx` | web_va | low | tls-handshake | no | json_object | mapped | <code>tlsx -host {host} -port {port} -json -o {out_dir}/tlsx.json</code> | ProjectDiscovery tlsx fast TLS handshake summary (cert chain, SAN, protocol,... |
 | `tplmap` | web_va | high | recon-active-tcp | yes | text_lines | mapped | <code>tplmap-runner --url {url} --level 3 --os-cmd id --output {out_dir}/tplmap.txt</code> | tplmap SSTI probe — /usr/local/bin/tplmap-runner wraps upstream tplmap.py (in... |
 | `trivy_fs` | cloud | passive | recon-passive | no | json_object | mapped | <code>trivy fs --format json -o {out_dir}/trivy_fs.json --scanners vuln,config,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --no-progress --quiet {path}</code> | Aqua Trivy filesystem scanner — sweeps the source tree mounted at {path} (und... |
 | `trivy_image` | cloud | passive | recon-passive | no | json_object | mapped | <code>trivy image --format json -o {out_dir}/trivy.json --scanners vuln,config,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --no-progress --quiet {image}</code> | Aqua Trivy container image scanner — pulls {image} from the registry and scan... |
@@ -174,7 +178,7 @@ _80 tool(s) in this phase._
 
 ### Exploitation (`exploitation`)
 
-_14 tool(s) in this phase._
+_17 tool(s) in this phase._
 
 | tool_id | category | risk_level | network_policy | requires_approval | parse_strategy | parser_status | command_template | description |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -182,8 +186,11 @@ _14 tool(s) in this phase._
 | `crackmapexec` | auth | high | auth-bruteforce | yes | text_lines | mapped | <code>sh -c crackmapexec smb {host} -u {user} -p {pass} --shares &gt; {out_dir}/cme.txt</code> | CrackMapExec (CME) — Active Directory / SMB credential validator + share enum... |
 | `hydra` | auth | high | auth-bruteforce | yes | text_lines | mapped | <code>sh -c hydra -L {in_dir}/users.txt -P {in_dir}/pass.txt -t 4 -I -f -o {out_dir}/hydra.txt {target_proto}://{host}:{port}</code> | THC-Hydra credential bruteforce against {target_proto}://{host}:{port}. APPRO... |
 | `impacket_examples` | auth | high | auth-bruteforce | yes | text_lines | heartbeat | <code>sh -c GetUserSPNs.py {domain}/{user}:{pass} -dc-ip {dc} -request -outputfile {out_dir}/spns.txt</code> | Impacket GetUserSPNs.py — Kerberoasting service-principal enumeration that re... |
+| `impacket_getnpusers` | auth | high | auth-bruteforce | yes | text_lines | heartbeat | <code>sh -c impacket-GetNPUsers {domain}/ -dc-ip {dc} -no-pass -request -outputfile {out_dir}/asrep.txt</code> | Impacket GetNPUsers — AS-REP roasting (§11 Tools v2): UNAUTHENTICATED enumera... |
+| `impacket_getuserspns` | auth | high | auth-bruteforce | yes | text_lines | heartbeat | <code>sh -c impacket-GetUserSPNs -d {domain} -u {user} -p {pass} -dc-ip {dc} -request -outputfile {out_dir}/spns.txt</code> | Impacket GetUserSPNs — Kerberoasting (§11): authenticated SPN enumeration req... |
 | `kerbrute` | auth | high | auth-bruteforce | yes | text_lines | mapped | <code>sh -c kerbrute userenum --dc {dc} -d {domain} {in_dir}/users.txt -o {out_dir}/kerbrute.txt</code> | Kerbrute — Kerberos username enumeration via AS-REQ pre-auth probe (no lockou... |
 | `medusa` | auth | high | auth-bruteforce | yes | text_lines | mapped | <code>sh -c medusa -h {host} -U {in_dir}/u.txt -P {in_dir}/p.txt -M {mod} -O {out_dir}/medusa.txt</code> | Medusa parallel credential bruteforcer driven by the per-protocol module {mod... |
+| `msfvenom` | misc | passive | offline-no-egress | no | text_lines | heartbeat | <code>msfvenom -p linux/x64/meterpreter/reverse_tcp LHOST={host} LPORT={port} -f elf -o {out_dir}/msf_payload.elf</code> | msfvenom — standalone payload generator (plan §11 Exploit row): default comma... |
 | `ncrack` | auth | high | auth-bruteforce | yes | text_lines | mapped | <code>sh -c ncrack -U {in_dir}/u.txt -P {in_dir}/p.txt -oN {out_dir}/ncrack.txt {host}:{port}</code> | Ncrack high-speed network auth cracker (Nmap-family, supports SSH/RDP/FTP/Tel... |
 | `ntlmrelayx` | network | high | auth-bruteforce | yes | text_lines | mapped | <code>sh -c ntlmrelayx.py -t smb://{host} -smb2support -of {out_dir}/relay 2&gt;&amp;1 &#124; tee {out_dir}/relay.log</code> | Impacket ntlmrelayx.py — NTLM authentication relay against {host} (SMBv2). AP... |
 | `pacu` | cloud | high | recon-passive | yes | text_lines | heartbeat | <code>pacu --session {s} --module {module}</code> | Pacu AWS exploitation framework — runs {module} (e.g. iam__enum_permissions)... |
@@ -232,31 +239,31 @@ Snapshot of the catalog scope shipped through ARG-019 (Backlog/dev1_md §4.1–�
 
 | Phase | Shipped | Expected (current scope) | Gap |
 | --- | ---: | ---: | ---: |
-| `recon` | 60 | 56 | -4 |
-| `vuln_analysis` | 80 | 79 | -1 |
-| `exploitation` | 14 | 14 | 0 |
+| `recon` | 62 | 56 | -6 |
+| `vuln_analysis` | 82 | 79 | -3 |
+| `exploitation` | 17 | 14 | -3 |
 | `post_exploitation` | 8 | 8 | 0 |
-| **Total** | **162** | **157** | **-5** |
+| **Total** | **169** | **157** | **-12** |
 
 ## Image coverage
 
-**Built: 157 (96.9%), Pending: 5 (3.1%)** — snapshot at ARG-058 close (cycle 6: dual-listed YAML migration).
+**Built: 164 (97.0%), Pending: 5 (3.0%)** — snapshot at ARG-058 close (cycle 6: dual-listed YAML migration).
 
 Per :attr:`ToolDescriptor.image`, the sandbox materialises one image profile per ``sandbox/images/<name>/Dockerfile``. A descriptor may reference a profile that has not yet been materialised — those rows show ``Dockerfile = no`` and form the operator-visible to-do list for the next image batch. ARG-048 delivered the missing ``argus-kali-recon`` (Backlog §4.1 passive + §4.2 active recon) and ``argus-kali-network`` (Backlog §4.17 protocol exploitation: SNMP/LDAP/SMB/IKE/impacket) profiles, lifting the built-image count from 4 to 6. ARG-058 then moved the 16 dual-listed network-protocol tools (``bloodhound_python``, ``crackmapexec``, ``evil_winrm``, ``ike_scan``, ``impacket_examples``, ``impacket_secretsdump``, ``kerbrute``, ``ldapsearch``, ``mongodb_probe``, ``ntlmrelayx``, ``onesixtyone``, ``redis_cli_probe``, ``responder``, ``smbclient``, ``snmp_check``, ``snmpwalk``) off ``argus-kali-web`` (91 → 75) into ``argus-kali-network`` (0 → 16), eliminating the dual-listing without touching descriptor count.
 
 | image | Dockerfile | tool_count | share |
 | --- | :---: | ---: | ---: |
-| `argus-kali-web:latest` | yes | 77 | 47.53% |
-| `argus-kali-recon:latest` | yes | 32 | 19.75% |
-| `argus-kali-cloud:latest` | yes | 26 | 16.05% |
-| `argus-kali-network:latest` | yes | 16 | 9.88% |
-| `argus-kali-browser:latest` | yes | 6 | 3.70% |
-| `argus-kali-binary:latest` | no | 5 | 3.09% |
-| **Total** | — | **162** | **100.00%** |
+| `argus-kali-web:latest` | yes | 78 | 46.15% |
+| `argus-kali-recon:latest` | yes | 34 | 20.12% |
+| `argus-kali-cloud:latest` | yes | 26 | 15.38% |
+| `argus-kali-network:latest` | yes | 20 | 11.83% |
+| `argus-kali-browser:latest` | yes | 6 | 3.55% |
+| `argus-kali-binary:latest` | no | 5 | 2.96% |
+| **Total** | — | **169** | **100.00%** |
 
 ## Parser coverage
 
-**Mapped: 126 (77.8%), Heartbeat: 36 (22.2%)** — snapshot at ARG-040 close (cycle 4 capstone).
+**Mapped: 137 (81.1%), Heartbeat: 32 (18.9%)** — snapshot at ARG-040 close (cycle 4 capstone).
 
 Per descriptor, ``dispatch_parse`` follows exactly one of three deterministic paths (ARG-020, cycle 2 capstone).  No tool is allowed to silently produce zero findings: an unmapped tool always yields a single ``FindingCategory.INFO`` heartbeat tagged ``ARGUS-HEARTBEAT`` plus a structured ``parsers.dispatch.*`` warning.
 
@@ -268,10 +275,10 @@ Per descriptor, ``dispatch_parse`` follows exactly one of three deterministic pa
 
 | Status | Count | Share |
 | --- | ---: | ---: |
-| **`mapped`** | 126 | 77.78% |
-| **`heartbeat`** | 36 | 22.22% |
+| **`mapped`** | 137 | 81.07% |
+| **`heartbeat`** | 32 | 18.93% |
 | **`binary_blob`** | 0 | 0.00% |
-| **Total** | **162** | **100.00%** |
+| **Total** | **169** | **100.00%** |
 
 ### Parser coverage by category
 
@@ -279,27 +286,27 @@ Per :class:`ToolCategory` breakdown (ARG-030).  The `coverage` column is `mapped
 
 | Category | mapped | heartbeat | binary_blob | total | coverage |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `recon` | 29 | 10 | 0 | 39 | 74.36% |
-| `web_va` | 38 | 11 | 0 | 49 | 77.55% |
-| `cloud` | 8 | 3 | 0 | 11 | 72.73% |
+| `recon` | 30 | 11 | 0 | 41 | 73.17% |
+| `web_va` | 42 | 8 | 0 | 50 | 84.00% |
+| `cloud` | 9 | 2 | 0 | 11 | 81.82% |
 | `iac` | 4 | 0 | 0 | 4 | 100.00% |
-| `network` | 19 | 4 | 0 | 23 | 82.61% |
-| `auth` | 9 | 2 | 0 | 11 | 81.82% |
+| `network` | 23 | 0 | 0 | 23 | 100.00% |
+| `auth` | 10 | 4 | 0 | 14 | 71.43% |
 | `binary` | 5 | 0 | 0 | 5 | 100.00% |
 | `browser` | 4 | 2 | 0 | 6 | 66.67% |
 | `oast` | 2 | 2 | 0 | 4 | 50.00% |
-| `misc` | 8 | 2 | 0 | 10 | 80.00% |
-| **Total** | **126** | **36** | **0** | **162** | **77.78%** |
+| `misc` | 8 | 3 | 0 | 11 | 72.73% |
+| **Total** | **137** | **32** | **0** | **169** | **81.07%** |
 
 ### Per-phase breakdown
 
 | Phase | mapped | heartbeat | binary_blob | total |
 | --- | ---: | ---: | ---: | ---: |
-| `recon` | 44 | 16 | 0 | 60 |
-| `vuln_analysis` | 65 | 15 | 0 | 80 |
-| `exploitation` | 11 | 3 | 0 | 14 |
+| `recon` | 50 | 12 | 0 | 62 |
+| `vuln_analysis` | 70 | 12 | 0 | 82 |
+| `exploitation` | 11 | 6 | 0 | 17 |
 | `post_exploitation` | 6 | 2 | 0 | 8 |
-| **Total** | **126** | **36** | **0** | **162** |
+| **Total** | **137** | **32** | **0** | **169** |
 
 ## Related modules
 

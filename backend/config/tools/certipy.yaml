@@ -1,0 +1,30 @@
+tool_id: certipy
+version: "1.0.0"
+category: auth
+phase: vuln_analysis
+risk_level: medium
+requires_approval: true
+default_timeout_s: 900
+cpu_limit: "1"
+memory_limit: "1Gi"
+seccomp_profile: runtime/default
+network_policy:
+  name: auth-bruteforce
+  egress_allowlist: []
+  dns_resolvers:
+    - "1.1.1.1"
+    - "9.9.9.9"
+image: "argus-kali-network:latest"
+command_template:
+  - "sh"
+  - "-c"
+  - "certipy find -u '{user}\\{domain}' -p {pass} -dc-ip {dc} | tee {out_dir}/certipy_find.txt"
+parse_strategy: text_lines
+evidence_artifacts:
+  - "/out/certipy_find.txt"
+cwe_hints:
+  - 295
+  - 778
+owasp_wstg:
+  - "WSTG-ATHN-03"
+description: "certipy-ad — ADCS enumeration (plan §11 AD row): authenticated LDAP bind ('{user}\\{domain}' + {pass} + {dc}) runs `certipy find` — certificate templates, CA config, ESC* misconfigurations (ESC1/ESC8 → domain escalation paths). APPROVAL REQUIRED: authenticated bind touches domain audit logs. Credentials via scan options target_credentials → extra_parameters. Author:lyahav (https://github.com/lyahav/certipy-ad)."

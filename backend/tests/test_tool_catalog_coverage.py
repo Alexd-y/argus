@@ -262,9 +262,14 @@ _APPROVAL_RISK_FLOOR: Final[RiskLevel] = RiskLevel.MEDIUM
 # ssl_enum_ciphers, onesixtyone, snmp_check, ike_scan, grpcurl_probe,
 # clairvoyance) moved the split from 130/32 to 137/25.  Total
 # descriptors stay at 162, binary_blob 0.  See `_ARG050_NEWLY_MAPPED`.
+#
+# §11 Tools v2 note: 7 catalog additions (impacket_getuserspns,
+# impacket_getnpusers, certipy, dirb, dnstwist, msfvenom, searchsploit)
+# ship without dedicated parsers (text_lines tee-artifact convention) —
+# heartbeat 25→32, mapped stays 137, total 169, binary_blob 0.
 # ---------------------------------------------------------------------------
 MAPPED_PARSER_COUNT: Final[int] = 137
-HEARTBEAT_PARSER_COUNT: Final[int] = 25
+HEARTBEAT_PARSER_COUNT: Final[int] = 32
 
 
 # ---------------------------------------------------------------------------

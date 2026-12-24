@@ -216,6 +216,16 @@ EXPECTED_TOOL_IDS: Final[tuple[str, ...]] = (
     "chrome_csp_probe",
     "cors_probe",
     "cookie_probe",
+    # §11 Tools v2 — F1 kerberoast fix (GetUserSPNs/GetNPUsers) + F4 catalog
+    # completion for E2e/F0 image binaries (searchsploit, dnstwist, certipy,
+    # dirb, msfvenom). Signed catalog re-keyed 84ac1c7e068ed43b.
+    "impacket_getuserspns",
+    "impacket_getnpusers",
+    "certipy",
+    "dirb",
+    "dnstwist",
+    "msfvenom",
+    "searchsploit",
 )
 
 
@@ -242,14 +252,15 @@ def test_expected_count_matches_current_scope() -> None:
     """Current scope ships
     20 + 12 + 6 + 10 + 10 + 8 + 8 + 7 + 6 + 1 + 5 + 6 + 11 + 5
     + 7 + 12 + 8 + 10 + 5 + 5 = 162 YAMLs
+    + 2 (§11 F1 kerberoast fix) + 5 (§11 F4 catalog completion) = 169 YAMLs
     (ARG-003 + ARG-011..ARG-017 + cycle-2 reviewer restorations
     ``cloud_metadata_check`` (Backlog §4.11) and ``gobuster_auth``
     (Backlog §4.12) + ARG-018 §4.14 / §4.15 / §4.16 + ARG-019 §4.17 /
     §4.18 / §4.19 + P0-T1 additions ``dig`` / ``host`` / ``whois``
     (§4.1), ``curl`` (§4.4), ``commix`` (§4.9b command injection)).
     """
-    assert len(EXPECTED_TOOL_IDS) == 162
-    assert len(set(EXPECTED_TOOL_IDS)) == 162  # no duplicates in the inventory
+    assert len(EXPECTED_TOOL_IDS) == 169
+    assert len(set(EXPECTED_TOOL_IDS)) == 169  # no duplicates in the inventory
 
 
 def test_every_expected_yaml_exists(catalog_dir: Path) -> None:
@@ -312,7 +323,11 @@ def test_descriptor_description_present_and_references_backlog(
     descriptor = ToolDescriptor(**payload)
     assert descriptor.description, f"{tool_id} description is empty"
     assert len(descriptor.description) <= 500
-    assert "§4." in descriptor.description, f"{tool_id} description must reference Backlog §4.x"
+    # §11 Tools v2 entries reference "plan §11" (deployment-plan backlog)
+    # instead of Backlog/dev1_md §4.x — both are accepted references.
+    assert "§4." in descriptor.description or "§11" in descriptor.description, (
+        f"{tool_id} description must reference Backlog §4.x or plan §11"
+    )
 
 
 @pytest.mark.parametrize("tool_id", EXPECTED_TOOL_IDS)

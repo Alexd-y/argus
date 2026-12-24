@@ -1,0 +1,30 @@
+tool_id: dirb
+version: "1.0.0"
+category: web_va
+phase: vuln_analysis
+risk_level: low
+requires_approval: false
+default_timeout_s: 600
+cpu_limit: "2"
+memory_limit: "2Gi"
+seccomp_profile: runtime/default
+network_policy:
+  name: recon-active-tcp
+  egress_allowlist: []
+  dns_resolvers:
+    - "1.1.1.1"
+    - "9.9.9.9"
+image: "argus-kali-web:latest"
+command_template:
+  - "sh"
+  - "-c"
+  - "dirb {url} {wordlist} | tee {out_dir}/dirb.txt"
+parse_strategy: text_lines
+evidence_artifacts:
+  - "/out/dirb.txt"
+cwe_hints:
+  - 200
+owasp_wstg:
+  - "WSTG-CONFIG-04"
+  - "WSTG-CONFIG-06"
+description: "dirb — web content/file discovery (plan §11 Web row): brute-forces paths under {url} against {wordlist} (strict /wordlists/ prefix — E2e mount), reports found resources with status codes. Active HTTP traffic to target; pairs with ffuf_dir/gobuster_dir. Author: dirb project (https://github.com/dirb/dirb)."

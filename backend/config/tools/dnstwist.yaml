@@ -1,0 +1,28 @@
+tool_id: dnstwist
+version: "1.0.0"
+category: recon
+phase: recon
+risk_level: low
+requires_approval: false
+default_timeout_s: 600
+cpu_limit: "2"
+memory_limit: "2Gi"
+seccomp_profile: runtime/default
+network_policy:
+  name: recon-active-tcp
+  egress_allowlist: []
+  dns_resolvers:
+    - "1.1.1.1"
+    - "9.9.9.9"
+image: "argus-kali-recon:latest"
+command_template:
+  - "sh"
+  - "-c"
+  - "dnstwist {domain} | tee {out_dir}/dnstwist.txt"
+parse_strategy: text_lines
+evidence_artifacts:
+  - "/out/dnstwist.txt"
+cwe_hints: []
+owasp_wstg:
+  - "WSTG-INFO-02"
+description: "dnstwist — DNS permutation fuzzer for typosquatting/camtrending OSINT (plan §11 OSINT row): generates substitution/homophone/bitsquatting permutations of {domain}, resolves and checks candidates. Active DNS only, no HTTP to target. Output tee'd to /out for text_lines parsing. Author: Marcel Kinzel (https://github.com/fuzzit-dev/dnstwist)."

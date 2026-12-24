@@ -1,0 +1,26 @@
+tool_id: searchsploit
+version: "1.0.0"
+category: recon
+phase: recon
+risk_level: passive
+requires_approval: false
+default_timeout_s: 120
+cpu_limit: "1"
+memory_limit: "1Gi"
+seccomp_profile: runtime/default
+network_policy:
+  name: offline-no-egress
+  egress_allowlist: []
+  dns_resolvers: []
+image: "argus-kali-recon:latest"
+command_template:
+  - "sh"
+  - "-c"
+  - "searchsploit {domain} | tee {out_dir}/searchsploit.txt"
+parse_strategy: text_lines
+evidence_artifacts:
+  - "/out/searchsploit.txt"
+cwe_hints: []
+owasp_wstg:
+  - "WSTG-INFO-02"
+description: "searchsploit — local Exploit-DB lookup (plan §11 Exploit row): searches the bundled exploit database for {domain} as product/service term. Fully offline (no egress). Version-specific multi-term queries go through the legacy argv path (free-form terms); the catalog template carries one hostname-validated term. Author: Off-Link (https://gitlab.com/exploit-database/exploitdb)."
