@@ -11,8 +11,12 @@ pipeline runs. Every mutation is:
   the orchestrator gives the validator step.
 * **Conservative** — mutations must not increase risk class. They may
   rewrite case, insert SQL/HTML comments, swap whitespace runs, or
-  substitute homoglyphs; they must never inject new commands, new shell
-  metacharacters, or new payload bodies.
+  substitute homoglyphs; they must never inject new commands or new
+  payload bodies. The §8.2 WAF-bypass additions (``ifs_replace``,
+  ``double_url_encode``, ``overlong_utf8``) substitute whitespace and
+  encoding representations only — ``$IFS$9`` replaces whitespace
+  semantics without adding a command, and the encoding variants add no
+  new characters beyond percent signs, hex digits, and UTF-8 bytes.
 
 Rule names live in :data:`MUTATION_NAMES` and are referenced by the
 ``MutationRule.name`` field of every payload-family YAML. Unknown rule
@@ -27,6 +31,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Protocol, runtime_checkable
+from urllib.parse import quote
 
 
 class UnknownMutationError(KeyError):
@@ -194,12 +199,72 @@ def mutate_length_pad(payload: str, ctx: MutationContext) -> str:
     return f"{payload}-- {' ' * pad_len}"
 
 
+def mutate_ifs_replace(payload: str, ctx: MutationContext) -> str:
+    """Replace whitespace runs with ``$IFS$9`` (CMDi WAF bypass, §8.2).
+
+    A whitespace *substitute*, not a new command: the shell splits words on
+    the internal field separator, so execution semantics are preserved and
+    the risk class is unchanged (same contract as ``whitespace_alt``).
+    Fully deterministic — every run is replaced, no PRNG involved.
+    """
+    if not payload:
+        return payload
+    del ctx
+    return re.sub(r"\s+", "$IFS$9", payload)
+
+
+def mutate_double_url_encode(payload: str, ctx: MutationContext) -> str:
+    """Percent-encode the payload twice (WAF filter bypass, §8.2).
+
+    The first pass encodes the raw payload; the second pass encodes the
+    resulting ``%XX`` sequences again. Targets that decode twice (or WAFs
+    that inspect only the first decoding layer) reconstruct the original.
+    Pure encoding — adds no characters beyond ``%`` and hex digits.
+    """
+    if not payload:
+        return payload
+    del ctx
+    return quote(quote(payload, safe=""), safe="")
+
+
+def mutate_overlong_utf8(payload: str, ctx: MutationContext) -> str:
+    """Render characters as overlong UTF-8 byte sequences (§8.2).
+
+    ASCII becomes its two-byte overlong form (the classic ``%c0%af`` slash
+    bypass); U+0080–U+07FF becomes the three-byte overlong form; everything
+    else passes through canonically encoded. Byte-comparing WAF filters miss
+    the canonical form while UTF-8-tolerant servers still decode it. The
+    result is latin-1-decoded so the raw bytes survive str transport.
+    """
+    if not payload:
+        return payload
+    del ctx
+    out = bytearray()
+    for ch in payload:
+        cp = ord(ch)
+        if cp < 0x80:
+            out.append(0xC0 | (cp >> 6))
+            out.append(0x80 | (cp & 0x3F))
+        elif cp <= 0x7FF:
+            out.append(0xE0 | (cp >> 12))
+            out.append(0x80 | ((cp >> 6) & 0x3F))
+            out.append(0x80 | (cp & 0x3F))
+        else:
+            out.extend(ch.encode("utf-8"))
+    return bytes(out).decode("latin-1")
+
+
 _MUTATIONS: Final[Mapping[str, _MutationFn]] = {
     "case_flip": mutate_case_flip,
     "comment_injection": mutate_comment_injection,
     "whitespace_alt": mutate_whitespace_alt,
     "unicode_homoglyph": mutate_unicode_homoglyph,
     "length_pad": mutate_length_pad,
+    # §8.2 WAF-bypass transformations (additive — no catalog YAML references
+    # them yet; profiles in src.payloads.waf_bypass consume them by name).
+    "ifs_replace": mutate_ifs_replace,
+    "double_url_encode": mutate_double_url_encode,
+    "overlong_utf8": mutate_overlong_utf8,
 }
 
 

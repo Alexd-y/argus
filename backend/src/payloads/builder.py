@@ -341,7 +341,9 @@ class PayloadBuilder:
            family actually declares it (an unknown pin is ignored, never
            raised).
         3. Otherwise, if a context is supplied, its ``sink_type`` selects the
-           best pipeline the family actually declares (never an unknown one).
+           best pipeline the family actually declares (never an unknown one);
+           a ``waf_brand`` on the context prepends the §8.2 WAF-bypass
+           preference list (still never an unknown pipeline).
         4. Otherwise ``None`` → the family default (first-declared) pipeline.
         """
         if request.encoding_pipeline is not None:
@@ -351,7 +353,11 @@ class PayloadBuilder:
             ctx_pipeline = request.context.encoding_pipeline
             if ctx_pipeline is not None and ctx_pipeline in available:
                 return ctx_pipeline
-            return select_encoding_pipeline(available, request.context.sink_type)
+            return select_encoding_pipeline(
+                available,
+                request.context.sink_type,
+                waf_brand=request.context.waf_brand,
+            )
         return None
 
     @staticmethod

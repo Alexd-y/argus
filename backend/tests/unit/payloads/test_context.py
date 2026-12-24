@@ -133,3 +133,40 @@ class TestToParameters:
 def test_default_oast_placeholder_is_non_resolving() -> None:
     # RFC 6761 reserves .invalid; it must never resolve so payloads stay inert.
     assert DEFAULT_OAST_PLACEHOLDER.endswith(".invalid")
+
+
+# ---------------------------------------------------------------------------
+# §8.2 WAF-bypass pipeline preference
+# ---------------------------------------------------------------------------
+
+
+def test_waf_brand_prefers_declared_waf_pipeline() -> None:
+    available = ["identity", "url_only", "url_double"]
+    assert (
+        select_encoding_pipeline(available, SinkType.PATH, waf_brand="mod_security")
+        == "url_double"
+    )
+
+
+def test_without_waf_brand_sink_priority_unchanged() -> None:
+    available = ["identity", "url_only", "url_double"]
+    assert select_encoding_pipeline(available, SinkType.PATH) == "url_only"
+    assert select_encoding_pipeline(available, SinkType.PATH, waf_brand=None) == "url_only"
+
+
+def test_waf_pipeline_undeclared_is_never_invented() -> None:
+    # The family declares none of the WAF-preference names → sink priority rules.
+    available = ["identity", "url_only"]
+    assert select_encoding_pipeline(available, SinkType.PATH, waf_brand="cloudflare") == "url_only"
+
+
+def test_html_sink_waf_preference() -> None:
+    available = ["identity", "html_entity", "unicode_only"]
+    # WAF preference (url_double, unicode_only, html_entity): url_double is
+    # undeclared, so unicode_only wins over the sink default.
+    assert (
+        select_encoding_pipeline(available, SinkType.HTML, waf_brand="mod_security")
+        == "unicode_only"
+    )
+    # Without a fingerprint the sink default (html_entity) applies.
+    assert select_encoding_pipeline(available, SinkType.HTML) == "html_entity"

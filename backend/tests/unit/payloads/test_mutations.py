@@ -18,7 +18,10 @@ from src.payloads.mutations import (
     get_mutation,
     mutate_case_flip,
     mutate_comment_injection,
+    mutate_double_url_encode,
+    mutate_ifs_replace,
     mutate_length_pad,
+    mutate_overlong_utf8,
     mutate_unicode_homoglyph,
     mutate_whitespace_alt,
 )
@@ -55,6 +58,9 @@ def test_mutation_registry_contains_expected_rules() -> None:
                 "whitespace_alt",
                 "unicode_homoglyph",
                 "length_pad",
+                "ifs_replace",
+                "double_url_encode",
+                "overlong_utf8",
             }
         )
         == MUTATION_NAMES
@@ -300,3 +306,56 @@ def test_apply_mutations_accepts_pydantic_mutation_rule() -> None:
     result = apply_mutations("Hello World", [rule], _ctx(seed=1))
     assert result.transforms_applied == ("case_flip[0]", "case_flip[1]")
     assert result.payload.lower() == "hello world"
+
+
+# ---------------------------------------------------------------------------
+# §8.2 WAF-bypass mutations
+# ---------------------------------------------------------------------------
+
+
+def test_ifs_replace_deterministic_substitutes_whitespace() -> None:
+    payload = "cat /etc/passwd"
+    first = mutate_ifs_replace(payload, _ctx(seed=3))
+    assert first == mutate_ifs_replace(payload, _ctx(seed=3))
+    assert "$IFS$9" in first
+    assert " " not in first
+
+
+def test_ifs_replace_without_whitespace_is_identity() -> None:
+    assert mutate_ifs_replace("abc", _ctx(seed=1)) == "abc"
+    assert mutate_ifs_replace("", _ctx(seed=1)) == ""
+
+
+def test_double_url_encode_encodes_twice() -> None:
+    # "'" → %27 → %2527: two encoding layers inside ONE call.
+    assert mutate_double_url_encode("a'b", _ctx(seed=1)) == "a%2527b"
+    # Space → %20 → %2520.
+    assert mutate_double_url_encode("a b", _ctx(seed=1)) == "a%2520b"
+
+
+def test_double_url_encode_without_whitespace_is_identity() -> None:
+    assert mutate_double_url_encode("abc", _ctx(seed=1)) == "abc"
+
+
+def test_overlong_utf8_slash_renders_c0_af() -> None:
+    # The classic %c0%af slash bypass: ASCII "/" as 2-byte overlong UTF-8.
+    out = mutate_overlong_utf8("/", _ctx(seed=1))
+    assert out.encode("latin-1") == b"\xc0\xaf"
+
+
+def test_overlong_utf8_latin1_char_renders_3byte_overlong() -> None:
+    out = mutate_overlong_utf8("é", _ctx(seed=1))  # U+00E9
+    raw = out.encode("latin-1")
+    assert raw == b"\xe0\x83\xa9"  # 3-byte overlong form of U+00E9
+
+
+def test_overlong_utf8_is_deterministic() -> None:
+    payload = "select 1"
+    assert (
+        mutate_overlong_utf8(payload, _ctx(seed=9))
+        == mutate_overlong_utf8(payload, _ctx(seed=9))
+    )
+
+
+def test_new_waf_mutations_registered_in_names() -> None:
+    assert {"ifs_replace", "double_url_encode", "overlong_utf8"} <= set(MUTATION_NAMES)

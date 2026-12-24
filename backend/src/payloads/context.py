@@ -50,6 +50,12 @@ class SinkType(StrEnum):
     GENERIC = "generic"
 
 
+# §8.2 WAF-bypass preference: when a WAF fingerprint is present, encoding
+# layers that defeat naive WAF inspection are tried BEFORE the sink default.
+# Only pipeline names that can legitimately exist in the signed catalog
+# appear here (currently: url_double declared by lfi_rfi family).
+_WAF_PIPELINE_PRIORITY: Final[tuple[str, ...]] = ("url_double", "unicode_only", "html_entity")
+
 # Ordered encoding-pipeline preferences per sink type. The builder walks the
 # tuple and selects the first name the target family declares; if none match it
 # falls back to the family default (its first-declared pipeline, always
@@ -85,7 +91,12 @@ DEFAULT_OAST_PLACEHOLDER: Final[str] = "oast.invalid"
 _DEFAULT_IDOR_BASE: Final[int] = 100_000
 
 
-def select_encoding_pipeline(available: Iterable[str], sink_type: SinkType) -> str | None:
+def select_encoding_pipeline(
+    available: Iterable[str],
+    sink_type: SinkType,
+    *,
+    waf_brand: str | None = None,
+) -> str | None:
     """Return the best declared pipeline name for ``sink_type``.
 
     ``available`` is the set of pipeline names the target family declares.
@@ -93,9 +104,17 @@ def select_encoding_pipeline(available: Iterable[str], sink_type: SinkType) -> s
     the builder to keep its default (first-declared) pipeline. The return value
     is therefore always either ``None`` or a name present in ``available`` — the
     function never invents a pipeline the family lacks.
+
+    When ``waf_brand`` is set (§8.2), the WAF-bypass preference list
+    (:data:`_WAF_PIPELINE_PRIORITY`) is prepended: stronger encoding layers
+    are tried first, still only among pipelines the family declares.
     """
     names = set(available)
-    for candidate in _SINK_PIPELINE_PRIORITY.get(sink_type, ("identity",)):
+    candidates: tuple[str, ...] = ()
+    if waf_brand:
+        candidates += _WAF_PIPELINE_PRIORITY
+    candidates += _SINK_PIPELINE_PRIORITY.get(sink_type, ("identity",))
+    for candidate in candidates:
         if candidate in names:
             return candidate
     return None
@@ -125,6 +144,11 @@ class PayloadContext(BaseModel):
     oast_host: StrictStr | None = Field(default=None, max_length=256)
     baseline_id: StrictStr | None = Field(default=None, max_length=128)
     target_domain: StrictStr | None = Field(default=None, max_length=256)
+    # WAF fingerprint canonical slug (plan §8.2) — executor-side routing
+    # metadata ONLY; never projected into template parameters (like
+    # auth_context). Drives WAF-aware encoding-pipeline selection in the
+    # builder and bypass-variant planning in the executor.
+    waf_brand: StrictStr | None = Field(default=None, max_length=64)
     # Session tokens / cookies for authenticated probing. Executor-side metadata
     # ONLY — never projected into template parameters (secret-leak guard).
     auth_context: dict[StrictStr, StrictStr] | None = Field(default=None)
