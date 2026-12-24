@@ -61,9 +61,9 @@ class ModeContext(BaseModel):
 
 
 def parse_execution_mode(raw: str | ExecutionMode | None) -> ExecutionMode:
-    """Parse mode string; default production; reject unknown values."""
+    """Parse mode string; default lab_unrestricted (§5.12); reject unknown values."""
     if raw is None or raw == "":
-        return ExecutionMode.PRODUCTION
+        return ExecutionMode.LAB_UNRESTRICTED
     if isinstance(raw, ExecutionMode):
         return raw
     normalized = str(raw).strip().lower()

@@ -268,7 +268,8 @@ class ScanCreateRequest(BaseModel):
         default=None,
         description=(
             "Legacy immutable execution profile (deprecated when scan_profile is set). "
-            "Omit for production. Distinct from scan_mode / options.scanType (depth)."
+            "Omit for lab_unrestricted (§5.12 default). Distinct from scan_mode / "
+            "options.scanType (depth)."
         ),
     )
     engagement_id: str | None = Field(

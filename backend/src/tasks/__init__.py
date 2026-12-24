@@ -14,7 +14,6 @@ from src.db.session import create_task_engine_and_session, set_session_tenant
 from src.orchestration.distributed_lease import LeaseContendedError
 from src.orchestration.state_machine import (
     ExploitationApprovalRequiredError,
-    LabLeaseRequiredError,
     run_scan_state_machine,
 )
 from src.policy.scan_queue import notify_scan_finished
@@ -207,21 +206,6 @@ def scan_phase_task(
                             "scan_id": scan_id,
                             "error": "pool_contended",
                         }
-                except LabLeaseRequiredError as lease_exc:
-                    logger.error(
-                        "lab_lease_required",
-                        extra={
-                            "event": "lab_lease_required",
-                            "scan_id": scan_id,
-                            "reason": str(lease_exc),
-                        },
-                    )
-                    await notify_scan_finished(tenant_id)
-                    return {
-                        "status": "failed",
-                        "scan_id": scan_id,
-                        "error": "lab_lease_required",
-                    }
                 except Exception as exc:
                     if _is_transient_error(exc) and _quick_retry_allowed(
                         options if isinstance(options, dict) else {},

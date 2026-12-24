@@ -157,7 +157,8 @@ def test_create_scan_legacy_post_without_execution_mode_still_works(
     uuid.UUID(body["scan_id"])
     created = _added_scans(session)
     assert len(created) == 1
-    assert created[0].execution_mode == "production"
+    # §5.12: no explicit execution_mode → lab_unrestricted default.
+    assert created[0].execution_mode == "lab_unrestricted"
 
 
 def test_create_scan_lab_plus_quick_payload_returns_400_conflicting_execution_mode(

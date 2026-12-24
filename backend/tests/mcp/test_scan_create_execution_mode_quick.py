@@ -171,7 +171,11 @@ async def test_enqueue_scan_profile_quick_without_execution_mode_is_depth_not_mo
     tenant_id: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """ScanProfile.QUICK is Strix-style depth; flag-off must still enqueue."""
+    """ScanProfile.QUICK is Strix-style depth; flag-off must still enqueue.
+
+    §5.12: with no explicit execution_mode the parse default is lab_unrestricted
+    (depth ``scan_mode=quick`` remains orthogonal).
+    """
     monkeypatch.setattr(settings, "quick_mode_enabled", False)
     factory, session = _mock_db_session_create()
     with (
@@ -193,10 +197,10 @@ async def test_enqueue_scan_profile_quick_without_execution_mode_is_depth_not_mo
                 profile=ScanProfile.QUICK,
             ),
         )
-    assert result.execution_mode == "production"
+    assert result.execution_mode == "lab_unrestricted"
     created = _added_scans(session)
     assert len(created) == 1
-    assert created[0].execution_mode == "production"
+    assert created[0].execution_mode == "lab_unrestricted"
     assert created[0].scan_mode == "quick"
 
 

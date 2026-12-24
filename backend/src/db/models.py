@@ -232,12 +232,13 @@ class Scan(Base):
         server_default=text("'standard'"),
     )
     #: Immutable execution profile: production | lab_unrestricted | quick.
-    #: Distinct from ``scan_mode`` (depth). Default production for backward compatibility.
+    #: Distinct from ``scan_mode`` (depth). Default lab_unrestricted (§5.12);
+    #: production / lab remain explicit choices.
     execution_mode: Mapped[str] = mapped_column(
         String(32),
         nullable=False,
-        default="production",
-        server_default=text("'production'"),
+        default="lab_unrestricted",
+        server_default=text("'lab_unrestricted'"),
     )
     #: Wall-clock deadline for Quick scans; null for production / lab.
     deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -1060,9 +1061,7 @@ class AdminUser(Base):
     )
     #: C7-T03 — UTC timestamp set when confirm_enrollment first flips mfa_enabled
     #: to True (Alembic 071). NULL for never-enrolled rows; surfaced by GET /status.
-    mfa_enrolled_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    mfa_enrolled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: C7-T01 — Fernet ciphertext of the base32 TOTP secret. Encryption key
     #: comes from ``Settings.admin_mfa_keyring`` (CSV of base64 keys, newest
     #: first). Plaintext NEVER hits disk and MUST NOT be logged. ``NULL``
@@ -1502,15 +1501,11 @@ class LlmInvocationOutcome(Base):
     vuln_class: Mapped[str | None] = mapped_column(String(64))
     model_tier: Mapped[int | None] = mapped_column(Integer)
     arbiter_tier: Mapped[int | None] = mapped_column(Integer)
-    applicable: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=text("false")
-    )
+    applicable: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # confirmed | rejected | suspected | not_applicable | unknown
     # (whether the model over-claimed is computable as arbiter_tier < model_tier)
     outcome: Mapped[str | None] = mapped_column(String(16))
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (
         Index("ix_llm_invocation_outcomes_scan_id", "scan_id"),
@@ -1550,9 +1545,7 @@ class ReactTrace(Base):
     )
     error: Mapped[str | None] = mapped_column(String(256))
     steps_object_key: Mapped[str | None] = mapped_column(String(1024))
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (
         Index("ix_react_traces_scan_id", "scan_id"),

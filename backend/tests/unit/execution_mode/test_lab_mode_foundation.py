@@ -37,9 +37,18 @@ def _manifest(**overrides):
     return LabScopeManifest(**base)
 
 
-def test_parse_execution_mode_defaults_production():
-    assert parse_execution_mode(None) is ExecutionMode.PRODUCTION
+def test_parse_execution_mode_defaults_lab_unrestricted():
+    assert parse_execution_mode(None) is ExecutionMode.LAB_UNRESTRICTED
     assert parse_execution_mode("lab_unrestricted") is ExecutionMode.LAB_UNRESTRICTED
+    assert parse_execution_mode("production") is ExecutionMode.PRODUCTION
+
+
+def test_parse_requested_execution_mode_defaults_lab_unrestricted():
+    from src.quick.create import parse_requested_execution_mode
+
+    assert parse_requested_execution_mode(None) is ExecutionMode.LAB_UNRESTRICTED
+    assert parse_requested_execution_mode("") is ExecutionMode.LAB_UNRESTRICTED
+    assert parse_requested_execution_mode("production") is ExecutionMode.PRODUCTION
 
 
 def test_mode_immutable_after_execution():

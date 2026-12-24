@@ -414,19 +414,17 @@ def test_all_phase_handlers_attach_execution_mode():
     assert all(found.values()), f"missing attach: {[k for k, v in found.items() if not v]}"
 
 
-def test_state_machine_preflight_denies_lab_without_lease():
+def test_state_machine_preflight_lab_without_lease_is_advisory():
+    """§5.12: preflight still stamps deny_code, but the state machine logs an
+    advisory override instead of raising LabLeaseRequiredError (removed)."""
     from src.orchestration.execution_mode_context import preflight_phase_execution_mode
-    from src.orchestration.state_machine import LabLeaseRequiredError
 
     preflight = preflight_phase_execution_mode(
         {"execution_mode": "lab_unrestricted", "tenant_id": "t-1"},
         tenant_id="t-1",
-        scan_id="s-deny-1",
+        scan_id="s-advisory-1",
     )
     assert preflight.deny_code == "DENY_OUTSIDE_LAB"
     assert preflight.lab_lease_active is False
-    # Gate condition used by run_scan_state_machine phase loop.
+    # Advisory trigger condition still computed from the same fields.
     assert bool(preflight.deny_code and not preflight.lab_lease_active)
-    with pytest.raises(LabLeaseRequiredError):
-        if preflight.deny_code and not preflight.lab_lease_active:
-            raise LabLeaseRequiredError(preflight.reason or "lab_lease_required")

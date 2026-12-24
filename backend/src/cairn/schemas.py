@@ -155,7 +155,7 @@ class CreateProjectRequest(BaseModel):
     hints: list[CreateHintInline] | None = None
     # ARGUS additions
     scan_id: str | None = None
-    execution_mode: str = "production"
+    execution_mode: str = "lab_unrestricted"
     options: dict[str, Any] | None = None
 
 

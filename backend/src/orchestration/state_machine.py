@@ -265,10 +265,6 @@ class ExploitationApprovalRequiredError(Exception):
     """Raised when exploitation phase requires approval and scan is not approved."""
 
 
-class LabLeaseRequiredError(Exception):
-    """Raised when LAB mode is requested without a usable execution lease."""
-
-
 def _ensure_quick_budget(scan_id: str, tenant_id: str, options: dict) -> None:
     """Open wall-clock leases for Quick. Idempotent if the scan is already registered."""
     manager = get_quick_budget_manager()
@@ -3336,25 +3332,20 @@ async def _run_scan_state_machine_impl(
             },
         )
 
-        # LAB without usable lease (missing / kill-switched / expired) — fail closed.
+        # §5.12: lab-without-lease is ADVISORY — log + continue. Tool-level
+        # boundary policy (evaluate_with_execution_mode) still gates individual
+        # tools; the scan itself must not brick on the default-lab path.
         if exec_preflight.deny_code and not exec_preflight.lab_lease_active:
-            await _update_scan_phase_status(session, scan_id, phase_str, "failed", progress)
-            await _record_event(
-                session,
-                tenant_id,
-                scan_id,
-                "progress",
-                phase_str,
-                progress,
-                message="LAB mode requires a usable execution lease",
-                data={
-                    "code": "lab_lease_required",
+            logger.warning(
+                "lab_lease_advisory_override",
+                extra={
+                    "event": "lab_lease_advisory_override",
+                    "scan_id": scan_id,
+                    "phase": phase_str,
                     "deny_code": exec_preflight.deny_code,
                     "reason": exec_preflight.reason,
                 },
             )
-            await session.commit()
-            raise LabLeaseRequiredError(exec_preflight.reason or "lab_lease_required")
 
         # Inject dynamic auth_config & scope_context into input_data
         if auth_config_obj and phase == ScanPhase.EXPLOITATION:

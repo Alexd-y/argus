@@ -9,14 +9,12 @@ from src.orchestration.phases import ExploitationSubPhase, PhaseDefinition, Scan
 if TYPE_CHECKING:
     from src.orchestration.state_machine import (
         ExploitationApprovalRequiredError,
-        LabLeaseRequiredError,
         run_scan_state_machine,
     )
 
 __all__ = [
     "ExploitationApprovalRequiredError",
     "ExploitationSubPhase",
-    "LabLeaseRequiredError",
     "PhaseDefinition",
     "ScanPhase",
     "run_scan_state_machine",
@@ -25,7 +23,6 @@ __all__ = [
 _LAZY_STATE_MACHINE_EXPORTS = frozenset(
     {
         "ExploitationApprovalRequiredError",
-        "LabLeaseRequiredError",
         "run_scan_state_machine",
     }
 )

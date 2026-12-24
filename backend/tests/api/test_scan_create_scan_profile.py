@@ -235,4 +235,5 @@ def test_legacy_path_still_works_without_scan_profile():
     assert response.status_code == 201, response.text
     scan = _added_scans(session)[0]
     assert scan.scan_profile is None
-    assert scan.execution_mode == "production"
+    # §5.12: no explicit execution_mode/profile → lab_unrestricted default.
+    assert scan.execution_mode == "lab_unrestricted"

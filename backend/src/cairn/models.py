@@ -82,7 +82,9 @@ class CairnProject(Base):
     bootstrap_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
-    execution_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="production")
+    execution_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="lab_unrestricted"
+    )
     origin_fact_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     goal_fact_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 

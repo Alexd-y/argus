@@ -118,9 +118,9 @@ def is_quick_mode_enabled() -> bool:
 
 
 def parse_requested_execution_mode(raw: str | ExecutionMode | None) -> ExecutionMode:
-    """Parse optional API/MCP execution_mode. Empty → production."""
+    """Parse optional API/MCP execution_mode. Empty → lab_unrestricted (§5.12)."""
     if raw is None or raw == "":
-        return ExecutionMode.PRODUCTION
+        return ExecutionMode.LAB_UNRESTRICTED
     try:
         return parse_execution_mode(raw)
     except ValueError as exc:

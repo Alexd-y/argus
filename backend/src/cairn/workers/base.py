@@ -43,7 +43,7 @@ class CairnTaskContext:
     tenant_id: str
     project_id: str
     task_type: str
-    execution_mode: str = "production"
+    execution_mode: str = "lab_unrestricted"
     scan_id: str | None = None
     intent_id: str | None = None
     max_iterations: int = 10

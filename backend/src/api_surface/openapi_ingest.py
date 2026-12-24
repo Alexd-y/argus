@@ -406,7 +406,7 @@ def ingest_openapi(
     *,
     tenant_id: str,
     asset_id: str,
-    mode: ExecutionMode | str | None = ExecutionMode.PRODUCTION,
+    mode: ExecutionMode | str | None = None,
     base_url: str | None = None,
     document_id: str | None = None,
 ) -> ApiDocumentDTO:
