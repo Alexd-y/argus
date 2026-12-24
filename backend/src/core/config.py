@@ -2405,17 +2405,30 @@ def lab_destructive_execution_allowed(
     settings: Settings,
     extra_allowed_targets: list[str] | None = None,
 ) -> bool:
-    """Return True only when destructive lab execution is fully pre-authorized (conservative).
+    """Return True when destructive lab execution is pre-authorized for the current config.
 
-    Requires lab mode, explicit destructive lab flag, non-empty operator + signed approval ids,
-    sandbox, and at least one allowed target. ``extra_allowed_targets`` lets a per-scan
-    allowlist satisfy the "at least one allowed target" requirement when the global
-    ``argus_lab_allowed_targets`` is empty — every other gate still applies, so this only
-    scopes *which* targets are in play, never *whether* destructive mode is enabled. When
-    :attr:`Settings.argus_kill_switch_required` is True, this settings-only check cannot verify
-    Redis kill-switch clearance and returns False — the runner must consult
-    :mod:`src.policy.kill_switch` and gate there.
+    Two paths (§5.9 guardrails v2):
+
+    * Relaxed (default, ``auto_approve_lab_tools=True``): full autonomy — the sandbox keeps
+      host safety and the kill switch (default off) is the only remaining stop. The operator
+      id / signed approval id / explicit target allowlist were conservative AOF gates and are
+      no longer required. Per-scan enforcement gates (execution mode, approval flags) still
+      apply at the execution layer.
+    * Explicit conservative pre-authorization (``auto_approve_lab_tools=False``): requires
+      lab mode, explicit destructive lab flag, non-empty operator + signed approval ids,
+      sandbox, and at least one allowed target. ``extra_allowed_targets`` lets a per-scan
+      allowlist satisfy the "at least one allowed target" requirement when the global
+      ``argus_lab_allowed_targets`` is empty — every other gate still applies, so this only
+      scopes *which* targets are in play, never *whether* destructive mode is enabled. When
+      :attr:`Settings.argus_kill_switch_required` is True, this settings-only check cannot verify
+      Redis kill-switch clearance and returns False — the runner must consult
+      :mod:`src.policy.kill_switch` and gate there.
     """
+    if settings.auto_approve_lab_tools:
+        # §5.9 (plan): AUTO_APPROVE_LAB_TOOLS on (default) → destructive lab execution is
+        # pre-authorized; sandbox keeps host safety, kill switch (default off) is the only
+        # remaining stop.
+        return settings.sandbox_enabled and not settings.argus_kill_switch_required
     if not settings.argus_lab_mode:
         return False
     if not settings.argus_destructive_lab_mode:

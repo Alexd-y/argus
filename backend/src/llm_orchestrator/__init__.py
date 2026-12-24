@@ -48,7 +48,6 @@ from src.llm_orchestrator.orchestrator import (
     OrchestratorBudgetExceeded,
     OrchestratorError,
     OrchestratorParseFailure,
-    OrchestratorPlanRejected,
     OrchestratorProviderFailure,
 )
 from src.llm_orchestrator.prompt_registry import (
@@ -110,7 +109,6 @@ __all__ = [
     "OrchestratorBudgetExceeded",
     "OrchestratorError",
     "OrchestratorParseFailure",
-    "OrchestratorPlanRejected",
     "OrchestratorProviderFailure",
     "PayloadStrategyV1",
     "PlannerAgent",

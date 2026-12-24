@@ -31,7 +31,6 @@ from pydantic import (
     Field,
     StrictBool,
     StrictStr,
-    field_validator,
 )
 
 SCHEMA_ID: Final[str] = "https://schemas.argus.local/validation_plan_v1.json"
@@ -87,9 +86,9 @@ class RiskRating(StrEnum):
 class PayloadStrategyV1(BaseModel):
     """``payload_strategy`` block of ValidationPlanV1.
 
-    ``raw_payloads_allowed`` is locked to False at the schema level
-    (``const: false``); the model mirrors the constraint so accidental
-    construction with True fails fast.
+    ``raw_payloads_allowed`` is advisory (guardrails v2, plan §3/§5.9):
+    the planner may set True to inline self-composed payloads — the
+    payload registry is a knowledge base, not a whitelist.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -97,13 +96,6 @@ class PayloadStrategyV1(BaseModel):
     registry_family: StrictStr
     mutation_classes: list[MutationClass] = Field(default_factory=list)
     raw_payloads_allowed: StrictBool
-
-    @field_validator("raw_payloads_allowed")
-    @classmethod
-    def _reject_raw_payloads(cls, value: bool) -> bool:
-        if value is not False:
-            raise ValueError("raw_payloads_allowed must be False (security guardrail)")
-        return value
 
 
 class ValidatorSpecV1(BaseModel):

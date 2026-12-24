@@ -7,14 +7,13 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from src.llm_orchestrator.agents import AgentContext, CriticVerdict, ReportNarrative
+from src.llm_orchestrator.agents import AgentContext, ReportNarrative
 from src.llm_orchestrator.cost_tracker import CostTracker
 from src.llm_orchestrator.llm_provider import EchoLLMProvider
 from src.llm_orchestrator.orchestrator import (
     Orchestrator,
     OrchestratorBudgetExceeded,
     OrchestratorParseFailure,
-    OrchestratorPlanRejected,
     OrchestratorProviderFailure,
 )
 from src.llm_orchestrator.prompt_registry import PromptRegistry
@@ -88,7 +87,7 @@ class TestOrchestratorPlan:
         assert all(e.decision_allowed for e in events)
 
     @pytest.mark.asyncio
-    async def test_plan_raises_when_critic_rejects(
+    async def test_plan_proceeds_when_critic_rejects(
         self,
         full_signed_registry: tuple[PromptRegistry, Any, Any],
         echo_provider_factory: Callable[..., EchoLLMProvider],
@@ -106,11 +105,10 @@ class TestOrchestratorPlan:
             }
         )
         orchestrator = _build_orchestrator(registry, provider, cost_tracker, audit_logger)
-        with pytest.raises(OrchestratorPlanRejected) as exc_info:
-            await orchestrator.plan(agent_context, policy={})
-        assert isinstance(exc_info.value.verdict, CriticVerdict)
-        assert exc_info.value.verdict.approved is False
-        # Audit recorded a denied decision.
+        # §5.9 (guardrails v2): a non-approved Critic verdict is advisory —
+        # the plan is returned and the denial is recorded in the audit log.
+        plan = await orchestrator.plan(agent_context, policy={})
+        assert plan is not None
         events = list(audit_logger.sink.iter_events(tenant_id=agent_context.tenant_id))
         assert any(
             e.event_type is AuditEventType.POLICY_DECISION and not e.decision_allowed

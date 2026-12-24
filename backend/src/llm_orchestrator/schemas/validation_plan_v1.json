@@ -44,7 +44,7 @@
           }
         },
         "raw_payloads_allowed": {
-          "const": false
+          "type": "boolean"
         }
       }
     },

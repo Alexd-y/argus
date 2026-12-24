@@ -104,12 +104,12 @@ class TestPositiveValidation:
 
 
 class TestNegativeValidation:
-    def test_raw_payloads_allowed_true_is_rejected(self) -> None:
+    def test_raw_payloads_allowed_true_is_accepted(self) -> None:
+        # §5.9 (guardrails v2): raw payloads are advisory — True is valid.
         payload = _minimal_valid_plan()
         payload["payload_strategy"]["raw_payloads_allowed"] = True
-        with pytest.raises(ValidationPlanError) as exc:
-            validate_validation_plan(payload)
-        assert "raw_payloads_allowed" in exc.value.field_path
+        parsed = validate_validation_plan(payload)
+        assert parsed.payload_strategy.raw_payloads_allowed is True
 
     def test_missing_hypothesis_rejected(self) -> None:
         payload = _minimal_valid_plan()
@@ -190,18 +190,18 @@ class TestNegativeValidation:
 class TestValidationPlanError:
     def test_error_carries_field_path_and_reason(self) -> None:
         payload = _minimal_valid_plan()
-        payload["payload_strategy"]["raw_payloads_allowed"] = True
+        payload["payload_strategy"]["registry_family"] = "Not A Valid Family!!"
         with pytest.raises(ValidationPlanError) as exc:
             validate_validation_plan(payload)
         # Field path is dotted, includes the offending leaf.
-        assert exc.value.field_path.endswith("raw_payloads_allowed")
+        assert exc.value.field_path.endswith("registry_family")
         # Reason is non-empty and human-readable.
         assert exc.value.reason
 
     def test_error_does_not_leak_full_payload(self) -> None:
         # The exception message should reference the field, not the full payload.
         payload = _minimal_valid_plan()
-        payload["payload_strategy"]["raw_payloads_allowed"] = True
+        payload["payload_strategy"]["registry_family"] = "Not A Valid Family!!"
         try:
             validate_validation_plan(payload)
         except ValidationPlanError as exc:
@@ -228,18 +228,17 @@ class TestValidationPlanImmutability:
 class TestPydanticGuards:
     """Defense-in-depth checks at the Pydantic layer (independent of jsonschema)."""
 
-    def test_payload_strategy_rejects_raw_payloads_at_pydantic_layer(self) -> None:
-        # Direct construction skips the JSON Schema layer; the Pydantic field
-        # validator must still reject ``raw_payloads_allowed=True``.
-        with pytest.raises(ValidationError) as exc:
-            PayloadStrategyV1.model_validate(
-                {
-                    "registry_family": "sqli.boolean.diff.v3",
-                    "mutation_classes": ["canonicalization"],
-                    "raw_payloads_allowed": True,
-                }
-            )
-        assert "raw_payloads_allowed" in str(exc.value)
+    def test_payload_strategy_accepts_raw_payloads_at_pydantic_layer(self) -> None:
+        # §5.9 (guardrails v2): raw_payloads_allowed is advisory — True is valid
+        # at both the JSON Schema and the Pydantic layer.
+        parsed = PayloadStrategyV1.model_validate(
+            {
+                "registry_family": "sqli.boolean.diff.v3",
+                "mutation_classes": ["canonicalization"],
+                "raw_payloads_allowed": True,
+            }
+        )
+        assert parsed.raw_payloads_allowed is True
 
     def test_validate_falls_back_to_pydantic_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Force the JSON Schema layer to be permissive so a malformed payload makes

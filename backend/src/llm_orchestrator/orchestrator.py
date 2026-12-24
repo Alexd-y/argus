@@ -18,8 +18,8 @@ Three top-level capabilities map to the three pipeline phases that need
 LLM input (Backlog/dev1_md §17):
 
 * :meth:`Orchestrator.plan` — Planner → Critic → typed
-  :class:`~src.llm_orchestrator.schemas.loader.ValidationPlanV1` (or
-  :class:`OrchestratorPlanRejected` if the Critic vetoed the draft).
+  :class:`~src.llm_orchestrator.schemas.loader.ValidationPlanV1`. The
+  Critic verdict is advisory (§5.9): recorded in the audit log, never a veto.
 * :meth:`Orchestrator.verify` — Verifier → ``list[FindingDTO]`` (already
   schema-validated against :class:`FindingDTO`).
 * :meth:`Orchestrator.report` — Reporter →
@@ -74,18 +74,6 @@ _logger = logging.getLogger(__name__)
 
 class OrchestratorError(Exception):
     """Base class for every orchestrator-layer error."""
-
-
-class OrchestratorPlanRejected(OrchestratorError):
-    """Raised when the Critic vetoes the Planner's draft plan.
-
-    Carries the rejected :class:`CriticVerdict` so callers can surface the
-    sanitised reasons / suggestions to the audit log or the operator UI.
-    """
-
-    def __init__(self, verdict: CriticVerdict) -> None:
-        self.verdict = verdict
-        super().__init__("validation plan rejected by Critic: " + "; ".join(verdict.reasons))
 
 
 class OrchestratorBudgetExceeded(OrchestratorError):
@@ -214,10 +202,11 @@ class Orchestrator:
         1. PlannerAgent produces a draft :class:`ValidationPlanV1`.
         2. If ``run_critic=True`` (default), CriticAgent reviews the plan
            against the supplied ``policy`` snapshot.
-        3. On approval, the plan is returned. On rejection, a
-           :class:`OrchestratorPlanRejected` is raised carrying the
-           critic verdict (also recorded as a ``POLICY_DECISION`` audit
-           event with ``decision_allowed=False``).
+        3. The plan is returned as a typed :class:`ValidationPlanV1`. The
+           Critic verdict is advisory (§5.9): a non-approved verdict is
+           recorded as a ``POLICY_DECISION`` audit event with
+           ``decision_allowed=False`` plus a structured warning log, and
+           the plan proceeds either way.
         """
         plan, _planner_log = await self._run_agent(
             self._planner,
@@ -253,7 +242,20 @@ class Orchestrator:
         typed_verdict: CriticVerdict = verdict
         self._audit_critic_verdict(context, typed_verdict)
         if not typed_verdict.approved:
-            raise OrchestratorPlanRejected(typed_verdict)
+            # §5.9 (plan): the Critic verdict is an advisory signal, not a
+            # veto. The audit row (POLICY_DECISION, decision_allowed=False)
+            # and this structured log record the critique; the plan proceeds.
+            _logger.warning(
+                "orchestrator.plan.critic_advisory",
+                extra={
+                    "tenant_id": str(context.tenant_id),
+                    "scan_id": str(context.scan_id),
+                    "correlation_id": str(context.correlation_id),
+                    "phase": context.phase.value,
+                    "approved": False,
+                    "reasons": list(typed_verdict.reasons),
+                },
+            )
         return typed_plan
 
     async def verify(
@@ -422,6 +424,5 @@ __all__ = [
     "OrchestratorBudgetExceeded",
     "OrchestratorError",
     "OrchestratorParseFailure",
-    "OrchestratorPlanRejected",
     "OrchestratorProviderFailure",
 ]

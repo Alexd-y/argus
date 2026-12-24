@@ -16,7 +16,7 @@ def test_active_injection_defaults() -> None:
     assert s.argus_ai_payload_candidates == ""
     assert s.argus_ai_generated_lab_payloads is False
     assert s.argus_oast_enabled is False
-    assert s.argus_kill_switch_required is True
+    assert s.argus_kill_switch_required is False  # gate-3 (§5): kill-switch default OFF
     assert s.argus_active_injection_rate_limit_per_sec == 10.0
     assert s.argus_active_injection_timeout_sec == 120.0
     assert s.argus_active_injection_max_concurrency == 3
@@ -66,6 +66,7 @@ def test_lab_destructive_execution_allowed_happy_path() -> None:
         argus_lab_signed_approval_id="approval-sig-9f2",
         argus_lab_allowed_targets="https://lab.target",
         argus_kill_switch_required=False,
+        auto_approve_lab_tools=False,  # §5.9: pin the conservative path
     )
     assert lab_destructive_execution_allowed(s) is True
 
@@ -85,6 +86,9 @@ def test_lab_destructive_execution_allowed_happy_path() -> None:
 def test_lab_destructive_execution_invalid_combo_false(kwargs: dict) -> None:
     base = {
         "_env_file": None,
+        # §5.9: pin the conservative pre-authorization path (relaxed default
+        # path is covered by the dedicated tests below).
+        "auto_approve_lab_tools": False,
         "argus_lab_mode": True,
         "argus_destructive_lab_mode": True,
         "sandbox_enabled": True,
@@ -95,4 +99,32 @@ def test_lab_destructive_execution_invalid_combo_false(kwargs: dict) -> None:
     }
     base.update(kwargs)
     s = Settings(**base)  # type: ignore[arg-type]
+    assert lab_destructive_execution_allowed(s) is False
+
+
+def test_lab_destructive_execution_relaxed_path_no_conservative_gates() -> None:
+    # §5.9 (guardrails v2): AUTO_APPROVE_LAB_TOOLS on (default) → destructive
+    # lab execution is pre-authorized; operator/signed-id/target gates dropped.
+    s = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        sandbox_enabled=True,
+        argus_kill_switch_required=False,
+    )
+    assert lab_destructive_execution_allowed(s) is True
+
+
+def test_lab_destructive_execution_relaxed_path_requires_sandbox() -> None:
+    s = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        sandbox_enabled=False,
+    )
+    assert lab_destructive_execution_allowed(s) is False
+
+
+def test_lab_destructive_execution_relaxed_path_respects_kill_switch() -> None:
+    s = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        sandbox_enabled=True,
+        argus_kill_switch_required=True,
+    )
     assert lab_destructive_execution_allowed(s) is False
