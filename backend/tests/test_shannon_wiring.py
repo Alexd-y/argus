@@ -110,9 +110,9 @@ class TestPlaywrightIntegration:
             with open(mcp_path, encoding="utf-8") as f:
                 content = f.read()
             browser_count = content.lower().count("browser_")
-            assert browser_count >= 5, (
-                f"Expected 5+ browser tool registrations, found {browser_count}"
-            )
+            assert (
+                browser_count >= 5
+            ), f"Expected 5+ browser tool registrations, found {browser_count}"
         else:
             from src.sandbox.playwright_adapter import PlaywrightAdapter
 
@@ -534,12 +534,15 @@ class TestReActAgentWiring:
         agent = ReActAgent(task_description="test")
         assert hasattr(agent, "run")
 
-    def test_react_agent_should_continue(self):
+    def test_react_agent_confidence_threshold_is_signal_only(self):
         from src.orchestration.react_agent import ReActAgent
 
         agent = ReActAgent(task_description="test", max_iterations=3, confidence_threshold=0.9)
-        assert agent.should_continue(0.5) is True
-        assert agent.should_continue(0.95) is False
+        # §5.5: the threshold is recorded as a signal on ReActResult
+        # (confidence_threshold_met); the confidence-based stop predicate was
+        # removed — the loop budget is max_iterations only.
+        assert agent.confidence_threshold == 0.9
+        assert not hasattr(agent, "should_continue")
 
 
 class TestAutoPatchVerificationWiring:

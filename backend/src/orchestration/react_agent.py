@@ -25,6 +25,24 @@ DEFAULT_MAX_ITERATIONS = 10
 DEFAULT_TOOL_TIMEOUT_SECONDS = 120
 DEFAULT_MAX_MALFORMED_REPAIRS = 2
 
+# §6.4: prompts sent after a malformed/empty LLM response carry explicit repair
+# feedback, so each retry differs from the previous prompt (old behaviour: the
+# identical prompt was re-sent until the repair cap tripped).
+_EMPTY_RESPONSE_FEEDBACK = (
+    "Your previous response was EMPTY. Reply with exactly one block:\n"
+    "Thought: ...\n"
+    'Action: tool_name({"arg": "value"})\n'
+    "or:\n"
+    "Final Answer: <conclusion> confidence 0.0-1.0"
+)
+_MALFORMED_FEEDBACK = (
+    "Your previous response did not match the required ReAct format. Use exactly:\n"
+    "Thought: <reasoning>\n"
+    'Action: tool_name({"arg": "value"})\n'
+    "or:\n"
+    "Final Answer: <conclusion> confidence 0.0-1.0"
+)
+
 
 class ReActStepType(StrEnum):
     THOUGHT = "thought"
@@ -72,6 +90,46 @@ class ReActResult:
     # decide whether a finding may be confirmed.
     evidence_backed: bool = False
     error: str = ""
+    # §5.5 signal (never a loop stop): True when the confidence reported on the
+    # Final Answer met ``ReActAgent.confidence_threshold``. Observability only —
+    # the iteration budget is ``max_iterations``.
+    confidence_threshold_met: bool = False
+
+
+def _parse_action(response_text: str) -> tuple[str | None, str | None]:
+    """Extract ``Action: tool({...})`` with balanced-paren, string-aware scanning.
+
+    §6.4: the old non-greedy ``\\((.*?)\\)`` regex broke on nested parentheses
+    inside JSON argument values (e.g. ``{"url": "http://x?q=(1)"}``) and
+    silently dropped the args to ``{}``. Returns ``(tool_name, args_str)`` or
+    ``(None, None)`` when no balanced action block is present.
+    """
+    m = re.search(r"Action:\s*(\w+)\s*\(", response_text, re.IGNORECASE)
+    if not m:
+        return None, None
+    open_idx = m.end() - 1
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(open_idx, len(response_text)):
+        ch = response_text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return m.group(1), response_text[open_idx + 1 : i]
+    return None, None
 
 
 class ReActAgent:
@@ -143,11 +201,6 @@ class ReActAgent:
         logger.debug("ReAct OBSERVATION: %s", content[:100])
         return step
 
-    def should_continue(self, current_confidence: float) -> bool:
-        if len(self._steps) >= self.max_iterations * 3:
-            return False
-        return current_confidence < self.confidence_threshold
-
     async def run(
         self,
         system_prompt: str = "",
@@ -208,6 +261,8 @@ class ReActAgent:
         evidence_backed = False
         malformed_count = 0
         prev_action_key: str | None = None
+        confidence_met = False
+        repair_feedback = ""
 
         if require_tools and tool_executor is None:
             duration = time.monotonic() - start
@@ -237,6 +292,7 @@ class ReActAgent:
                 self.task_description,
                 agent=self,
                 max_iterations=self.max_iterations,
+                repair_feedback=repair_feedback,
             )
 
             try:
@@ -255,16 +311,21 @@ class ReActAgent:
                     stop_reason = ReActStopReason.MALFORMED_OUTPUT
                     error = "empty LLM response after repair attempts"
                     break
+                repair_feedback = _EMPTY_RESPONSE_FEEDBACK
                 continue
 
             thought_m = re.search(r"Thought:\s*(.+?)(?:\n|$)", response_text, re.IGNORECASE)
-            action_m = re.search(
-                r"Action:\s*(\w+)\((.*?)\)", response_text, re.IGNORECASE | re.DOTALL
+            # §6.4: multi-line Final Answer — capture until the next block
+            # marker or end-of-string (old regex truncated at the first "\n").
+            final_m = re.search(
+                r"Final Answer:\s*(.*?)\s*(?=\n[ \t]*(?:Thought|Action|Observation)\s*:|\Z)",
+                response_text,
+                re.IGNORECASE | re.DOTALL,
             )
-            final_m = re.search(r"Final Answer:\s*(.+?)(?:\n|$)", response_text, re.IGNORECASE)
             conf_m = re.search(r"confidence[:\s]+([0-9.]+)", response_text, re.IGNORECASE)
+            action_name, action_args_str = _parse_action(response_text)
 
-            if final_m:
+            if final_m and final_m.group(1).strip():
                 answer = final_m.group(1).strip()
                 if conf_m:
                     try:
@@ -273,26 +334,41 @@ class ReActAgent:
                         confidence = 0.8
                 else:
                     confidence = 0.8
+                # §5.5: the confidence threshold is a recorded SIGNAL, never a
+                # loop stop — the budget is max_iterations (and the model's own
+                # Final Answer). Callers read ``confidence_threshold_met``.
+                confidence_met = confidence >= self.confidence_threshold
+                logger.info(
+                    "react_confidence_threshold_signal",
+                    extra={
+                        "threshold": self.confidence_threshold,
+                        "confidence": confidence,
+                        "met": confidence_met,
+                        "scan_id": scan_id,
+                    },
+                )
                 stop_reason = ReActStopReason.FINAL_ANSWER
                 break
 
             # Neither a final answer nor a parseable step -> malformed.
-            if not thought_m and not action_m:
+            if not thought_m and action_name is None:
                 malformed_count += 1
                 if malformed_count > max_malformed_repairs:
                     stop_reason = ReActStopReason.MALFORMED_OUTPUT
                     error = "unparseable LLM output after repair attempts"
                     break
+                repair_feedback = _MALFORMED_FEEDBACK
                 continue
+
+            repair_feedback = ""
 
             if thought_m:
                 self.add_thought(thought_m.group(1).strip())
 
-            if action_m:
-                tool_name = action_m.group(1)
-                tool_args_str = action_m.group(2)
+            if action_name is not None:
+                tool_name = action_name
                 try:
-                    tool_args = json.loads(tool_args_str) if tool_args_str.strip() else {}
+                    tool_args = json.loads(action_args_str) if action_args_str.strip() else {}
                 except Exception:
                     tool_args = {}
 
@@ -330,6 +406,7 @@ class ReActAgent:
             stop_reason=stop_reason,
             evidence_backed=evidence_backed,
             error=error,
+            confidence_threshold_met=confidence_met,
         )
 
     def build_context_for_prompt(self) -> str:
@@ -353,6 +430,7 @@ class ReActAgent:
         stop_reason: ReActStopReason | str = ReActStopReason.MAX_ITERATIONS,
         evidence_backed: bool = False,
         error: str = "",
+        confidence_threshold_met: bool = False,
     ) -> ReActResult:
         return ReActResult(
             answer=answer,
@@ -364,6 +442,7 @@ class ReActAgent:
             stop_reason=str(stop_reason),
             evidence_backed=evidence_backed,
             error=error,
+            confidence_threshold_met=confidence_threshold_met,
         )
 
 
@@ -372,6 +451,7 @@ def format_react_prompt(
     task: str,
     agent: ReActAgent | None = None,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
+    repair_feedback: str = "",
 ) -> str:
     """Build a ReAct-formatted prompt for the LLM.
 
@@ -381,6 +461,8 @@ def format_react_prompt(
     context = ""
     if agent and agent.steps:
         context = "\n\nPrevious steps:\n" + agent.build_context_for_prompt()
+
+    feedback = f"\n\n{repair_feedback}" if repair_feedback else ""
 
     return (
         f"{system_prompt}\n\n"
@@ -397,6 +479,7 @@ def format_react_prompt(
         f"When you have enough evidence, output:\n"
         f"Final Answer: [your conclusion with confidence 0.0-1.0]\n"
         f"{context}"
+        f"{feedback}"
     )
 
 
