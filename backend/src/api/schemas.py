@@ -84,6 +84,27 @@ class ScanOptionsDarkWeb(BaseModel):
     )
 
 
+class ScanOptionsTargetCredentials(BaseModel):
+    """AD/SMB credentials supplied at scan creation for credentialed tools (§11).
+
+    Secrets stay in the options JSON + sandbox argv only — never logged, never
+    rendered into reports. ``domain``/``dc_ip`` locate the KDC/DC for
+    impacket-style tools; ``user``+``password`` (or ``nt_hash``/``lm_hash``)
+    authenticate the bind; unauthenticated tools (e.g. GetNPUsers asreproast)
+    need only ``domain``/``dc_ip``.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    user: str | None = None
+    password: str | None = None
+    nt_hash: str | None = None
+    lm_hash: str | None = None
+    domain: str | None = None
+    dc_ip: str | None = None
+    target: str | None = None
+
+
 class ScanOptions(BaseModel):
     """Full scan options per api-contracts."""
 
@@ -112,6 +133,11 @@ class ScanOptions(BaseModel):
     # {"url","param_name","method"?,"location"?(query|form|json|path|header|cookie),
     #  "content_type"?,"auth_context"?}. Enables precise sqlmap/dalfox targeting.
     seed_injection_targets: list[dict[str, Any]] = Field(default_factory=list)
+    # §11 Tools v2: operator-provided AD/SMB credentials for credentialed
+    # exploitation tools (kerberoast GetUserSPNs, secretsdump, certipy, ...).
+    # Consumed ONLY as sandbox argv fragments / signed-template parameters —
+    # never logged, never rendered into reports.
+    target_credentials: ScanOptionsTargetCredentials | None = None
 
 
 ExecutionModeLiteral = Literal["production", "lab_unrestricted", "quick"]

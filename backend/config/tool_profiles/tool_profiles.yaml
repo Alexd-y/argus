@@ -58,9 +58,9 @@ profiles:
     tools: [nuclei]
   # --- Active Directory / Windows ---
   ad_kerberoasting:
-    tools: [impacket_secretsdump]
+    tools: [impacket_getuserspns]
   ad_asreproasting:
-    tools: [impacket_secretsdump]
+    tools: [impacket_getnpusers]
   ad_null_session:
     tools: [enum4linux_ng]
   ad_pass_the_hash:

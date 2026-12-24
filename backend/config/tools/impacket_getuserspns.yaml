@@ -1,0 +1,30 @@
+tool_id: impacket_getuserspns
+version: "1.0.0"
+category: auth
+phase: exploitation
+risk_level: high
+requires_approval: true
+default_timeout_s: 900
+cpu_limit: "1"
+memory_limit: "1Gi"
+seccomp_profile: runtime/default
+network_policy:
+  name: auth-bruteforce
+  egress_allowlist: []
+  dns_resolvers:
+    - "1.1.1.1"
+    - "9.9.9.9"
+image: "argus-kali-network:latest"
+command_template:
+  - "sh"
+  - "-c"
+  - "impacket-GetUserSPNs -d {domain} -u {user} -p {pass} -dc-ip {dc} -request -outputfile {out_dir}/spns.txt"
+parse_strategy: text_lines
+evidence_artifacts:
+  - "/out/spns.txt"
+cwe_hints:
+  - 287
+  - 522
+owasp_wstg:
+  - "WSTG-ATHN-03"
+description: "Impacket GetUserSPNs — Kerberoasting (§11): authenticated SPN enumeration requesting TGS tickets ($krb5tgs$) for crackable service accounts (hashcat -m 13100). Credentials arrive via scan options target_credentials → extra_parameters {domain,user,pass,dc}; APPROVAL REQUIRED (authenticated bind touches domain audit logs). Replaces the wrong ad_kerberoasting→impacket_secretsdump selection (plan §11; tool_profiles + _VULN_TOOL_MAP fixed in lockstep)."
