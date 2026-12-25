@@ -123,9 +123,7 @@ class TestExecInSync:
         assert captured["json"]["container"] == "argus-sandbox"
         assert captured["json"]["argv"] == ["nuclei", "-version"]
 
-    def test_proxy_transport_sets_docker_host_env(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_proxy_transport_sets_docker_host_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured: dict = {}
 
         class _Proc:
@@ -227,9 +225,7 @@ class TestContainerNameValidator:
         s = Settings(sandbox_container_name="argus-sandbox")
         assert s.sandbox_container_name == "argus-sandbox"
 
-    @pytest.mark.parametrize(
-        "bad", ["bad name", "with;semi", "$(x)", "a/b", "-lead", "a" * 65]
-    )
+    @pytest.mark.parametrize("bad", ["bad name", "with;semi", "$(x)", "a/b", "-lead", "a" * 65])
     def test_rejects_malformed(self, bad: str) -> None:
         with pytest.raises(ValidationError):
             Settings(sandbox_container_name=bad)

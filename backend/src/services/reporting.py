@@ -1590,7 +1590,7 @@ class ReportGenerator:
                     "where": f"ai_section:{key}",
                     "reason_code": reason_code,
                     "message": (
-                        f"AI section '{key}' not generated " f"(status={status}, error={error})"
+                        f"AI section '{key}' not generated (status={status}, error={error})"
                     ),
                 }
             )

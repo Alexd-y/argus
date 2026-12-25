@@ -2227,7 +2227,9 @@ def _tech_rows_from_recon(
                         else (
                             "framework"
                             if "framework" in it
-                            else "javascript" if "js" in it or "javascript" in it else "technology"
+                            else "javascript"
+                            if "js" in it or "javascript" in it
+                            else "technology"
                         )
                     )
                 )

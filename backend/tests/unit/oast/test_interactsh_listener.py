@@ -33,9 +33,7 @@ _BASE = "oast.argus.internal"
 _SERVER = "http://interactsh:8080"
 
 
-def _encrypt_interaction(
-    private_key: Any, interaction: dict[str, Any]
-) -> tuple[str, str]:
+def _encrypt_interaction(private_key: Any, interaction: dict[str, Any]) -> tuple[str, str]:
     """Mirror the interactsh server encoding for one interaction item."""
     aes_key = b"0" * 32
     wrapped = private_key.public_key().encrypt(
@@ -226,7 +224,9 @@ class TestPoll:
         entry = prov.entry_for_token(token.id)
         interaction = _http_interaction(token.path_token)
         aes_b64, data_b64 = _encrypt_interaction(prov.rsa_private_key, interaction)
-        responses["get"] = _FakeResponse({"aes_key": aes_b64, "data": ["!!!not-base64!!!", data_b64]})
+        responses["get"] = _FakeResponse(
+            {"aes_key": aes_b64, "data": ["!!!not-base64!!!", data_b64]}
+        )
         assert lis.poll_once(entry.cid) == 1
 
     def test_empty_response_stores_nothing(self, stack):

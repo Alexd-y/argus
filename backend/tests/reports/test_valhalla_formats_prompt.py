@@ -136,7 +136,7 @@ def test_xml_field_parity_with_json():
 def test_xml_parser_rejects_external_entities():
     from src.reports.renderers.report_xml_schema import XmlSecurityError, safe_parse_xml
 
-    xxe = "<?xml version='1.0'?><!DOCTYPE r [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>" "<r>&x;</r>"
+    xxe = "<?xml version='1.0'?><!DOCTYPE r [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><r>&x;</r>"
     try:
         safe_parse_xml(xxe)
         raise AssertionError("XXE was not blocked")

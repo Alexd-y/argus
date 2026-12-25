@@ -73,7 +73,9 @@ async def test_synthesize_falls_back_to_stub(monkeypatch) -> None:
 
     monkeypatch.setattr("src.llm.facade.call_llm_unified", _raise, raising=False)
     script = await synthesize_angr_script(
-        SymbolicExecutionRequest(binary_path="/tmp/app", source_function="main", sink_function="sys")
+        SymbolicExecutionRequest(
+            binary_path="/tmp/app", source_function="main", sink_function="sys"
+        )
     )
     assert "angr.Project('/tmp/app'" in script  # generic stub
 

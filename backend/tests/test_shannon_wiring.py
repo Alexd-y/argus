@@ -110,9 +110,9 @@ class TestPlaywrightIntegration:
             with open(mcp_path, encoding="utf-8") as f:
                 content = f.read()
             browser_count = content.lower().count("browser_")
-            assert (
-                browser_count >= 5
-            ), f"Expected 5+ browser tool registrations, found {browser_count}"
+            assert browser_count >= 5, (
+                f"Expected 5+ browser tool registrations, found {browser_count}"
+            )
         else:
             from src.sandbox.playwright_adapter import PlaywrightAdapter
 

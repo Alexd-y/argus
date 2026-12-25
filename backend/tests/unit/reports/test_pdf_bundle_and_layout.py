@@ -117,8 +117,7 @@ def test_roadmap_last_card_survives_pagination():
 
     css = (_CSS_DIR / "valhalla" / "pdf_styles.css").read_text(encoding="utf-8")
     cards = "".join(
-        f'<div class="roadmap-card"><div class="phase-header">P{i}</div>'
-        f"ROADMAPCARD{i:02d}</div>"
+        f'<div class="roadmap-card"><div class="phase-header">P{i}</div>ROADMAPCARD{i:02d}</div>'
         for i in range(35)
     )
     html = (

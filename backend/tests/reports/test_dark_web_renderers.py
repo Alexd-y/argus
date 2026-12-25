@@ -44,15 +44,26 @@ _DWM = {
 
 def _summary() -> ReportSummary:
     return ReportSummary(
-        critical=0, high=1, medium=0, low=0, info=0,
-        technologies=[], sslIssues=0, headerIssues=0, leaksFound=True,
+        critical=0,
+        high=1,
+        medium=0,
+        low=0,
+        info=0,
+        technologies=[],
+        sslIssues=0,
+        headerIssues=0,
+        leaksFound=True,
     )
 
 
 def _data(dwm=_DWM) -> ReportData:
     return ReportData(
-        report_id="r", target="acme.com", summary=_summary(),
-        findings=[], technologies=[], dark_web_monitoring=dwm,
+        report_id="r",
+        target="acme.com",
+        summary=_summary(),
+        findings=[],
+        technologies=[],
+        dark_web_monitoring=dwm,
     )
 
 

@@ -428,8 +428,14 @@ def test_asgard_json_is_paid_payload(
     payload = json.loads(bundle.content)
     assert isinstance(payload, dict)
     assert set(payload) == {
-        "meta", "severity_counts", "findings", "tls_analysis",
-        "header_analysis", "dark_web", "owasp_alignment", "ai_conclusions",
+        "meta",
+        "severity_counts",
+        "findings",
+        "tls_analysis",
+        "header_analysis",
+        "dark_web",
+        "owasp_alignment",
+        "ai_conclusions",
     }
     assert payload["meta"]["tier"] == "asgard"
     # Every finding carries remediation; none carries a reproducer/PoC blob.

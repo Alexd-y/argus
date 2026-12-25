@@ -303,11 +303,9 @@ async def test_save_lease_strips_trace_id_before_domain_parse(
 
 
 @pytest.fixture
-async def sqlite_mode_env() -> (
-    AsyncIterator[
-        tuple[SqlAlchemyExecutionModeRepository, str, str, async_sessionmaker[AsyncSession]]
-    ]
-):
+async def sqlite_mode_env() -> AsyncIterator[
+    tuple[SqlAlchemyExecutionModeRepository, str, str, async_sessionmaker[AsyncSession]]
+]:
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,

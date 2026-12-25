@@ -87,9 +87,7 @@ async def test_real_harness_runs_fuzzer(monkeypatch) -> None:
 
     monkeypatch.setattr("src.tools.executor.execute_command", _fake_execute, raising=False)
 
-    real = (
-        "import atheris\ndef TestOneInput(data):\n    pass\n"  # non-stub, language 'python'
-    )
+    real = "import atheris\ndef TestOneInput(data):\n    pass\n"  # non-stub, language 'python'
     result = await run_fuzzing_campaign(
         FuzzingRequest(
             target_binary="svc", language="python", engine="libfuzzer", harness_source=real

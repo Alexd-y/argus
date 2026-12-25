@@ -319,9 +319,7 @@ def test_csv_payload_has_canonical_columns(
     # blank separator; the column header is the first real (non-comment, non-blank)
     # row. Locate it rather than assuming line 0.
     header = next(
-        ln.lower()
-        for ln in text.splitlines()
-        if ln.strip() and not ln.lstrip().startswith("#")
+        ln.lower() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")
     )
     assert "severity" in header
     assert "title" in header

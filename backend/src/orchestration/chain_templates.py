@@ -170,8 +170,7 @@ class ChainTemplateRegistry:
             template = self._load_and_verify(yaml_path, signatures)
             if template.chain_id in loaded:
                 raise ChainTemplateRegistryLoadError(
-                    f"duplicate chain_id {template.chain_id!r} "
-                    "(already loaded from another YAML)"
+                    f"duplicate chain_id {template.chain_id!r} (already loaded from another YAML)"
                 )
             loaded[template.chain_id] = template
 

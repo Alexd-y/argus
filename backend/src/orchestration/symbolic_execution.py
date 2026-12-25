@@ -125,6 +125,7 @@ def _is_binary_target(binary_path: str) -> bool:
     # direction (no run, no proof) rather than risk a false proof over a web host.
     return not _HOSTNAME_ONLY.match(p)
 
+
 SYMBOLIC_ENGINES = {
     "angr": {
         "languages": ["python", "c", "cpp"],
@@ -256,7 +257,8 @@ def generate_angr_stub(
 
 
 def _parse_angr_output(
-    stdout: str, stderr: str  # noqa: ARG001 - retained for signature/API compatibility
+    stdout: str,
+    stderr: str,  # noqa: ARG001 - retained for signature/API compatibility
 ) -> SymbolicExecutionResult:
     """Parse angr script output for vulnerability evidence."""
     vulnerable = False
@@ -347,9 +349,7 @@ async def _build_angr_script(request: SymbolicExecutionRequest) -> tuple[str, bo
                 "synthesize_angr_script: LLM script rejected by allowlist, using trusted stub"
             )
     except Exception:
-        logger.debug(
-            "synthesize_angr_script: LLM unavailable, using generic stub", exc_info=True
-        )
+        logger.debug("synthesize_angr_script: LLM unavailable, using generic stub", exc_info=True)
     return (
         generate_angr_stub(
             request.binary_path,

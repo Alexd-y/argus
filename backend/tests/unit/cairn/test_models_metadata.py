@@ -80,9 +80,9 @@ def test_migration_066_chains_from_065() -> None:
 def test_migration_066_rls_covers_every_table() -> None:
     module = _load_revision_066()
     rls_tables = set(module._RLS_TABLES)
-    assert (
-        rls_tables == EXPECTED_TABLES
-    ), "migration 066 RLS table list must match the model set exactly"
+    assert rls_tables == EXPECTED_TABLES, (
+        "migration 066 RLS table list must match the model set exactly"
+    )
     # Drop order must be the reverse-dependency permutation of the same set.
     assert set(module._DROP_ORDER) == EXPECTED_TABLES
 

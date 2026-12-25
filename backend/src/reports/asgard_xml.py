@@ -46,7 +46,7 @@ def generate_asgard_paid_xml(
     out.append(f'  <findings count="{len(p["findings"])}">')
     for f in p["findings"]:
         out.append(
-            f'    <finding id={quoteattr(str(f.get("id", "")))} severity={quoteattr(str(f.get("severity", "")))}>'
+            f"    <finding id={quoteattr(str(f.get('id', '')))} severity={quoteattr(str(f.get('severity', '')))}>"
         )
         out.append(f"      <title>{esc(f.get('title'))}</title>")
         out.append(f"      <cwe>{esc(f.get('cwe'))}</cwe>")
@@ -87,7 +87,7 @@ def generate_asgard_paid_xml(
     out.append(f"    <summary>{esc(tls.get('summary'))}</summary>")
     for r in tls.get("rows", []):
         out.append(
-            f'    <row check={quoteattr(str(r.get("check", "")))} status={quoteattr(str(r.get("status", "")))}>'
+            f"    <row check={quoteattr(str(r.get('check', '')))} status={quoteattr(str(r.get('status', '')))}>"
             f"{esc(r.get('result'))}</row>"
         )
     out.append("  </tls_analysis>")
@@ -96,7 +96,7 @@ def generate_asgard_paid_xml(
     out.append(f"    <summary>{esc(hdr.get('summary'))}</summary>")
     for r in hdr.get("rows", []):
         out.append(
-            f'    <header name={quoteattr(str(r.get("header", "")))} present={quoteattr(str(bool(r.get("present"))).lower())}>'
+            f"    <header name={quoteattr(str(r.get('header', '')))} present={quoteattr(str(bool(r.get('present'))).lower())}>"
             f"{esc(r.get('recommended'))}</header>"
         )
     out.append("  </header_analysis>")

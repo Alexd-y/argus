@@ -40,7 +40,9 @@ class TestCliHarnessContainment:
             return ExecResult(0, "reproducer-output", "", 0.01)
 
         monkeypatch.setattr(harness.settings, "sandbox_enabled", True, raising=False)
-        monkeypatch.setattr(harness.settings, "sandbox_container_name", "argus-sandbox", raising=False)
+        monkeypatch.setattr(
+            harness.settings, "sandbox_container_name", "argus-sandbox", raising=False
+        )
         monkeypatch.setattr(harness, "exec_in", _fake_exec)
 
         payload = "'; id; echo pwned '| grep x"
@@ -86,7 +88,9 @@ class TestLibraryHarnessContainment:
             return ExecResult(0, "py-out", "", 0.01)
 
         monkeypatch.setattr(harness.settings, "sandbox_enabled", True, raising=False)
-        monkeypatch.setattr(harness.settings, "sandbox_container_name", "argus-sandbox", raising=False)
+        monkeypatch.setattr(
+            harness.settings, "sandbox_container_name", "argus-sandbox", raising=False
+        )
         monkeypatch.setattr(harness, "exec_in", _fake_exec)
 
         code = "print('hello')"

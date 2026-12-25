@@ -55,7 +55,12 @@ def test_unconditional_producers_are_importable() -> None:
 
 
 def test_condition_gated_kinds_record_their_condition() -> None:
-    gated = {EvidenceKind.SCREENSHOT, EvidenceKind.VIDEO, EvidenceKind.PCAP, EvidenceKind.OAST_CALLBACK}
+    gated = {
+        EvidenceKind.SCREENSHOT,
+        EvidenceKind.VIDEO,
+        EvidenceKind.PCAP,
+        EvidenceKind.OAST_CALLBACK,
+    }
     for kind in gated:
         _ref, condition = _PRODUCERS[kind]
         assert condition, f"{kind} must record its external condition, not skip silently"
@@ -108,7 +113,9 @@ def test_pcap_filter_is_scoped_to_target() -> None:
 def test_pcap_argv_has_limits_and_is_headers_only() -> None:
     from pathlib import Path
 
-    spec = CaptureSpec(target_host="t.example", ports=(443,), max_seconds=30, max_bytes=10 * 1024 * 1024)
+    spec = CaptureSpec(
+        target_host="t.example", ports=(443,), max_seconds=30, max_bytes=10 * 1024 * 1024
+    )
     argv = build_tcpdump_argv(spec, output_path=Path("/tmp/c.pcap"))
     assert "tcpdump" in argv[0]
     assert "-s" in argv and "96" in argv  # headers-only snaplen (payload excluded)

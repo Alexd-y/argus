@@ -320,7 +320,9 @@ def test_scan_meta_passport_is_release_gate_clean():
     built = SimpleNamespace(
         scan_report_data=SimpleNamespace(scan=scan_row), ai_section_results={}, template_context={}
     )
-    rd = SimpleNamespace(target="https://svalbard.ca", created_at=datetime(2026, 11, 2, 9, tzinfo=UTC))
+    rd = SimpleNamespace(
+        target="https://svalbard.ca", created_at=datetime(2026, 11, 2, 9, tzinfo=UTC)
+    )
     meta = rp._scan_meta_for_snapshot(built, rd, "s1", "t1")
     assert isinstance(meta["started_at"], str)
     assert meta["registry_versions"] and meta["scope_summary"]

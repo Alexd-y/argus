@@ -353,8 +353,7 @@ def check_output_consistency(
                 ProseViolation(
                     "unresolvable_reference",
                     ProseSeverity.BLOCK,
-                    f"reference '[{label}]' in '{loc}' resolves to no finding/evidence "
-                    f"(R-6.2.2/3)",
+                    f"reference '[{label}]' in '{loc}' resolves to no finding/evidence (R-6.2.2/3)",
                 )
             )
 

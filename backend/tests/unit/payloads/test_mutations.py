@@ -351,9 +351,8 @@ def test_overlong_utf8_latin1_char_renders_3byte_overlong() -> None:
 
 def test_overlong_utf8_is_deterministic() -> None:
     payload = "select 1"
-    assert (
-        mutate_overlong_utf8(payload, _ctx(seed=9))
-        == mutate_overlong_utf8(payload, _ctx(seed=9))
+    assert mutate_overlong_utf8(payload, _ctx(seed=9)) == mutate_overlong_utf8(
+        payload, _ctx(seed=9)
     )
 
 

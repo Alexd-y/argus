@@ -47,7 +47,9 @@ def _filled_evidence_rowdata() -> EvidenceRowData:
 
 def test_evidence_row_roundtrip_only_loses_declared_fields() -> None:
     row = _filled_evidence_row()
-    dto = evidence_row_to_dto(row, tool_run_id=uuid4(), kind=EvidenceKind.RAW_OUTPUT, sha256="a" * 64)
+    dto = evidence_row_to_dto(
+        row, tool_run_id=uuid4(), kind=EvidenceKind.RAW_OUTPUT, sha256="a" * 64
+    )
 
     # With no context re-supplied, exactly the declared lossy fields differ.
     rebuilt = evidence_row_from_dto(

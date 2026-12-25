@@ -15,7 +15,6 @@ import hashlib
 from pathlib import Path
 
 import pytest
-
 from src.sandbox.signing import KeyManager, SignaturesFile
 
 _DARKWEB_DIR = Path(__file__).resolve().parents[3] / "config" / "darkweb"

@@ -71,9 +71,7 @@ def test_report_projection_is_client_safe() -> None:
         source="evidence",
         tool_run_id="TR-5",
     )
-    entries = build_artifact_ledger(
-        [art], referenced_keys=set(), referenced_evidence_ids={"E-77"}
-    )
+    entries = build_artifact_ledger([art], referenced_keys=set(), referenced_evidence_ids={"E-77"})
     rows = ledger_entries_for_report(entries)
     assert rows[0]["ref"] == "E-77"
     assert rows[0]["state"] == "presented"

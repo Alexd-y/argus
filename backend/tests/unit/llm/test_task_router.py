@@ -98,9 +98,9 @@ class TestTaskToRoleMapping:
     def test_task_to_role_mapping_semantically_correct(self):
         for task, expected_role in EXPECTED_ROLE_MAP.items():
             actual = _TASK_TO_ROLE.get(task)
-            assert (
-                actual == expected_role
-            ), f"{task.name} → expected '{expected_role}', got '{actual}'"
+            assert actual == expected_role, (
+                f"{task.name} → expected '{expected_role}', got '{actual}'"
+            )
 
     def test_planner_tasks_are_all_analytical(self):
         planner_tasks = [
@@ -138,9 +138,9 @@ class TestRoutingTable:
         # the cloud routing table; every other task must have an explicit route.
         all_tasks = set(LLMTask)
         routed_tasks = set(ROUTING_TABLE.keys())
-        assert (
-            routed_tasks == all_tasks - WRB_ONLY_TASKS
-        ), f"Missing routes: {all_tasks - WRB_ONLY_TASKS - routed_tasks}"
+        assert routed_tasks == all_tasks - WRB_ONLY_TASKS, (
+            f"Missing routes: {all_tasks - WRB_ONLY_TASKS - routed_tasks}"
+        )
 
     def test_wrb_only_tasks_are_not_cloud_routed(self):
         # WRB-001: no Cairn task may appear in the cloud routing table.
@@ -257,9 +257,9 @@ class TestPhaseToTaskMapping:
     def test_phase_to_task_maps_to_correct_tasks(self):
         for phase, expected_task in EXPECTED_PHASE_MAP.items():
             actual = _PHASE_TO_TASK.get(phase)
-            assert (
-                actual == expected_task
-            ), f"Phase '{phase}' → expected {expected_task.name}, got {actual}"
+            assert actual == expected_task, (
+                f"Phase '{phase}' → expected {expected_task.name}, got {actual}"
+            )
 
     def test_recon_phase_maps_to_orchestration(self):
         assert _PHASE_TO_TASK["recon"] == LLMTask.ORCHESTRATION

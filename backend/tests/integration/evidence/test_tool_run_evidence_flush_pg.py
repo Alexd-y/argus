@@ -85,10 +85,7 @@ async def test_flush_writes_tool_run_evidence_with_checksum() -> None:
         async with maker() as session:
             await set_session_tenant(session, tenant_id)
             await session.execute(
-                text(
-                    "INSERT INTO scans (id, tenant_id, target_url) "
-                    "VALUES (:id, :t, :u)"
-                ),
+                text("INSERT INTO scans (id, tenant_id, target_url) VALUES (:id, :t, :u)"),
                 {"id": scan_id, "t": tenant_id, "u": "http://target.example"},
             )
 

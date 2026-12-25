@@ -32,6 +32,7 @@ from src.mcp.services.notifications._base import (
     TARGET_REDACTED_LEN,
     hash_target,
 )
+
 from tests.api.admin.conftest import (
     TENANT_A,
     TENANT_B,

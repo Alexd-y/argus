@@ -202,9 +202,7 @@ def ledger_release_blockers(entries: list[LedgerEntry]) -> list[str]:
     unprocessed = [e for e in entries if e.state == LedgerState.UNPROCESSED]
     if not unprocessed:
         return []
-    ids = sorted(
-        (e.artifact.evidence_id or e.artifact.object_key or "?") for e in unprocessed
-    )
+    ids = sorted((e.artifact.evidence_id or e.artifact.object_key or "?") for e in unprocessed)
     shown = ", ".join(ids[:5])
     more = f" (+{len(ids) - 5} more)" if len(ids) > 5 else ""
     return [

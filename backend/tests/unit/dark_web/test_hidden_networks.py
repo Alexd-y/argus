@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import pytest
-
 from src.intel.dark_web.collectors import all_dark_web_collectors, hidden_network_collectors
 from src.intel.dark_web.contracts import DarkWebSelector, SelectorKind
 
 
 @pytest.fixture(autouse=True)
 def _no_transport(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("src.core.config.settings.dark_web_monitoring_enabled", False, raising=False)
+    monkeypatch.setattr(
+        "src.core.config.settings.dark_web_monitoring_enabled", False, raising=False
+    )
     monkeypatch.setattr("src.core.config.settings.darkweb_tor_socks", None, raising=False)
     monkeypatch.setattr("src.core.config.settings.darkweb_i2p_sam", None, raising=False)
     monkeypatch.setattr("src.core.config.settings.telegram_api_id", None, raising=False)
@@ -28,7 +29,9 @@ def test_all_collectors_includes_hidden() -> None:
 
 @pytest.mark.asyncio
 async def test_tor_disabled_even_with_socks_but_global_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("src.core.config.settings.darkweb_tor_socks", "socks5://tor:9050", raising=False)
+    monkeypatch.setattr(
+        "src.core.config.settings.darkweb_tor_socks", "socks5://tor:9050", raising=False
+    )
     # global flag still off -> disabled
     from src.intel.dark_web.collectors.hidden_networks import TorCrawlerCollector
 

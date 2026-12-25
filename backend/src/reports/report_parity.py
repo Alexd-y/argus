@@ -136,9 +136,7 @@ def midgard_projection_blockers(full_ids: set[str], projected_ids: set[str]) -> 
     """
     phantom = projected_ids - full_ids
     if phantom:
-        return [
-            f"R-6.2.4: Midgard projection invented finding id(s): {sorted(phantom)[:5]}"
-        ]
+        return [f"R-6.2.4: Midgard projection invented finding id(s): {sorted(phantom)[:5]}"]
     return []
 
 

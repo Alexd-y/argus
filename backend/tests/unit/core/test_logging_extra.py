@@ -60,7 +60,9 @@ def _restore_root_logging():
     root.setLevel(saved_level)
 
 
-def test_configure_logging_console_renders_extra(monkeypatch, capsys, _restore_root_logging) -> None:
+def test_configure_logging_console_renders_extra(
+    monkeypatch, capsys, _restore_root_logging
+) -> None:
     from src.core import logging_config
 
     monkeypatch.setattr(logging_config.settings, "log_format", "console", raising=False)

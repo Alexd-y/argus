@@ -201,9 +201,8 @@ class OASTToken(BaseModel):
         # runs -scan-everywhere and correlates the 33-char token in the URL
         # path — so the label-prefix invariant only applies to the internal
         # wildcard-subdomain scheme.
-        if (
-            self.backend is not OASTBackendKind.INTERACTSH
-            and not self.subdomain.startswith(self.dns_label + ".")
+        if self.backend is not OASTBackendKind.INTERACTSH and not self.subdomain.startswith(
+            self.dns_label + "."
         ):
             raise ValueError("subdomain must start with the issued dns_label")
         return self

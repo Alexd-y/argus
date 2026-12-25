@@ -196,9 +196,9 @@ class TestGlobalStop:
         # silently overwritten the first.
         assert client.set.call_count == 2
         for call in client.set.call_args_list:
-            assert (
-                call.kwargs.get("nx") is True
-            ), "set_global must use SET NX for atomic write-or-fail"
+            assert call.kwargs.get("nx") is True, (
+                "set_global must use SET NX for atomic write-or-fail"
+            )
 
     def test_set_global_strips_and_caps_reason(
         self, service: KillSwitchService, operator_subject: str

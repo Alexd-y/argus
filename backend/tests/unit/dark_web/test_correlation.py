@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.intel.dark_web.collectors.base import BaseCollector
 from src.intel.dark_web.contracts import (
     DarkWebRawRecord,

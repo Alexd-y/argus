@@ -53,7 +53,12 @@ def clean_hsts_display(value: Any) -> str:
     if not s:
         return "—"
     low = s.lower()
-    if "not offered" in low or "not present" in low or "not supported" in low or low in ("no", "none"):
+    if (
+        "not offered" in low
+        or "not present" in low
+        or "not supported" in low
+        or low in ("no", "none")
+    ):
         return "not offered"
     return s[:500]
 
@@ -354,7 +359,8 @@ def parse_openssl_output(
 
 
 def extract_value(
-    line: str, key: str  # noqa: ARG001 - retained for signature/API compatibility
+    line: str,
+    key: str,  # noqa: ARG001 - retained for signature/API compatibility
 ) -> str:
     if ":" in line:
         parts = line.split(":", 1)

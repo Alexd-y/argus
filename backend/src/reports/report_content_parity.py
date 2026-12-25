@@ -134,9 +134,7 @@ def _declarative_parity_blockers(doc: ReportDocumentV1, texts: dict[str, str]) -
     # Markdown emits raw text; XML/HTML escape it — so only the latter are unescaped back
     # to the source form before matching.
     norm_texts = {
-        fmt: _norm(texts[fmt], unescape=(fmt != "md"))
-        for fmt in _READABLE_FORMATS
-        if fmt in texts
+        fmt: _norm(texts[fmt], unescape=(fmt != "md")) for fmt in _READABLE_FORMATS if fmt in texts
     }
     if not norm_texts:
         return []

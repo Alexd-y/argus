@@ -26,9 +26,7 @@ def _sel() -> DarkWebSelector:
 
 
 def test_registered_in_default_collector_set() -> None:
-    assert any(
-        isinstance(c, IntelxSearchCollector) for c in default_breach_first_collectors()
-    )
+    assert any(isinstance(c, IntelxSearchCollector) for c in default_breach_first_collectors())
 
 
 def test_disabled_without_key() -> None:

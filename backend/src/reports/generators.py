@@ -2807,7 +2807,11 @@ def generate_csv(
         prio = (
             "CRITICAL"
             if sev == "critical"
-            else "HIGH" if sev == "high" else "MEDIUM" if sev == "medium" else "LOW"
+            else "HIGH"
+            if sev == "high"
+            else "MEDIUM"
+            if sev == "medium"
+            else "LOW"
         )
         writer.writerow(
             [
@@ -3656,6 +3660,7 @@ def generate_markdown(
             generate_asgard_paid_markdown,
             generate_midgard_free_markdown,
         )
+
         if _is_midgard_tier(_mk_tier):
             return generate_midgard_free_markdown(data, jinja_context=jinja_context)
         return generate_asgard_paid_markdown(data, jinja_context=jinja_context)

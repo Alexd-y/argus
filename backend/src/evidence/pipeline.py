@@ -101,8 +101,12 @@ class EvidencePipeline:
                 content_type,
             )
         except Exception as exc:
-            self._audit_failure(tenant_id, scan_id, kind, sha256_hex, redacted, "storage_upload_exception")
-            raise EvidencePersistError(f"evidence upload failed for tool_run {tool_run_id}") from exc
+            self._audit_failure(
+                tenant_id, scan_id, kind, sha256_hex, redacted, "storage_upload_exception"
+            )
+            raise EvidencePersistError(
+                f"evidence upload failed for tool_run {tool_run_id}"
+            ) from exc
         return self._finish(
             object_key=object_key,
             redacted=redacted,
@@ -142,8 +146,12 @@ class EvidencePipeline:
                 content_type,
             )
         except Exception as exc:
-            self._audit_failure(tenant_id, scan_id, kind, sha256_hex, redacted, "storage_upload_exception")
-            raise EvidencePersistError(f"evidence upload failed for tool_run {tool_run_id}") from exc
+            self._audit_failure(
+                tenant_id, scan_id, kind, sha256_hex, redacted, "storage_upload_exception"
+            )
+            raise EvidencePersistError(
+                f"evidence upload failed for tool_run {tool_run_id}"
+            ) from exc
         return self._finish(
             object_key=object_key,
             redacted=redacted,
@@ -183,7 +191,9 @@ class EvidencePipeline:
     ) -> EvidenceDTO:
         """Validate the upload result, build the DTO, and emit the success audit."""
         if object_key is None:
-            self._audit_failure(tenant_id, scan_id, kind, sha256_hex, redacted, "storage_upload_none")
+            self._audit_failure(
+                tenant_id, scan_id, kind, sha256_hex, redacted, "storage_upload_none"
+            )
             raise EvidencePersistError(f"evidence upload returned None for tool_run {tool_run_id}")
         evidence = EvidenceDTO(
             id=uuid4(),

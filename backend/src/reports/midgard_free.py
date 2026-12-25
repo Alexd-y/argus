@@ -417,7 +417,10 @@ def build_midgard_intel(
         "dns": {"source": "recon:ownership_evidence(dig/dnspython)", "collected_at": collected_at},
         "email_auth": {"source": "recon:dns_security_findings", "collected_at": collected_at},
         "tls": {"source": "recon:ssl_tls_analysis(testssl)", "collected_at": collected_at},
-        "technologies": {"source": "recon:tech_profile(whatweb/httpx)", "collected_at": collected_at},
+        "technologies": {
+            "source": "recon:tech_profile(whatweb/httpx)",
+            "collected_at": collected_at,
+        },
         "subdomains": {"source": "recon:subdomain_enum", "collected_at": collected_at},
         "asn": {"source": "recon:asnmap", "collected_at": collected_at},
     }

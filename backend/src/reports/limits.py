@@ -20,6 +20,7 @@ EVIDENCE_REFS_MAX = 64
 #: Max characters retained per evidence ref string (data_collector.py).
 EVIDENCE_SNIPPET_MAXLEN = 500
 
+
 def cap_with_overflow[T](seq: list[T], limit: int) -> tuple[list[T], int]:
     """Return ``(seq[:limit], dropped)`` where ``dropped`` is the count beyond ``limit``.
 

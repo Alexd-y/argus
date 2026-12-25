@@ -74,11 +74,7 @@ def _cvss_cell(f) -> str | None:  # noqa: ANN001 - ReportFinding
     if f.cvss_vector:
         ver = f.cvss_version or "CVSS"
         prefix = f"{score} " if score is not None else ""
-        body = (
-            f"({ver}/{f.cvss_vector})"
-            if ":" not in str(f.cvss_vector)
-            else f"({f.cvss_vector})"
-        )
+        body = f"({ver}/{f.cvss_vector})" if ":" not in str(f.cvss_vector) else f"({f.cvss_vector})"
         return f"{prefix}{body}"
     return f"{score} (severity_basis: heuristic — no vector)"
 

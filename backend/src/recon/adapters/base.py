@@ -44,7 +44,8 @@ class ToolAdapter(abc.ABC):
         """Recon stages this tool supports."""
 
     async def validate_config(
-        self, config: dict[str, Any]  # noqa: ARG002 - adapter base-class default signature
+        self,
+        config: dict[str, Any],  # noqa: ARG002 - adapter base-class default signature
     ) -> bool:
         """Validate tool-specific configuration. Override for custom validation."""
         return True

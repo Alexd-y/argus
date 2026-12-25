@@ -21,8 +21,15 @@ _DWM = {
 
 def _summary() -> ReportSummary:
     return ReportSummary(
-        critical=0, high=0, medium=0, low=0, info=0,
-        technologies=[], sslIssues=0, headerIssues=0, leaksFound=False,
+        critical=0,
+        high=0,
+        medium=0,
+        low=0,
+        info=0,
+        technologies=[],
+        sslIssues=0,
+        headerIssues=0,
+        leaksFound=False,
     )
 
 

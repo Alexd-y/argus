@@ -255,7 +255,9 @@ class SourceAnalyzer:
         return sources[:500]
 
     def _identify_auth_patterns(
-        self, repo: Path, language: str  # noqa: ARG002 - retained for signature/API compatibility
+        self,
+        repo: Path,
+        language: str,  # noqa: ARG002 - retained for signature/API compatibility
     ) -> list[dict[str, Any]]:
         """Identify authentication/authorization patterns in the codebase."""
         patterns: list[dict[str, Any]] = []

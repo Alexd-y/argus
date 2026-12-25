@@ -25,18 +25,11 @@ def test_finding_ids_in_canonical_json() -> None:
 
 
 def test_equal_sets_are_clean() -> None:
-    assert (
-        finding_id_set_parity(
-            {"api": {"A", "B"}, "report": {"A", "B"}}, reference="api"
-        )
-        == []
-    )
+    assert finding_id_set_parity({"api": {"A", "B"}, "report": {"A", "B"}}, reference="api") == []
 
 
 def test_phantom_id_always_blocks() -> None:
-    blockers = finding_id_set_parity(
-        {"api": {"A"}, "report": {"A", "GHOST"}}, reference="api"
-    )
+    blockers = finding_id_set_parity({"api": {"A"}, "report": {"A", "GHOST"}}, reference="api")
     assert any("exposes finding id" in b and "GHOST" in b for b in blockers)
 
 
@@ -44,9 +37,7 @@ def test_missing_id_blocks_unless_subset_allowed() -> None:
     sets = {"api": {"A", "B", "C"}, "report": {"A"}}
     assert any("missing finding id" in b for b in finding_id_set_parity(sets, reference="api"))
     # A projection source is allowed to carry a strict subset.
-    assert (
-        finding_id_set_parity(sets, reference="api", subset_ok=frozenset({"report"})) == []
-    )
+    assert finding_id_set_parity(sets, reference="api", subset_ok=frozenset({"report"})) == []
 
 
 def test_phantom_blocks_even_for_subset_source() -> None:

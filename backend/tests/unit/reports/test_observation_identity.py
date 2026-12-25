@@ -15,7 +15,9 @@ class _F:
 
 
 def test_fingerprint_key_becomes_observation_id() -> None:
-    obs, prov = _observation_identity(_F(fingerprint_key="fp-abc", provenance={"source": "recon:httpx"}))
+    obs, prov = _observation_identity(
+        _F(fingerprint_key="fp-abc", provenance={"source": "recon:httpx"})
+    )
     assert obs == "fp-abc"
     assert prov == "recon:httpx"
 

@@ -92,7 +92,7 @@ def test_tentative_injectable_then_retracted_is_suppressed() -> None:
     # tentative line must NOT survive as a finding (regression guard).
     retracted = (
         "[INFO] GET parameter 'q' appears to be 'AND boolean-based blind - WHERE or HAVING "
-        "clause' injectable (with --string=\"oblonga\")\n"
+        'clause\' injectable (with --string="oblonga")\n'
         "[WARNING] false positive or unexploitable injection point detected\n"
         "[WARNING] GET parameter 'q' is not injectable\n"
     )

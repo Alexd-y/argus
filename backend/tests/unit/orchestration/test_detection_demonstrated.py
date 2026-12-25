@@ -34,6 +34,9 @@ def test_non_demonstrating_findings_return_empty() -> None:
     assert _detection_demonstrated_summary({"proof_of_concept": {"tool": "whatweb"}}) == ""
     assert _detection_demonstrated_summary({"title": "Missing Security Headers"}) == ""
     # A dalfox *candidate* without browser verification is not a demonstration.
-    assert _detection_demonstrated_summary(
-        {"source_tool": "dalfox", "proof_of_concept": {"tool": "dalfox", "payload": "<x>"}}
-    ) == ""
+    assert (
+        _detection_demonstrated_summary(
+            {"source_tool": "dalfox", "proof_of_concept": {"tool": "dalfox", "payload": "<x>"}}
+        )
+        == ""
+    )

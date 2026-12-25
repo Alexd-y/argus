@@ -71,9 +71,9 @@ def test_vp04_inputs_bridge_no_false_positive():
     )
     snap, sections = rp._vp04_inputs(doc)
     report = validate_valhalla_completeness(snap, sections)
-    assert not any(
-        v.source_key in ("findings", "tool_runs") for v in report.violations
-    ), report.violations
+    assert not any(v.source_key in ("findings", "tool_runs") for v in report.violations), (
+        report.violations
+    )
 
 
 def test_degrade_document_for_llm_merge_failure():

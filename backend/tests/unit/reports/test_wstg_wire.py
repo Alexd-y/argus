@@ -131,9 +131,7 @@ def test_xml_omits_wstg_element_when_absent(_flag_off):
         _ReportData([]), scan_meta={"scan_id": "s1"}, scan_report_data=_SRD(["nmap"])
     )
     root = fromstring(render_xml(doc))
-    assert not any(
-        isinstance(el.tag, str) and el.tag.endswith("wstg") for el in root.iter()
-    )
+    assert not any(isinstance(el.tag, str) and el.tag.endswith("wstg") for el in root.iter())
 
 
 def test_html_contains_wstg_section_when_present(_flag_on):

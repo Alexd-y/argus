@@ -83,18 +83,12 @@ class TestParseBatch:
         assert [p.payload for p in out] == ["x"]
 
     def test_dedupe_and_cap(self) -> None:
-        text = (
-            '{"payloads": ['
-            + ",".join(f'{{"payload": "p{i % 2}"}}' for i in range(6))
-            + "]}"
-        )
+        text = '{"payloads": [' + ",".join(f'{{"payload": "p{i % 2}"}}' for i in range(6)) + "]}"
         out = _parse_batch(text, 2)
         assert [p.payload for p in out] == ["p0", "p1"]
 
     def test_length_and_garbage_filters(self) -> None:
-        text = (
-            '{"payloads": [{"payload": "' + "x" * 3000 + '"}, {"payload": ""}, 42]}'
-        )
+        text = '{"payloads": [{"payload": "' + "x" * 3000 + '"}, {"payload": ""}, 42]}'
         assert _parse_batch(text, 4) == []
         assert _parse_batch("no json at all", 4) == []
         assert _parse_batch("", 4) == []
@@ -144,9 +138,7 @@ class TestGeneratePayloadBatch:
         m.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_cache_miss_stores_audit_row(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_cache_miss_stores_audit_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "argus_payload_engine_enabled", True)
         sess = _session_mock(None)  # lookup miss
         with (
@@ -157,17 +149,13 @@ class TestGeneratePayloadBatch:
                 new=AsyncMock(return_value='{"payloads": [{"payload": "gen"}]}'),
             ),
         ):
-            out = await generate_payload_batch(
-                _req(tenant_id=_TENANT, scan_id=str(uuid.uuid4()))
-            )
+            out = await generate_payload_batch(_req(tenant_id=_TENANT, scan_id=str(uuid.uuid4())))
         assert [p.payload for p in out] == ["gen"]
         sess.add.assert_called_once()
         sess.commit.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_llm_failure_degrades_to_empty(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_llm_failure_degrades_to_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "argus_payload_engine_enabled", True)
         with patch(
             "src.llm.facade.call_llm_unified",

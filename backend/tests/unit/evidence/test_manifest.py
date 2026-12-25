@@ -21,7 +21,9 @@ def test_root_hash_is_order_independent_and_sensitive() -> None:
     b = [ManifestEntry("k2", "h2"), ManifestEntry("k1", "h1")]
     assert compute_root_hash(a) == compute_root_hash(b)  # reproducible regardless of order
     assert compute_root_hash(a) != compute_root_hash([ManifestEntry("k1", "h1")])
-    assert compute_root_hash(a) != compute_root_hash([ManifestEntry("k1", "h1"), ManifestEntry("k2", "X")])
+    assert compute_root_hash(a) != compute_root_hash(
+        [ManifestEntry("k1", "h1"), ManifestEntry("k2", "X")]
+    )
 
 
 def test_verify_integrity_clean() -> None:

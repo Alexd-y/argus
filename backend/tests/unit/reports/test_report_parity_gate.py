@@ -38,9 +38,7 @@ def test_parity_gate_detects_doctored_omission():
     canon = _canon(doc)
     canon["md"] = canon["md"].replace(b"F-1", b"XXX")  # drop the finding id from Markdown
     blockers = content_parity_blockers(canon, doc=doc)
-    assert any(
-        "ReportFinding.finding_id" in b and "md" in b for b in blockers
-    ), blockers
+    assert any("ReportFinding.finding_id" in b and "md" in b for b in blockers), blockers
 
 
 def test_parity_gate_backward_compatible_without_doc():

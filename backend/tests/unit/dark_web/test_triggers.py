@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.intel.dark_web import triggers
 
 
@@ -18,14 +17,19 @@ class _VulnOut:
 
 
 def test_t1_skipped_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("src.core.config.settings.dark_web_monitoring_enabled", False, raising=False)
+    monkeypatch.setattr(
+        "src.core.config.settings.dark_web_monitoring_enabled", False, raising=False
+    )
     calls: list = []
     monkeypatch.setattr(
         "src.celery.tasks.darkweb_tasks.darkweb_sweep_task",
         type("T", (), {"delay": staticmethod(lambda *a, **k: calls.append(a))}),
     )
     res = triggers.trigger_recon_sweep(
-        scan_id="s", tenant_id="t", target="https://acme.com", options={"dark_web": {"enabled": True}},
+        scan_id="s",
+        tenant_id="t",
+        target="https://acme.com",
+        options={"dark_web": {"enabled": True}},
         recon_out=_ReconOut(),
     )
     assert res["enqueued"] is False
@@ -41,8 +45,11 @@ def test_t1_enqueues_when_all_gates_pass(monkeypatch: pytest.MonkeyPatch) -> Non
         type("T", (), {"delay": staticmethod(lambda *a, **k: calls.append(a))}),
     )
     res = triggers.trigger_recon_sweep(
-        scan_id="s", tenant_id="t", target="https://acme.com",
-        options={"dark_web": {"enabled": True}}, recon_out=_ReconOut(),
+        scan_id="s",
+        tenant_id="t",
+        target="https://acme.com",
+        options={"dark_web": {"enabled": True}},
+        recon_out=_ReconOut(),
     )
     assert res["enqueued"] is True
     assert res["domain"] == "acme.com"
@@ -58,8 +65,11 @@ def test_t2_enqueues_findings(monkeypatch: pytest.MonkeyPatch) -> None:
         type("T", (), {"delay": staticmethod(lambda *a, **k: calls.append(a))}),
     )
     res = triggers.trigger_finding_correlation(
-        scan_id="s", tenant_id="t", target="acme.com",
-        options={"dark_web": {"enabled": True}}, vuln_out=_VulnOut(),
+        scan_id="s",
+        tenant_id="t",
+        target="acme.com",
+        options={"dark_web": {"enabled": True}},
+        vuln_out=_VulnOut(),
     )
     assert res["enqueued"] is True
     assert res["findings"] == 1
@@ -69,7 +79,10 @@ def test_t2_enqueues_findings(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_t2_skipped_when_include_findings_false(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("src.core.config.settings.dark_web_monitoring_enabled", True, raising=False)
     res = triggers.trigger_finding_correlation(
-        scan_id="s", tenant_id="t", target="acme.com",
-        options={"dark_web": {"enabled": True, "include_findings": False}}, vuln_out=_VulnOut(),
+        scan_id="s",
+        tenant_id="t",
+        target="acme.com",
+        options={"dark_web": {"enabled": True, "include_findings": False}},
+        vuln_out=_VulnOut(),
     )
     assert res["enqueued"] is False

@@ -301,9 +301,7 @@ def test_grounded_executive_fallback_counter_consistent_with_unknown() -> None:
     total, bands = _parse_counts(text)
     assert sum(bands.values()) == total == 6
     assert "unknown: 1" in text
-    assert not any(
-        v.rule == "counter_mismatch" for v in check_output_consistency(text)
-    )
+    assert not any(v.rule == "counter_mismatch" for v in check_output_consistency(text))
 
 
 def test_report_validation_failure_payload_shape() -> None:

@@ -108,9 +108,7 @@ def test_hardened_overlay_covers_all_socket_mounts() -> None:
     # Services whose socket mount the overlay drops (volumes overridden to empty
     # / no docker.sock left).
     dropped = {
-        name
-        for name, svc in hardened.items()
-        if "volumes" in svc and not _has_socket_mount(svc)
+        name for name, svc in hardened.items() if "volumes" in svc and not _has_socket_mount(svc)
     }
     missing = socket_services - dropped
     assert not missing, (

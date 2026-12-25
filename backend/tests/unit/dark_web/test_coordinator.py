@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.intel.dark_web.catalog import load_catalog
 from src.intel.dark_web.collectors.base import BaseCollector
 from src.intel.dark_web.contracts import (
@@ -80,8 +79,14 @@ async def test_run_sweep_no_persistence() -> None:
 async def test_run_sweep_empty_when_no_collectors_enabled() -> None:
     sel = DarkWebSelector(kind=SelectorKind.EMAIL, value="a@acme.com")
     report = await run_sweep(
-        session=None, tenant_id="t", scan_id="s", selectors=[sel],
-        collectors=[], store_raw=False, persist=False, audit=False,
+        session=None,
+        tenant_id="t",
+        scan_id="s",
+        selectors=[sel],
+        collectors=[],
+        store_raw=False,
+        persist=False,
+        audit=False,
     )
     assert report.status.value == "ran_empty"
     assert report.observations == []

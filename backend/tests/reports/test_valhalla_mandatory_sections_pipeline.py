@@ -362,9 +362,7 @@ def test_align_valhalla_wstg_display_matches_authoritative_coverage() -> None:
     )
     template_context = {"wstg_coverage": legacy}
 
-    with patch.object(
-        sb, "_build_wstg_block", return_value={"coverage_pct": 3.125}
-    ):
+    with patch.object(sb, "_build_wstg_block", return_value={"coverage_pct": 3.125}):
         rp._align_valhalla_wstg_display(report_data, template_context, tier="valhalla")
     assert legacy["coverage_percentage"] == 3.125
     assert template_context["wstg_coverage"]["coverage_percentage"] == 3.125
@@ -373,7 +371,9 @@ def test_align_valhalla_wstg_display_matches_authoritative_coverage() -> None:
     # value untouched (the report then stays an honest draft, never a wrong number).
     other = {"coverage_percentage": 26.0}
     rp._align_valhalla_wstg_display(
-        SimpleNamespace(valhalla_context=SimpleNamespace(wstg_coverage=other), findings=[], evidence=[]),
+        SimpleNamespace(
+            valhalla_context=SimpleNamespace(wstg_coverage=other), findings=[], evidence=[]
+        ),
         {"wstg_coverage": other},
         tier="midgard",
     )
@@ -382,7 +382,9 @@ def test_align_valhalla_wstg_display_matches_authoritative_coverage() -> None:
     none_cov = {"coverage_percentage": 26.0}
     with patch.object(sb, "_build_wstg_block", return_value=None):
         rp._align_valhalla_wstg_display(
-            SimpleNamespace(valhalla_context=SimpleNamespace(wstg_coverage=none_cov), findings=[], evidence=[]),
+            SimpleNamespace(
+                valhalla_context=SimpleNamespace(wstg_coverage=none_cov), findings=[], evidence=[]
+            ),
             {"wstg_coverage": none_cov},
             tier="valhalla",
         )

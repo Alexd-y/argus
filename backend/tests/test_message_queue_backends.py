@@ -41,7 +41,9 @@ def test_factory_disabled_returns_noop() -> None:
 
 def test_factory_backend_selection() -> None:
     nats_be = get_message_queue(
-        SimpleNamespace(message_queue_enabled=True, message_queue_backend="nats", nats_url="nats://h")
+        SimpleNamespace(
+            message_queue_enabled=True, message_queue_backend="nats", nats_url="nats://h"
+        )
     )
     assert isinstance(nats_be, NatsJetStreamBackend)
     rmq = get_message_queue(
@@ -51,7 +53,9 @@ def test_factory_backend_selection() -> None:
     )
     assert isinstance(rmq, RabbitMQBackend)
     assert isinstance(
-        get_message_queue(SimpleNamespace(message_queue_enabled=True, message_queue_backend="bogus")),
+        get_message_queue(
+            SimpleNamespace(message_queue_enabled=True, message_queue_backend="bogus")
+        ),
         _NoopBackend,
     )
 

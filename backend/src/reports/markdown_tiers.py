@@ -66,8 +66,8 @@ def generate_midgard_free_markdown(
         "",
         "| Critical | High | Medium | Low | Info |",
         "|---|---|---|---|---|",
-        f"| {sc.get('critical',0)} | {sc.get('high',0)} | {sc.get('medium',0)} "
-        f"| {sc.get('low',0)} | {sc.get('info',0)} |",
+        f"| {sc.get('critical', 0)} | {sc.get('high', 0)} | {sc.get('medium', 0)} "
+        f"| {sc.get('low', 0)} | {sc.get('info', 0)} |",
         "",
         "## Target Intelligence",
         "",
@@ -134,8 +134,8 @@ def generate_asgard_paid_markdown(
         "",
         "| Critical | High | Medium | Low | Info |",
         "|---|---|---|---|---|",
-        f"| {sc.get('critical',0)} | {sc.get('high',0)} | {sc.get('medium',0)} "
-        f"| {sc.get('low',0)} | {sc.get('info',0)} |",
+        f"| {sc.get('critical', 0)} | {sc.get('high', 0)} | {sc.get('medium', 0)} "
+        f"| {sc.get('low', 0)} | {sc.get('info', 0)} |",
         "",
         "## Findings",
         "",
@@ -151,7 +151,9 @@ def generate_asgard_paid_markdown(
             ("Status", f.get("status")),
             ("Confidence", f.get("confidence")),
         ]
-        L.append(" · ".join(f"**{k}:** {v}" for k, v in bits if str(v or "").strip() not in ("", "()")))
+        L.append(
+            " · ".join(f"**{k}:** {v}" for k, v in bits if str(v or "").strip() not in ("", "()"))
+        )
         if f.get("exploit_demonstrated"):
             L.append("")
             L.append(f"- **Exploitation:** {_clean(f.get('exploit_summary') or 'demonstrated')}")
@@ -210,6 +212,8 @@ def generate_asgard_paid_markdown(
         for step in roadmap:
             L.append(f"- {_clean(step)}")
         L.append("")
-    if not any(ai.get(k) for k in ("vulnerability_description", "business_risk", "prioritized_roadmap")):
+    if not any(
+        ai.get(k) for k in ("vulnerability_description", "business_risk", "prioritized_roadmap")
+    ):
         L += ["_Not available._", ""]
     return ("\n".join(L)).encode("utf-8")

@@ -42,7 +42,9 @@ class _Answer:
 _BY_TYPE = {
     "NS": _Answer([_Rd("ns1.vercel-dns.com."), _Rd("ns2.vercel-dns.com.")]),
     "MX": _Answer([_Rd("0 svalbard-ca.mail.protection.outlook.com.")]),
-    "SOA": _Answer([_Rd("ns1.vercel-dns.com. hostmaster.nsone.net. 1721422316 43200 7200 1209600 600")]),
+    "SOA": _Answer(
+        [_Rd("ns1.vercel-dns.com. hostmaster.nsone.net. 1721422316 43200 7200 1209600 600")]
+    ),
     "A": _Answer([_Rd("216.198.79.1")]),
 }
 

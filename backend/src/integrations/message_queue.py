@@ -27,9 +27,7 @@ def _require_valid_topic(topic: str) -> None:
     topics are allowed on the bus.
     """
     if topic not in VALID_TOPICS:
-        raise ValueError(
-            f"unknown message-queue topic {topic!r}; valid: {sorted(VALID_TOPICS)}"
-        )
+        raise ValueError(f"unknown message-queue topic {topic!r}; valid: {sorted(VALID_TOPICS)}")
 
 
 class MessageQueueBackend(ABC):

@@ -93,7 +93,14 @@ def test_optional_extras_only_tool_selection_keeps_full_ti_base() -> None:
         js_analysis=True,
         screenshots=True,
         tool_selection=frozenset(
-            {"url_history", "content_discovery", "js_analysis", "asnmap", "screenshots", "deep_port_scan"}
+            {
+                "url_history",
+                "content_discovery",
+                "js_analysis",
+                "asnmap",
+                "screenshots",
+                "deep_port_scan",
+            }
         ),
         wordlist_path="",
         rate_limit_rps=10,
@@ -384,5 +391,10 @@ def test_tool_selection_does_not_narrow_extras() -> None:
         ReconStepId.DEEP_PORT_SCAN,
     ):
         assert extra in steps
-    for essential in (ReconStepId.WHOIS, ReconStepId.DIG, ReconStepId.DNS_DEPTH, ReconStepId.HTTP_SURFACE):
+    for essential in (
+        ReconStepId.WHOIS,
+        ReconStepId.DIG,
+        ReconStepId.DNS_DEPTH,
+        ReconStepId.HTTP_SURFACE,
+    ):
         assert essential in steps

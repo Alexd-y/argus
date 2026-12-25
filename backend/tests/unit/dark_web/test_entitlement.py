@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from src.intel.dark_web.entitlement import tenant_has_dwm_entitlement
 
 _TID = "11111111-1111-1111-1111-111111111111"

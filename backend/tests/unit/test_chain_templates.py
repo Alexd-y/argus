@@ -231,7 +231,9 @@ def test_singleton_loads_and_resets() -> None:
         reset_signed_chain_registry()
 
 
-def test_singleton_fail_open_on_bad_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_singleton_fail_open_on_bad_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     empty = tmp_path / "empty-chains"
     empty.mkdir()
     monkeypatch.setattr(ct, "_chains_catalog_dir", lambda: empty)

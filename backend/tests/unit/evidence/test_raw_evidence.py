@@ -113,7 +113,10 @@ def test_record_raw_artifact_evidence_empty_data_noop() -> None:
     from src.tools import executor
 
     scan = str(_uuid.uuid4())
-    assert record_raw_artifact_evidence(
-        tenant_id="t", scan_id=scan, object_key="k", ext="txt", data=b"", description="x"
-    ) is None
+    assert (
+        record_raw_artifact_evidence(
+            tenant_id="t", scan_id=scan, object_key="k", ext="txt", data=b"", description="x"
+        )
+        is None
+    )
     assert executor.drain_pending_evidence(scan) == []

@@ -44,8 +44,13 @@ def test_tier_never_exceeds_2_even_if_rule_says_4() -> None:
     bad_rules = {
         "defaults": {"exposure_type": "mention", "severity": "info", "evidence_tier": 9},
         "rules": [
-            {"id": "evil", "match": ["pwn"], "exposure_type": "credential",
-             "severity": "critical", "evidence_tier": 4},
+            {
+                "id": "evil",
+                "match": ["pwn"],
+                "exposure_type": "credential",
+                "severity": "critical",
+                "evidence_tier": 4,
+            },
         ],
     }
     assert classify(_rec("total pwn here"), bad_rules).evidence_tier == 2  # clamped from 4

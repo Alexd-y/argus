@@ -194,9 +194,7 @@ class TestQuickBoundedLlm:
         async def _coro() -> str:
             return "RESULT"
 
-        out = await _quick_bounded_llm(
-            lambda: _coro(), scan_options={}, scan_id="s", phase="recon"
-        )
+        out = await _quick_bounded_llm(lambda: _coro(), scan_options={}, scan_id="s", phase="recon")
         assert out == "RESULT"
 
     @pytest.mark.asyncio

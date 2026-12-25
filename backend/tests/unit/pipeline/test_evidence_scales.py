@@ -116,7 +116,9 @@ _CONSUMERS: dict[str, frozenset[str]] = {
 def _literal_members(subscript: ast.Subscript) -> frozenset[str]:
     sl = subscript.slice
     elts = sl.elts if isinstance(sl, ast.Tuple) else [sl]
-    return frozenset(e.value for e in elts if isinstance(e, ast.Constant) and isinstance(e.value, str))
+    return frozenset(
+        e.value for e in elts if isinstance(e, ast.Constant) and isinstance(e.value, str)
+    )
 
 
 def test_no_local_literal_copies_of_the_scale() -> None:

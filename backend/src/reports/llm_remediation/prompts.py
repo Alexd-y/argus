@@ -139,8 +139,7 @@ def get_closure_prompt(context_json: dict[str, Any]) -> tuple[str, str, str]:
         "поля обязательны, НИКАКИХ лишних полей:\n"
         + _CLOSURE_SCHEMA_SPEC
         + "\npermitted_closure_status уже вычислен приложением — не усиливай его.\n"
-        "Входные данные: "
-        + _dump(context_json)
+        "Входные данные: " + _dump(context_json)
     )
     return CLOSURE_SYSTEM_PROMPT, user, CLOSURE_PROMPT_VERSION
 

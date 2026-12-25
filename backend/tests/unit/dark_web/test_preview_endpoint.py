@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 
 import pytest
-
 from src.api.routers.intelligence import dark_web_preview
 from src.api.schemas import DarkWebPreviewRequest
 
@@ -16,7 +15,9 @@ def _decode(resp) -> dict:  # noqa: ANN001
 
 @pytest.mark.asyncio
 async def test_preview_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("src.core.config.settings.dark_web_monitoring_enabled", False, raising=False)
+    monkeypatch.setattr(
+        "src.core.config.settings.dark_web_monitoring_enabled", False, raising=False
+    )
     body = DarkWebPreviewRequest(options={"dark_web": {"enabled": True}})
     data = _decode(await dark_web_preview(body))
     assert data["success"] is True
@@ -27,7 +28,9 @@ async def test_preview_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_preview_prefilter_passes_when_flag_and_optin(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_preview_prefilter_passes_when_flag_and_optin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr("src.core.config.settings.dark_web_monitoring_enabled", True, raising=False)
     body = DarkWebPreviewRequest(options={"dark_web": {"enabled": True}})
     data = _decode(await dark_web_preview(body))

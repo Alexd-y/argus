@@ -75,7 +75,9 @@ def test_snapshot_threads_failures_and_skipped_from_meta():
         report_data,
         scan_meta={
             "tier": "valhalla",
-            "failures": [{"where": "ai_section:c", "reason_code": "generation_failed", "message": "m"}],
+            "failures": [
+                {"where": "ai_section:c", "reason_code": "generation_failed", "message": "m"}
+            ],
             "skipped_reasons": [{"where": "ai_section:b", "reason_code": "skipped_no_llm"}],
         },
     )

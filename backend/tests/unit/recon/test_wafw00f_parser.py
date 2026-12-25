@@ -52,9 +52,7 @@ class TestParseWafw00fOutput:
         assert out["waf_brand"] == "cloudflare"
 
     def test_unparseable_returns_none(self) -> None:
-        assert (
-            parse_wafw00f_output("totally unrelated tool output\nline two", "http://t") is None
-        )
+        assert parse_wafw00f_output("totally unrelated tool output\nline two", "http://t") is None
 
     def test_empty_returns_none(self) -> None:
         assert parse_wafw00f_output("", "http://t") is None

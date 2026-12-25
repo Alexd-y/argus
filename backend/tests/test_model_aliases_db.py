@@ -51,7 +51,14 @@ async def test_db_row_overrides_default_alias() -> None:
             _Row(
                 "argus-pentest-primary",
                 "pentest",
-                [{"key": "custom-7b", "base_url": "http://local:8000", "model": "m", "cloud_allowed": False}],
+                [
+                    {
+                        "key": "custom-7b",
+                        "base_url": "http://local:8000",
+                        "model": "m",
+                        "cloud_allowed": False,
+                    }
+                ],
             )
         ]
     )

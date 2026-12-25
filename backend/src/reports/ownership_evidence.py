@@ -160,9 +160,7 @@ def build_ownership_evidence(
         ea = recon_results.get("email_auth")
         if isinstance(ea, dict):
             email_auth = {
-                str(k): str(v)[:64]
-                for k, v in ea.items()
-                if str(k).strip() and str(v).strip()
+                str(k): str(v)[:64] for k, v in ea.items() if str(k).strip() and str(v).strip()
             }
 
     ownership_signals = sum(

@@ -29,6 +29,7 @@ def test_clean_hsts_strips_testssl_brace_artifact() -> None:
         "max-age=63072000; includeSubDomains"
     )
 
+
 # testssl.sh --jsonfile-pretty scanResult for a hardened Vercel/Let's Encrypt host:
 # only TLS 1.2 / 1.3 are offered; the legacy versions are explicitly "not offered".
 _TESTSSL_JSON = {

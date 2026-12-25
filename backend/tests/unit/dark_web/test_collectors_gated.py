@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.intel.dark_web.collectors import default_breach_first_collectors
 from src.intel.dark_web.contracts import DarkWebSelector, SelectorKind
 
@@ -20,7 +19,9 @@ def _no_dwm_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "GITHUB_TOKEN",
     ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr("src.core.config.settings.dark_web_monitoring_enabled", False, raising=False)
+    monkeypatch.setattr(
+        "src.core.config.settings.dark_web_monitoring_enabled", False, raising=False
+    )
 
 
 def test_all_collectors_disabled_without_config() -> None:

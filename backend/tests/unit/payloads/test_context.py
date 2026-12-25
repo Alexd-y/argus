@@ -143,8 +143,7 @@ def test_default_oast_placeholder_is_non_resolving() -> None:
 def test_waf_brand_prefers_declared_waf_pipeline() -> None:
     available = ["identity", "url_only", "url_double"]
     assert (
-        select_encoding_pipeline(available, SinkType.PATH, waf_brand="mod_security")
-        == "url_double"
+        select_encoding_pipeline(available, SinkType.PATH, waf_brand="mod_security") == "url_double"
     )
 
 

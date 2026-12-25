@@ -29,6 +29,7 @@ class _DenyAllScope:
     def check(self, spec):  # noqa: ANN001
         class _D:
             allowed = False
+
         return _D()
 
 
@@ -36,6 +37,7 @@ class _AllowScope:
     def check(self, spec):  # noqa: ANN001
         class _D:
             allowed = True
+
         return _D()
 
 
@@ -63,7 +65,14 @@ def test_email_cap() -> None:
 
 
 def test_finding_selectors_from_rules() -> None:
-    finding = {"id": "f1", "category": "known_cve", "product": "nginx", "version": "1.18", "cve": "CVE-2021-23017", "host": "acme.com"}
+    finding = {
+        "id": "f1",
+        "category": "known_cve",
+        "product": "nginx",
+        "version": "1.18",
+        "cve": "CVE-2021-23017",
+        "host": "acme.com",
+    }
     sels = build_finding_selectors(finding, rules=_CAT, target_domain="acme.com")
     assert any(s.kind == SelectorKind.FINDING for s in sels)
     assert all(s.finding_id == "f1" for s in sels)
@@ -72,7 +81,9 @@ def test_finding_selectors_from_rules() -> None:
 
 
 def test_finding_default_category() -> None:
-    sels = build_finding_selectors({"id": "f2", "host": "acme.com"}, rules=_CAT, target_domain="acme.com")
+    sels = build_finding_selectors(
+        {"id": "f2", "host": "acme.com"}, rules=_CAT, target_domain="acme.com"
+    )
     assert sels  # default rule yields at least the FINDING anchor
 
 

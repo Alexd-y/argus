@@ -32,12 +32,12 @@ def test_reference_marker_matches_prose_gate() -> None:
 
 
 def test_dict_findings_supported() -> None:
-    idx = build_evidence_reference_index(
-        [{"finding_id": "f-a", "evidence_refs": ["ev-9"]}]
-    )
+    idx = build_evidence_reference_index([{"finding_id": "f-a", "evidence_refs": ["ev-9"]}])
     assert idx.claim_ref == {"f-a": "CL-0001"}
     assert idx.evidence_ref == {"ev-9": "E-0001"}
-    assert idx.reference_for({"finding_id": "f-a", "evidence_refs": ["ev-9"]}) == "[CL-0001 / E-0001]"
+    assert (
+        idx.reference_for({"finding_id": "f-a", "evidence_refs": ["ev-9"]}) == "[CL-0001 / E-0001]"
+    )
 
 
 def test_reference_caps_evidence_count() -> None:

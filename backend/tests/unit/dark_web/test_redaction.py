@@ -33,7 +33,9 @@ def test_assigned_secrets_redacted() -> None:
 
 
 def test_private_key_block_redacted() -> None:
-    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAImportantSecret\n-----END RSA PRIVATE KEY-----"
+    pem = (
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAImportantSecret\n-----END RSA PRIVATE KEY-----"
+    )
     out = redact_text(pem)
     assert "ImportantSecret" not in out
     assert "<redacted_private_key>" in out
