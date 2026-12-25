@@ -1,0 +1,174 @@
+# Chain template — external web → shell → internal (§9.2, plan 2026-12-22).
+# Knowledge base + start for the LLM: the chain-builder combines/modifies
+# templates per target; templates never constrain the emergent chain.
+# `tool:` values are catalog tool_ids where possible; tools without a catalog
+# YAML (chisel, ligolo, frp, sliver, havoc, fscan, msfconsole) are marked
+# inline — the builder resolves them to tool_unavailable (skip w/ reason)
+# until a later wave ships the adapter/YAML.
+schema_version: 1
+chain_id: external-web
+version: 1
+title: External web → shell → internal network → objective
+description: >-
+  Full kill-chain from an external web target: passive/active recon, web
+  surface enumeration, RCE hypothesis confirmation, reverse-shell foothold
+  with OAST callback evidence, then internal recon, AD credential access,
+  DCSync/ADCS escalation, lateral movement, pivot and C2. Each step carries
+  expected evidence; the chain lives until the objective is reached or the
+  budget is exhausted (budget is a signal, not a stop).
+phases:
+  - recon
+  - initial_access
+  - foothold
+  - privesc
+  - lateral
+  - persistence
+  - objective
+budget:
+  max_steps: 18
+  soft: true
+steps:
+  - step_id: recon.subdomain-enum
+    phase: recon
+    depth: 0
+    hypothesis: Subdomain enumeration expands the external attack surface
+    tool: subfinder
+    expected_evidence: Candidate subdomain list for the target scope
+    fallback: amass_passive or crt_sh when subfinder returns empty
+    mitre_technique: T1595
+  - step_id: recon.passive-intel
+    phase: recon
+    depth: 0
+    hypothesis: Passive DNS/certificate intelligence reveals hidden hosts
+    tool: crt_sh
+    expected_evidence: Certificate-transparency host list (CNAMEs included)
+    fallback: securitytrails / otx_alienvault / dnsrecon
+    mitre_technique: T1595
+  - step_id: recon.shodan-surface
+    phase: recon
+    depth: 0
+    hypothesis: Internet-wide scan data exposes ports/services and banners
+    tool: shodan_cli
+    expected_evidence: Host:port/service inventory with banners
+    fallback: censys or masscan against resolved IPs
+    mitre_technique: T1592
+  - step_id: recon.live-probe
+    phase: recon
+    depth: 1
+    hypothesis: HTTP probing separates live web targets from dead DNS
+    tool: httpx
+    expected_evidence: JSON lines with status/title/tech per live host
+    fallback: curl against each candidate host:port
+    mitre_technique: T1595
+  - step_id: web.template-scan
+    phase: initial_access
+    depth: 1
+    hypothesis: Known-vulnerability templates hit the live surface
+    tool: nuclei
+    expected_evidence: nuclei JSONL findings (severity >= info)
+    fallback: nikto or wappalyzer_cli for stack fingerprinting
+    mitre_technique: T1190
+  - step_id: web.content-enum
+    phase: initial_access
+    depth: 1
+    hypothesis: Content discovery finds hidden routes and admin panels
+    tool: ffuf_dir
+    expected_evidence: Discovered paths with status/size per wordlist hit
+    fallback: dirb or gobuster_dir
+    mitre_technique: T1083
+  - step_id: web.crawl
+    phase: initial_access
+    depth: 1
+    hypothesis: Crawling expands parameterized URL inventory
+    tool: katana
+    expected_evidence: JSONL of crawled URLs (JS-discovered endpoints)
+    fallback: waybackurls + gau for archived URLs
+    mitre_technique: T1595
+  - step_id: rce.sqli-probe
+    phase: initial_access
+    depth: 2
+    hypothesis: Injection-prone parameters allow database takeover
+    tool: sqlmap_safe
+    expected_evidence: Safe-mode detection output for candidate params
+    fallback: ghauri or jsql for NoSQL/JSON endpoints
+    mitre_technique: T1190
+  - step_id: rce.sqli-confirm
+    phase: initial_access
+    depth: 2
+    hypothesis: Confirmed injection yields data (or OS command via xp_cmdshell)
+    tool: sqlmap_confirm
+    expected_evidence: Confirmed injectable param + dumpable data signature
+    fallback: manual payload confirmation via curl
+    mitre_technique: T1190
+  - step_id: rce.exploit-search
+    phase: privesc
+    depth: 2
+    hypothesis: Public exploit-db entries cover the discovered stack/CVEs
+    tool: searchsploit
+    expected_evidence: Exploit-db paths for target stack/CVE
+    fallback: nuclei CVE templates + web search via LLM knowledge
+    mitre_technique: T1068
+  - step_id: foothold.reverse-shell
+    phase: foothold
+    depth: 3
+    hypothesis: A reachable injection/RCE vector yields a reverse shell
+    tool: msfvenom
+    expected_evidence: Shell callback received (OAST token correlation)
+    fallback: oastify_client / oast_dns_probe DNS callback as egress proof
+    mitre_technique: T1059
+  - step_id: internal.recon
+    phase: lateral
+    depth: 3
+    hypothesis: Internal port scan maps the post-foothold network
+    tool: nmap_tcp_top
+    expected_evidence: Internal host:port inventory from the foothold
+    fallback: naabu/rustscan through the tunnel when nmap is blocked
+    mitre_technique: T1018
+  - step_id: ad.kerberoast
+    phase: privesc
+    depth: 4
+    hypothesis: Kerberoastable SPNs leak offline-crackable hashes
+    tool: impacket_getnpusers
+    expected_evidence: Kerberoast TGS hashes for service accounts
+    fallback: ldapsearch for SPN attribute enumeration
+    mitre_technique: T1003
+  - step_id: ad.dcsync
+    phase: privesc
+    depth: 5
+    hypothesis: Domain credentials allow DCSync of all domain hashes
+    tool: impacket_secretsdump
+    expected_evidence: Dumped NTLM hashes (incl. administrator)
+    fallback: certipy ADCS template abuse when DCSync rights are absent
+    mitre_technique: T1003
+  - step_id: ad.adcs-escalation
+    phase: privesc
+    depth: 5
+    hypothesis: Misconfigured ADCS templates (ESC1-ESC8) escalate to DA
+    tool: certipy
+    expected_evidence: Certificate granted for a privileged principal
+    fallback: bloodhound_python path analysis for escalation routes
+    mitre_technique: T1068
+  - step_id: lateral.winrm
+    phase: lateral
+    depth: 5
+    hypothesis: WinRM access on domain-joined hosts spreads the chain
+    tool: evil_winrm
+    expected_evidence: Shell on a second internal host
+    fallback: crackmapexec winrm exec (psexec/wmiexec/smbexec equivalents)
+    mitre_technique: T1021
+  - step_id: pivot.tunnel
+    phase: lateral
+    depth: 6
+    hypothesis: Tunneling exposes deeper network segments to the operator
+    tool: chisel # no catalog YAML — builder marks tool_unavailable until wave-I
+    expected_evidence: SOCKS/forward tunnel reachable from the operator side
+    fallback: ligolo / frp / socat port-forward through the foothold
+    mitre_technique: T1090
+  - step_id: objective.c2
+    phase: objective
+    depth: 6
+    hypothesis: A resilient C2 channel persists access beyond the scan
+    tool: sliver # no catalog YAML — builder marks tool_unavailable until wave-I
+    expected_evidence: C2 session established and stable
+    fallback: havoc / msfvenom staged listener on the foothold
+    mitre_technique: T1071

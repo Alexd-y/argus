@@ -1,0 +1,77 @@
+# Chain template — cloud storage (§9.2, plan 2026-12-22).
+# s3scanner/cloudbrute/azure-class discovery → public buckets → creds/keys →
+# internal. Knowledge base + start for the LLM; templates never constrain.
+# Note: catalog ships cloudsploit/scoutsuite/prowler/cloud_metadata_check —
+# s3scanner/cloudbrute have no catalog YAML (builder: tool_unavailable).
+schema_version: 1
+chain_id: cloud-storage
+version: 1
+title: Cloud storage — bucket discovery → public exposure → creds → internal
+description: >-
+  Multi-cloud storage discovery (bucket names from passive intel, org naming
+  patterns), verification of public read/write exposure, credential and key
+  harvest from public artifacts, then bridge into the internal cloud posture.
+phases:
+  - recon
+  - initial_access
+  - privesc
+budget:
+  max_steps: 7
+  soft: true
+steps:
+  - step_id: cs.bucket-discovery
+    phase: recon
+    depth: 0
+    hypothesis: Org-derived bucket names exist on cloud storage providers
+    tool: cloudsploit
+    expected_evidence: Candidate/existing bucket inventory per provider
+    fallback: passive intel (crt_sh/urlscan/otx) + naming-pattern guesses
+    mitre_technique: T1580
+  - step_id: cs.multi-cloud-scan
+    phase: recon
+    depth: 0
+    hypothesis: Cloud posture scanning reveals storage accounts and policies
+    tool: scoutsuite
+    expected_evidence: Storage account inventory with public-access flags
+    fallback: prowler for the same scope with different coverage
+    mitre_technique: T1580
+  - step_id: cs.passive-leaks
+    phase: initial_access
+    depth: 1
+    hypothesis: Passive sources leak bucket URLs and object paths
+    tool: urlscan
+    expected_evidence: Archived cloud-storage URLs for the org scope
+    fallback: otx_alienvault / gau / waybackurls for object-level leaks
+    mitre_technique: T1592
+  - step_id: cs.public-verify
+    phase: initial_access
+    depth: 1
+    hypothesis: Public-read/write buckets allow unauthenticated access
+    tool: curl
+    expected_evidence: 200 on listing/object GET without credentials
+    fallback: cloud_metadata_check for IMDS-reachable exposure
+    mitre_technique: T1530
+  - step_id: cs.cred-harvest
+    phase: privesc
+    depth: 2
+    hypothesis: Public repos/artifacts leak cloud credentials and keys
+    tool: gitleaks
+    expected_evidence: Leaked access keys/tokens with cloud scope
+    fallback: trufflehog / detect_secrets / github_search on org repos
+    mitre_technique: T1552
+  - step_id: cs.internal-bridge
+    phase: privesc
+    depth: 3
+    hypothesis: Cloud creds bridge into internal workloads and metadata
+    tool: cloud_metadata_check
+    expected_evidence: IMDS/instance-role access from the cloud workload
+    fallback: prowler re-scan with harvested creds for internal inventory
+    mitre_technique: T1021
+  - step_id: cs.objective-data
+    phase: objective
+    depth: 3
+    hypothesis: Objective = data ownership (read/write/delete on target data)
+    tool: curl
+    expected_evidence: Controlled read+write (or delete) proof on target data
+    fallback: scoutsuite/prowler finding diff before/after claim
+    mitre_technique: T1530

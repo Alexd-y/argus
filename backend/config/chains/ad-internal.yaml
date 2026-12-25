@@ -1,0 +1,102 @@
+# Chain template — internal AD (§9.2, plan 2026-12-22).
+# LLMNR/NBT-NS poisoning → relay → creds → DCSync / ADCS. Knowledge base +
+# start for the LLM; templates never constrain the emergent chain.
+schema_version: 1
+chain_id: ad-internal
+version: 1
+title: Internal AD — poisoning → relay → creds → DCSync/ADCS → objective
+description: >-
+  Internal Active Directory kill-chain: name-service poisoning to capture
+  NTLMv2, optional relay to SMB/HTTP/LDAP, Kerberoast/AS-REP credential
+  harvest, offline cracking, then DCSync or ADCS template escalation to
+  domain compromise.
+phases:
+  - recon
+  - initial_access
+  - privesc
+  - lateral
+  - objective
+budget:
+  max_steps: 10
+  soft: true
+steps:
+  - step_id: ad.network-map
+    phase: recon
+    depth: 0
+    hypothesis: Host discovery maps AD-relevant services (LDAP/SMB/Kerberos)
+    tool: nmap_tcp_top
+    expected_evidence: DC/domain-controller inventory (389/445/88 open)
+    fallback: enum4linux_ng or smbclient against broadcast range
+    mitre_technique: T1018
+  - step_id: ad.llmnr-poisoning
+    phase: initial_access
+    depth: 1
+    hypothesis: LLMNR/NBT-NS poisoning captures NTLMv2 challenge/responses
+    tool: responder
+    expected_evidence: Captured NetNTLMv2 hashes for domain users
+    fallback: ntlmrelayx in intercept mode without a DC relay target
+    mitre_technique: T1557
+  - step_id: ad.ntlm-relay
+    phase: initial_access
+    depth: 1
+    hypothesis: Relay of captured/authenticated NTLM reaches SMB/HTTP/LDAP
+    tool: ntlmrelayx
+    expected_evidence: Relay session with authenticated principal output
+    fallback: direct hash capture offline-cracked instead of relay
+    mitre_technique: T1557
+  - step_id: ad.kerberoast
+    phase: privesc
+    depth: 2
+    hypothesis: Kerberoastable SPNs yield offline-crackable service hashes
+    tool: impacket_getnpusers
+    expected_evidence: Kerberoast TGS hashes (RC4/HMAC) for SPN accounts
+    fallback: impacket_getnpusers with no-passreq for AS-REP roastable users
+    mitre_technique: T1003
+  - step_id: ad.offline-crack
+    phase: privesc
+    depth: 2
+    hypothesis: Offline cracking recovers plaintext for captured hashes
+    tool: hashcat
+    expected_evidence: Cracked plaintext credentials (mode 13100/522 etc.)
+    fallback: john or ophcrack on the same hash corpus
+    mitre_technique: T1110
+  - step_id: ad.dcsync
+    phase: privesc
+    depth: 3
+    hypothesis: Replication rights allow DCSync of the whole domain
+    tool: impacket_secretsdump
+    expected_evidence: Full domain hash dump incl. administrator/krbtgt
+    fallback: certipy ADCS escalation when DCSync rights are missing
+    mitre_technique: T1003
+  - step_id: ad.adcs-esc
+    phase: privesc
+    depth: 3
+    hypothesis: ADCS template misconfigurations (ESC1-ESC8) grant DA certs
+    tool: certipy
+    expected_evidence: PKINIT/certificate auth as a privileged principal
+    fallback: bloodhound_python shortest-path-to-DA analysis
+    mitre_technique: T1068
+  - step_id: ad.bloodhound-map
+    phase: lateral
+    depth: 3
+    hypothesis: AD graph analysis reveals remaining escalation/lateral paths
+    tool: bloodhound_python
+    expected_evidence: Attack-path JSON (owned principals → DA)
+    fallback: ldapsearch manual SPN/group enumeration
+    mitre_technique: T1083
+  - step_id: ad.lateral-winrm
+    phase: lateral
+    depth: 4
+    hypothesis: Domain creds spread access over WinRM/SMB management ports
+    tool: evil_winrm
+    expected_evidence: Shell on additional domain-joined hosts
+    fallback: crackmapexec exec/smbclient share access
+    mitre_technique: T1021
+  - step_id: objective.domain-admin
+    phase: objective
+    depth: 5
+    hypothesis: Domain admin (or DA-equivalent) reached = objective complete
+    tool: evil_winrm # psexec/wmiexec equivalents via crackmapexec
+    expected_evidence: Authenticated session as Domain Admins member
+    fallback: secretsdump krbtgt twice (golden-ticket prerequisite) as proof
+    mitre_technique: T1021

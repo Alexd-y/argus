@@ -1,0 +1,67 @@
+# Chain template — subdomain takeover (§9.2, plan 2026-12-22).
+# crtsh/gau → dangling CNAME → takeover → foothold → sibling scope.
+# Knowledge base + start for the LLM; templates never constrain the chain.
+schema_version: 1
+chain_id: subdomain-takeover
+version: 1
+title: Subdomain takeover — dangling CNAME → foothold → sibling scope
+description: >-
+  Passive collection of subdomains and CNAME targets, detection of dangling
+  CNAMEs (provider no longer resolves), takeover registration proof, then
+  foothold on the hijacked host and re-enumeration of sibling scope.
+phases:
+  - recon
+  - initial_access
+  - foothold
+budget:
+  max_steps: 6
+  soft: true
+steps:
+  - step_id: st.passive-collection
+    phase: recon
+    depth: 0
+    hypothesis: Passive sources enumerate subdomains incl. CNAME targets
+    tool: crt_sh
+    expected_evidence: Subdomain list with CNAME chains (CT + archived)
+    fallback: gau / waybackurls / urlscan / securitytrails for archived hosts
+    mitre_technique: T1595
+  - step_id: st.resolve-check
+    phase: recon
+    depth: 1
+    hypothesis: Some CNAME targets no longer resolve (dangling)
+    tool: dnsx
+    expected_evidence: NXDOMAIN/empty-answer set for CNAME targets
+    fallback: dig per candidate CNAME when dnsx coverage is partial
+    mitre_technique: T1595
+  - step_id: st.dangling-verify
+    phase: initial_access
+    depth: 1
+    hypothesis: Dangling CNAMEs point to claimable provider resources
+    tool: dig
+    expected_evidence: CNAME to provider domain with no A/AAAA answer
+    fallback: httpx probe of the dangling host (default-cert/404 signature)
+    mitre_technique: T1595
+  - step_id: st.takeover-proof
+    phase: initial_access
+    depth: 2
+    hypothesis: Claiming the provider resource proves takeover control
+    tool: httpx
+    expected_evidence: Claimed content served on the former subdomain
+    fallback: searchsploit for takeover modules / provider-specific claim
+    mitre_technique: T1190
+  - step_id: st.foothold
+    phase: foothold
+    depth: 3
+    hypothesis: The hijacked host exposes a vulnerable surface for foothold
+    tool: nuclei
+    expected_evidence: Template findings on the takeover host
+    fallback: ffuf_dir + katana content/param enumeration
+    mitre_technique: T1190
+  - step_id: st.sibling-scope
+    phase: foothold
+    depth: 3
+    hypothesis: Takeover scope re-enumeration expands sibling subdomains
+    tool: subfinder
+    expected_evidence: Expanded subdomain inventory around the hijacked host
+    fallback: amass_passive on the parent domain
+    mitre_technique: T1595

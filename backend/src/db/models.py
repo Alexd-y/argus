@@ -1654,3 +1654,62 @@ class LlmModelAlias(Base):
     __table_args__ = (
         Index("ix_llm_model_aliases_tenant_alias", "tenant_id", "alias", unique=True),
     )
+
+
+class ChainStep(Base):
+    """Attack-chain step state (§9.3, plan 2026-12-22).
+
+    One row per chain-builder step. ``chain_id`` groups the steps of one
+    chain; ``parent_id`` branches it into a tree (NULL = root). Rows persist
+    across worker restarts so an emergent chain survives interruption — this
+    is also the persistent todolist ARTEX reuses. ``step`` carries the full
+    step contract (§9.1: hypothesis, tool, payload, expected_evidence,
+    fallback, mitre_technique, depth); phase/depth/mitre_technique/status are
+    promoted projections for the report and the ATT&CK heat-map.
+    """
+
+    __tablename__ = "chain_steps"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    scan_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("scans.id", ondelete="CASCADE"), nullable=False
+    )
+    #: Groups the steps of one chain; several chains may coexist per scan.
+    chain_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    #: Tree branching: NULL = chain root; otherwise the parent step id.
+    parent_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("chain_steps.id", ondelete="CASCADE"), nullable=True
+    )
+    #: Originating template id (config/chains/*.yaml); NULL = emergent.
+    template_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: recon | initial_access | foothold | privesc | lateral | persistence |
+    #: objective | custom.
+    phase: Mapped[str] = mapped_column(String(32), nullable=False)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: Step contract JSON (§9.1).
+    step: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    #: Promoted projection of step["mitre_technique"] for heat-maps.
+    mitre_technique: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    #: planned | running | done | failed | skipped.
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: Primary evidence produced by this step (findings.id); SET NULL on delete.
+    evidence_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("findings.id", ondelete="SET NULL"), nullable=True
+    )
+    error: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    __table_args__ = (
+        Index("ix_chain_steps_scan_id", "scan_id"),
+        Index("ix_chain_steps_chain_id", "chain_id"),
+        Index("ix_chain_steps_parent_id", "parent_id"),
+        Index("ix_chain_steps_scan_status", "scan_id", "status"),
+    )
