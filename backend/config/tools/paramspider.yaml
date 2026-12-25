@@ -17,11 +17,9 @@ network_policy:
     - "9.9.9.9"
 image: "argus-kali-web:latest"
 command_template:
-  - "paramspider"
-  - "-d"
-  - "{domain}"
-  - "-o"
-  - "{out_dir}/paramspider.txt"
+  - "sh"
+  - "-c"
+  - "paramspider -d {domain} -s 2>/dev/null | grep -E '^https?://' > {out_dir}/paramspider.txt || true"
 parse_strategy: text_lines
 evidence_artifacts:
   - "/out/paramspider.txt"

@@ -138,12 +138,31 @@ RUN pip3 install --no-cache-dir --break-system-packages xsstrike
 # + local core/ package (script dir auto-joins sys.path) — NO pip install needed, which
 # also avoids the debian-managed requests RECORD conflict. `-h` smoke test validates
 # imports at build time.
+# W4 §15 fix: ssrfmap writes SSRFmap.log + loot/ NEXT TO THE SCRIPT (Path(__file__).parent,
+# ssrfmap.py:116 + core/), so a root-owned /opt/ssrfmap crashed real runs with
+# PermissionError on mkdir 'loot' (-h smoke test never touches those paths). chown the
+# checkout to the runtime user so both are creatable on the read-only-stable rootfs.
 RUN git clone --depth 1 https://github.com/swisskyrepo/SSRFmap.git /opt/ssrfmap \
     && test -f /opt/ssrfmap/ssrfmap.py \
+    && chown -R argus:argus /opt/ssrfmap \
     && printf '#!/bin/sh\nexport HOME=/tmp/ssrfmap-home\nmkdir -p "$HOME"\nexec python3 /opt/ssrfmap/ssrfmap.py "$@"\n' > /usr/local/bin/ssrfmap \
     && chmod +x /usr/local/bin/ssrfmap \
     && /usr/local/bin/ssrfmap -h >/dev/null 2>&1 \
     || { echo "ERROR: ssrfmap install failed (upstream layout changed?)"; exit 1; }
+
+# commix (§11 Web/API row, destructive tier). Kali's apt commix 4.1 is broken on the
+# image's Python 3.14 — `ImportError: cannot import name 'entry_point' from
+# 'src.core.main'` at every invocation (W4 probe). Upstream master (v4.2, verified
+# 2026-12-24) imports clean on 3.14. Install into an isolated venv (adtools/jwt_tool
+# pattern) and force the symlink into /usr/local/bin so it shadows /usr/bin/commix
+# (PATH precedent — same technique as the httpx-toolkit alias above). Version sanity
+# is fail-closed: refuse to ship anything but a v4.x that reports its version.
+RUN python3 -m venv /opt/commix-venv \
+    && /opt/commix-venv/bin/pip install --no-cache-dir git+https://github.com/commixproject/commix.git \
+    && ln -sf /opt/commix-venv/bin/commix /usr/local/bin/commix \
+    && v=$(/usr/local/bin/commix --version 2>&1 | tail -1) \
+    && echo "commix: $v" \
+    && case "$v" in v4*) ;; *) echo "ERROR: commix version unexpected: $v"; exit 1;; esac
 
 # jwt_tool (ticarpi/jwt_tool — JWT analysis/attack toolkit; not in Kali apt, not on PyPI).
 # Clone + ISOLATED venv + thin launcher; upstream layout verified 2026-12-24 (master root).

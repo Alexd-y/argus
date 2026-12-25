@@ -18,7 +18,7 @@ image: "argus-kali-web:latest"
 command_template:
   - "sh"
   - "-c"
-  - "ssrfmap -r {in_dir}/req.txt -p {params} -m readfiles,portscan -o {out_dir}/ssrfmap.txt"
+  - "ssrfmap -r {in_dir}/req.txt -p {params} -m readfiles,portscan > {out_dir}/ssrfmap.txt 2>&1 || true"
 parse_strategy: text_lines
 evidence_artifacts:
   - "/out/ssrfmap.txt"
