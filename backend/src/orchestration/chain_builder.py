@@ -580,6 +580,18 @@ class ChainBuilder:
 
         target = str(step.get("target") or self._target)
         kind = _step_target_kind(step.get("target_kind")) or _infer_target_kind(target)
+        # Placeholders the chain context can derive but the step YAML does
+        # not carry: sqlmap ``--safe-url`` (safe), ffuf ``-w`` (wordlist,
+        # same default the API routers use), nmap ``{ip}`` (nmap resolves
+        # hostnames via DNS). Tools needing context the chain cannot know
+        # (httpx ``in_dir``, msfvenom LHOST/LPORT, AD credentials) remain
+        # skipped with ``signed_path_unavailable`` by design.
+        host_part = target.split("//", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+        extra_params = {
+            "safe": target,
+            "wordlist": "/usr/share/wordlists/dirb/common.txt",
+            "ip": host_part,
+        }
         result = await run_signed_tool(
             tool,
             target,
@@ -587,6 +599,7 @@ class ChainBuilder:
             scan_id=self._scan_id,
             tenant_id=self._tenant_id,
             target_kind=kind,
+            extra_parameters=extra_params,
             auto_approve=self._auto_approve,
         )
         if result is None:
