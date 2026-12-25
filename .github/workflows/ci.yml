@@ -175,7 +175,6 @@ jobs:
   # rendered manifests against Kubernetes schemas via kubeconform.
   helm-lint:
     runs-on: ubuntu-latest
-    if: hashFiles('infra/helm/argus/Chart.yaml') != ''
     steps:
       - uses: actions/checkout@v4
 

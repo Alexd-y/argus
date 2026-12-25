@@ -104,7 +104,7 @@ env:
 
 jobs:
   kev-hpa-kind:
-    name: KEV-aware HPA on kind k8s ${{ env.KIND_K8S_VERSION }}
+    name: KEV-aware HPA on kind k8s v1.31.0
     runs-on: ubuntu-latest
     # Worst-case: setup ~3m + Prometheus stack ready ~3m + scale-up wait 60s
     # + scale-down wait 330s (stabilizationWindow + buffer) + teardown ~30s

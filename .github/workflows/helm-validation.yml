@@ -168,7 +168,6 @@ jobs:
     name: Helm policy.enabled toggle + Kyverno CRD validation
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: hashFiles('infra/helm/argus/Chart.yaml') != ''
     permissions:
       contents: read
 
@@ -277,7 +276,6 @@ jobs:
     name: Helm prometheusAdapter toggle + ConfigMap shape
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: hashFiles('infra/helm/argus/Chart.yaml') != ''
     permissions:
       contents: read
 
@@ -422,7 +420,6 @@ jobs:
     name: Helm autoscaling.kevAware toggle + HPA shape
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: hashFiles('infra/helm/argus/Chart.yaml') != ''
     permissions:
       contents: read
 
@@ -612,7 +609,6 @@ jobs:
     name: Helm unittest (KEV-HPA alerts contract)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: hashFiles('infra/helm/argus/Chart.yaml') != ''
     permissions:
       contents: read
 

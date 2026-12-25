@@ -65,7 +65,7 @@ env:
 
 jobs:
   policy-test:
-    name: Kyverno policy-test on kind k8s ${{ env.KIND_K8S_VERSION }}
+    name: Kyverno policy-test on kind k8s v1.31.0
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
