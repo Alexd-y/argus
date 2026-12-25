@@ -120,7 +120,7 @@ jobs:
       # ``aiosqlite`` is added on top of this set ONLY for the
       # per_tenant leg (next step) because nothing else needs an
       # async DB driver.
-      - name: Install minimal Python deps (Jinja2 + sqlalchemy + pydantic)
+      - name: Install minimal Python deps (Jinja2 + sqlalchemy + pydantic + pyyaml)
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
@@ -148,11 +148,18 @@ jobs:
           if [[ -z "${pyds_pin}" ]]; then
             pyds_pin="pydantic-settings>=2.1.0"
           fi
-          pip install "${jinja_pin}" "${sqla_pin}" "${pyd_pin}" "${pyds_pin}"
+          # render_pdfa_sample.py imports yaml (variant/fixture loading);
+          # without PyYAML the render step dies with ModuleNotFoundError
+          # and every leg fails before basic.pdf exists.
+          yaml_pin="$(grep -iE '^[[:space:]]*PyYAML' backend/requirements.txt | head -n1)"
+          if [[ -z "${yaml_pin}" ]]; then
+            yaml_pin="PyYAML>=6.0"
+          fi
+          pip install "${jinja_pin}" "${sqla_pin}" "${pyd_pin}" "${pyds_pin}" "${yaml_pin}"
           # Verify the import chain succeeds before TeX Live install
           # so a missing transitive dep surfaces as a crisp red leg
           # instead of hiding behind a 200-line latexmk log later.
-          python -c "import jinja2, sqlalchemy, pydantic, pydantic_settings; print('jinja2', jinja2.__version__); print('sqlalchemy', sqlalchemy.__version__); print('pydantic', pydantic.VERSION)"
+          python -c "import jinja2, sqlalchemy, pydantic, pydantic_settings, yaml; print('jinja2', jinja2.__version__); print('sqlalchemy', sqlalchemy.__version__); print('pydantic', pydantic.VERSION); print('pyyaml', yaml.__version__)"
 
       # C7-T02 follow-up (DEBUG-5, Option A): the per_tenant matrix leg
       # now actually exercises ``resolve_tenant_pdf_archival_format``

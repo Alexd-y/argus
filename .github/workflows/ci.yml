@@ -65,7 +65,7 @@ jobs:
         env:
           # SQLite in-memory DSN keeps src.db.session importable without a
           # real PG host — the engine constructor uses StaticPool here.
-          DATABASE_URL: sqlite+aiosqlite:///:memory:
+          DATABASE_URL: "sqlite+aiosqlite:///:memory:"
           JWT_SECRET: test-secret-for-ci-only
           DEFAULT_TENANT_ID: 00000000-0000-0000-0000-000000000001
           ARGUS_TEST_MODE: "1"
