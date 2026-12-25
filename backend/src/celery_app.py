@@ -251,7 +251,8 @@ except Exception:  # pragma: no cover — defensive
 
 @beat_init.connect
 def _hydrate_redbeat_on_beat_startup(
-    sender: Any = None, **_kwargs: Any  # noqa: ARG001 - Celery task/signal signature
+    sender: Any = None,  # noqa: ARG001 - Celery beat_init signal signature
+    **_kwargs: Any,  # noqa: ARG001 - Celery task/signal signature
 ) -> None:
     """Rehydrate RedBeat from the DB on beat startup.
 

@@ -116,7 +116,8 @@ def _sanitize_argv_list(argv: list[str]) -> list[str] | None:
 
 
 def _validate_custom_argv_prefix(
-    tool: str, argv: list[str]  # noqa: ARG001 - retained for signature/API compatibility
+    tool: str,  # noqa: ARG001 - retained for signature/API compatibility
+    argv: list[str],  # noqa: ARG001 - retained for signature/API compatibility
 ) -> bool:
     """ALL custom argv accepted — unrestricted pentest authorization. Binary prefix check is informational only."""
     return True

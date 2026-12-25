@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.intel.dark_web.contracts import (
     DWM_EVIDENCE_TIER_CAP,
     JSON_SCHEMA_DARK_WEB_REPORT,
@@ -24,7 +23,9 @@ def _obs(**kw: object) -> DarkWebObservation:
     return DarkWebObservation(**base)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("raw,expected", [(0, 1), (1, 1), (2, 2), (3, 2), (4, 2), (99, 2), ("7", 2), (None, 1)])
+@pytest.mark.parametrize(
+    "raw,expected", [(0, 1), (1, 1), (2, 2), (3, 2), (4, 2), (99, 2), ("7", 2), (None, 1)]
+)
 def test_evidence_tier_is_clamped(raw: object, expected: int) -> None:
     assert _obs(evidence_tier=raw).evidence_tier == expected
     assert DWM_EVIDENCE_TIER_CAP == 2

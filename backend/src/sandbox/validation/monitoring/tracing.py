@@ -146,7 +146,8 @@ class NetworkPolicyEnforcer:
 
     @staticmethod
     def allow_outbound(
-        container_id: str, domains: list[str]  # noqa: ARG004 - iptables backend interface signature
+        container_id: str,  # noqa: ARG004 - iptables backend interface signature
+        domains: list[str],  # noqa: ARG004 - iptables backend interface signature
     ) -> list[str]:
         """Generate iptables allow rules for specific domains."""
         rules = []

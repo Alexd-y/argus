@@ -55,7 +55,8 @@ class AuthTestingContextV2(BaseModel):
 
 
 def build_auth_testing_context(
-    scenario: str, findings: list[dict]  # noqa: ARG001 - retained for signature/API compatibility
+    scenario: str,  # noqa: ARG001 - retained for signature/API compatibility
+    findings: list[dict],  # noqa: ARG001 - retained for signature/API compatibility
 ) -> AuthTestingContextV2:
     context = AuthTestingContextV2(
         testing_methodology="OWASP WSTG + PTES",
@@ -88,7 +89,8 @@ def build_auth_testing_context(
 
 
 def build_idor_tests(
-    endpoint: str, target_field: str  # noqa: ARG001 - retained for signature/API compatibility
+    endpoint: str,
+    target_field: str,  # noqa: ARG001 - retained for signature/API compatibility
 ) -> dict:
     return {
         "endpoint": endpoint,

@@ -250,7 +250,8 @@ def tool_id_is_catalog_safe(tool_id: str, catalog: frozenset[str]) -> bool:
 
 
 def _record_failure(
-    schema_id: str, task: str  # noqa: ARG001 - retained for signature/API compatibility
+    schema_id: str,  # noqa: ARG001 - retained for signature/API compatibility
+    task: str,  # noqa: ARG001 - retained for signature/API compatibility
 ) -> None:
     record_llm_schema_failure(
         alias="quick",
