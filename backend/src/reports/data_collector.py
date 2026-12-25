@@ -56,6 +56,7 @@ from src.recon.stage3_storage import download_stage3_artifact, get_stage3_root_f
 from src.recon.stage4_storage import STAGE4_ROOT_FILES, download_stage4_artifact
 from src.recon.stage_object_download import StageObjectFetchError
 from src.reports.canonical_findings import apply_canonical_finding_pipeline
+from src.reports.chain_report import ChainReportSection, collect_chain_sections
 from src.reports.limits import EVIDENCE_REFS_MAX, EVIDENCE_SNIPPET_MAXLEN, cap_with_overflow
 from src.reports.report_quality_gate import (
     apply_security_header_table_gap_to_findings,
@@ -508,6 +509,11 @@ class ScanReportData(BaseModel):
     dark_web_monitoring: dict[str, Any] | None = None
     #: CONT-009 — honest coverage statuses + occurrence key references for export/AI.
     coverage_occurrence: dict[str, Any] = Field(default_factory=dict)
+
+    #: §9.4 (plan 2026-12-22): attack-chain sections (chain_steps → report
+    #: narrative + ATT&CK heat-map + remediation); empty when the chain builder
+    #: was disabled or no chain ran for this scan.
+    chains: list[ChainReportSection] = Field(default_factory=list)
 
 
 def _scan_row_from_orm(row: ScanModel) -> ScanRowData:
@@ -1030,6 +1036,9 @@ class ReportDataCollector:
             session, tid, sid, getattr(scan_data, "target", "") or ""
         )
 
+        # §9.4: attack-chain sections — fail-open, empty when no chain ran.
+        chain_sections = await collect_chain_sections(session, tid, sid)
+
         out = ScanReportData(
             scan_id=sid,
             tenant_id=tid,
@@ -1057,6 +1066,7 @@ class ReportDataCollector:
             hibp_pwned_password_summary=hibp_pwned_password_summary,
             dark_web_monitoring=dark_web_monitoring,
             coverage_occurrence=valhalla_ctx.coverage_occurrence,
+            chains=chain_sections,
         )
         logger.info(
             "report_data_collector_done",

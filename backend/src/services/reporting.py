@@ -48,6 +48,7 @@ from src.reports.ai_text_generation import (
     AITextDeduplicator,
     run_ai_text_generation,
 )
+from src.reports.chain_report import chain_sections_for_template_context
 from src.reports.data_collector import (
     FindingRow,
     OwaspCategorySummaryEntry,
@@ -1794,6 +1795,9 @@ class ReportGenerator:
             "valhalla_context": data.valhalla_context.model_dump(mode="json"),
             "coverage_occurrence": data.valhalla_context.coverage_occurrence,
             "wstg_coverage": data.valhalla_context.wstg_coverage,
+            "chain_sections": chain_sections_for_template_context(
+                getattr(data, "chains", []) or [], tier_norm
+            ),
             "test_limitations": data.valhalla_context.test_limitations,
             "report_executor_display_name": settings.report_executor_display_name,
             "tool_runs": [tr.model_dump(mode="json") for tr in data.tool_runs],
