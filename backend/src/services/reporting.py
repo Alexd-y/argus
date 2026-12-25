@@ -1798,6 +1798,7 @@ class ReportGenerator:
             "chain_sections": chain_sections_for_template_context(
                 getattr(data, "chains", []) or [], tier_norm
             ),
+            "stealth_review": getattr(data, "stealth_review", None) or {},
             "test_limitations": data.valhalla_context.test_limitations,
             "report_executor_display_name": settings.report_executor_display_name,
             "tool_runs": [tr.model_dump(mode="json") for tr in data.tool_runs],

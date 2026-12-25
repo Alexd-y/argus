@@ -1,0 +1,67 @@
+{# §9.4 + §10 report v2 — attack-chain sections (chain_steps) and the
+   post-exploitation stealth review. Rendered on all tiers; step-by-step
+   remediation is premium-only (gated in chain_sections_for_template_context).
+   Both blocks self-hide when their context is empty (gate disabled / no chain). #}
+{% if chain_sections or stealth_review %}
+<section class="chain-stealth panel" id="chain-stealth">
+    <h2>Attack Chains &amp; Stealth Review</h2>
+    {% if chain_sections %}
+        {% for chain in chain_sections %}
+        <div class="chain-section">
+            <h3>{{ chain.template_id or chain.chain_id }}</h3>
+            {% if chain.summary %}<p>{{ chain.summary }}</p>{% endif %}
+            {% if chain.attck_heatmap %}
+            <table class="attck-heatmap">
+                <thead><tr><th>ATT&amp;CK technique</th><th>Steps</th></tr></thead>
+                <tbody>
+                {% for technique, count in chain.attck_heatmap.items() %}
+                <tr><td>{{ technique }}</td><td>{{ count }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
+            {% if chain.steps %}
+            <table class="chain-steps">
+                <thead><tr><th>#</th><th>Phase</th><th>Tool</th><th>Hypothesis</th><th>Status</th><th>Evidence</th></tr></thead>
+                <tbody>
+                {% for step in chain.steps %}
+                <tr>
+                    <td>{{ step.depth }}</td>
+                    <td>{{ step.phase }}</td>
+                    <td>{{ step.tool }}</td>
+                    <td>{{ step.hypothesis }}</td>
+                    <td>{{ step.status }}</td>
+                    <td>{% if step.output_excerpt %}{{ step.output_excerpt[:160] }}{% elif step.skip_reason %}skipped: {{ step.skip_reason }}{% else %}&mdash;{% endif %}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
+            {% if chain.remediation %}
+            <h4>Step-by-step remediation</h4>
+            <ol>{% for item in chain.remediation %}<li>{{ item }}</li>{% endfor %}</ol>
+            {% endif %}
+        </div>
+        {% endfor %}
+    {% endif %}
+    {% if stealth_review %}
+    <div class="stealth-review">
+        <h3>Stealth Review</h3>
+        <p>
+            Score: <b>{{ stealth_review.score }}</b> ·
+            Delivered: {{ "yes" if stealth_review.delivered else "no" }} ·
+            LLM reviewed: {{ "yes" if stealth_review.llm_reviewed else "no" }}
+        </p>
+        {% if stealth_review.detections %}
+        <p>Detected by target controls:</p>
+        <ul>{% for detection in stealth_review.detections %}<li>{{ detection }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% if stealth_review.adjustments %}
+        <p>Adjustments applied:</p>
+        <ul>{% for axis, value in stealth_review.adjustments.items() %}<li>{{ axis }}: {{ value }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% if stealth_review.notes %}<p>{{ stealth_review.notes }}</p>{% endif %}
+    </div>
+    {% endif %}
+</section>
+{% endif %}

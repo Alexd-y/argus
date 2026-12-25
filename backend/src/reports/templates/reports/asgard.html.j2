@@ -153,5 +153,7 @@
     </ol>
   </section>
 
+  {% include "partials/chain_and_stealth.html.j2" %}
+
   <div class="footnote"><b>{{ m.get('tier_label') or 'Asgard' }} plan{% if m.get('plan_price') %} — {{ m.get('plan_price') }}{% endif %}.</b> {{ m.get('plan_blurb') or '' }} Full proof-of-concept, raw evidence, exploit chains and the executive business-impact lens are delivered in the Valhalla report.</div>
 {% endblock %}

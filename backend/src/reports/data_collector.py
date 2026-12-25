@@ -171,6 +171,24 @@ class PhaseOutputRow(BaseModel):
     created_at: Any = None
 
 
+def extract_stealth_review(phase_outputs: list[PhaseOutputRow]) -> dict[str, Any]:
+    """§10 report v2: pull the stealth review from post-exploitation output.
+
+    Pure + fail-open: returns ``{}`` when the stealth gate is disabled, no
+    verified exploits were delivered, or the phase output is absent.
+    """
+    for row in phase_outputs or []:
+        if (row.phase or "").lower() != "post_exploitation":
+            continue
+        data = row.output_data
+        if not isinstance(data, dict):
+            continue
+        review = data.get("stealth_review")
+        if isinstance(review, dict) and review:
+            return review
+    return {}
+
+
 class ToolRunRow(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -516,6 +534,10 @@ class ScanReportData(BaseModel):
     #: was disabled or no chain ran for this scan.
     chains: list[ChainReportSection] = Field(default_factory=list)
     evidence_binding: dict[str, Any] = Field(default_factory=dict)
+    #: §10 report v2: post-exploitation stealth review (score/detections/
+    #: adjustments); empty dict when the stealth gate is disabled or no
+    #: verified exploits were delivered.
+    stealth_review: dict[str, Any] = Field(default_factory=dict)
 
 
 def _scan_row_from_orm(row: ScanModel) -> ScanRowData:
@@ -1048,6 +1070,8 @@ class ReportDataCollector:
             if (row.phase or "").lower() == "exploitation" and isinstance(row.output_data, dict):
                 exploit_dump = row.output_data
                 break
+        # §10 report v2: stealth review rides the post_exploitation phase output.
+        stealth_review = extract_stealth_review(phase_outputs)
         hibp_pwned_password_summary: dict[str, Any] | None = None
         if exploit_dump is not None:
             hibp_pwned_password_summary = await summarize_pwned_passwords_for_report(
@@ -1091,6 +1115,7 @@ class ReportDataCollector:
             coverage_occurrence=valhalla_ctx.coverage_occurrence,
             chains=chain_sections,
             evidence_binding=binding_summary,
+            stealth_review=stealth_review,
         )
         logger.info(
             "report_data_collector_done",
