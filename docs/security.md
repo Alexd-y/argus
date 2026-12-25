@@ -86,6 +86,28 @@ defence-in-depth (it blocks tampering with the socket inode), never as a capabil
 The socket is required for `docker exec` into argus-sandbox for VA active scan tool execution.
 Without it, the vulnerability analysis pipeline cannot run security tools.
 
+## Sandbox isolation — Landlock & egress (§12.8)
+
+Plan §12.8 (2026-12-22) classifies Landlock / egress-allowlist as **host protection**
+(the sandbox must not break the host), not a model constraint — it must never throttle
+pentest coverage. Current state:
+
+- `infra/docker-compose.broker.yml` (socket-broker pattern: a single component touches
+  `/var/run/docker.sock`, workers get `no-new-privileges:true` + non-root user) and
+  `infra/docker-compose.hardened.yml` (docker-socket-proxy service, `privileged: false`,
+  read-only API by default) exist but are **not connected** to the default
+  `infra/docker-compose.yml` stack.
+- The `:ro` docker.sock analysis above (F-H01, `docs/docker-socket-hardening.md`) remains
+  the primary socket risk; broker/proxy overlays complement it, they do not replace the
+  rootless-Docker / socket-proxy direction listed under Mitigations.
+
+Decision: keep both overlays as an **opt-in hardening path** (connect via compose
+`include:` when running rootless/Podman hosts or a dedicated broker). Connecting them to
+the default stack is a host-ops task, not a code change: they alter sandbox write paths
+and egress, so every connection requires re-validating the tool catalog (169 tools)
+against the restricted filesystem/network — tracked as a future ops item, deliberately
+out of the scan-pipeline critical path.
+
 ## Quick execution mode
 
 `execution_mode=quick` is a third immutable profile next to `production` and `lab_unrestricted`. It is **fail-closed** and **does not inherit LAB**:
