@@ -4112,6 +4112,58 @@ async def run_post_exploitation(
         ai_result.persistence = []
         ai_result.status = "not applicable (no confirmed access)"
 
+    # §10 EDR/stealth: telemetry review → stealth score (flag-gated, advisory).
+    # delivered stays pipeline-authoritative (verified exploits); the LLM adds
+    # detections + tempo/UA/parent/timing adjustments, never blocks, never edits.
+    if verified and getattr(settings, "argus_stealth_review_enabled", False):
+        try:
+            from src.orchestration.stealth_scorer import (
+                build_review_telemetry,
+                run_stealth_review,
+            )
+
+            async def _stealth_executor(system_prompt: str, user_prompt: str) -> dict[str, str]:
+                _sr_text = await llm_facade.call_llm_unified(
+                    system_prompt,
+                    user_prompt,
+                    task=LLMTask.VALIDATION_ONESHOT,
+                    scan_id=scan_id,
+                    phase="stealth_review",
+                    execution_mode=_llm_execution_mode(scan_opts),
+                )
+                return {"content": _sr_text or ""}
+
+            _sr_telemetry = build_review_telemetry(verified, delivered=True)
+            _sr_review = await run_stealth_review(
+                _sr_telemetry, _stealth_executor, scan_id=scan_id or ""
+            )
+            if _sr_review is not None:
+                ai_result.stealth_review = {
+                    "delivered": _sr_review.delivered,
+                    "score": _sr_review.score,
+                    "detections": list(_sr_review.detections),
+                    "adjustments": _sr_review.adjustments,
+                    "llm_reviewed": _sr_review.llm_reviewed,
+                    "notes": _sr_review.notes,
+                }
+                logger.info(
+                    "stealth_review_applied",
+                    extra={
+                        "event": "stealth_review_applied",
+                        "scan_id": scan_id,
+                        "score": _sr_review.score,
+                    },
+                )
+        except Exception as _sr_exc:  # noqa: BLE001 — advisory, never breaks
+            logger.warning(
+                "stealth_review_failed",
+                extra={
+                    "event": "stealth_review_failed",
+                    "scan_id": scan_id,
+                    "error": str(_sr_exc)[:200],
+                },
+            )
+
     return ai_result
 
 

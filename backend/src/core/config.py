@@ -1713,6 +1713,13 @@ class Settings(BaseSettings):
             "ARGUS_ADVERSARIAL_GATE_ENABLED", "argus_adversarial_gate_enabled"
         ),
     )
+    #: §10 EDR/stealth — telemetry review → stealth score (advisory, flag-gated).
+    argus_stealth_review_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ARGUS_STEALTH_REVIEW_ENABLED", "argus_stealth_review_enabled"
+        ),
+    )
     exploitability_validation_enabled: bool = Field(
         default=True,
         validation_alias=AliasChoices(
@@ -2537,6 +2544,10 @@ def _sync_llm_api_keys_to_environ() -> None:
         (
             "ARGUS_ADVERSARIAL_GATE_ENABLED",
             str(settings.argus_adversarial_gate_enabled).lower(),
+        ),
+        (
+            "ARGUS_STEALTH_REVIEW_ENABLED",
+            str(settings.argus_stealth_review_enabled).lower(),
         ),
         (
             "EXPLOITABILITY_VALIDATION_ENABLED",

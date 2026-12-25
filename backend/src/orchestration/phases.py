@@ -413,6 +413,8 @@ class PostExploitationOutput(BaseModel):
             "(Block 1.5 anti-hallucination)."
         ),
     )
+    #: §10 stealth review artifact (advisory; empty dict when the flag is off).
+    stealth_review: dict[str, Any] = Field(default_factory=dict)
 
 
 # --- Reporting ---
