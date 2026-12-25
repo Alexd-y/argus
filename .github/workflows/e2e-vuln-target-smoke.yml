@@ -97,7 +97,7 @@ jobs:
           docker compose -f infra/docker-compose.vuln-targets.yml pull --ignore-pull-failures
           docker compose -f infra/docker-compose.vuln-targets.yml --profile "${{ matrix.target }}" up -d --wait
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.skip_check.outputs.skip != 'true'
         with:
           node-version: "20"
