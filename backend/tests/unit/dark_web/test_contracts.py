@@ -19,7 +19,7 @@ from src.intel.dark_web.contracts import (
 
 
 def _obs(**kw: object) -> DarkWebObservation:
-    base = dict(selector_kind="email", source_network="breach_db", exposure_type="credential")
+    base = {"selector_kind": "email", "source_network": "breach_db", "exposure_type": "credential"}
     base.update(kw)
     return DarkWebObservation(**base)  # type: ignore[arg-type]
 

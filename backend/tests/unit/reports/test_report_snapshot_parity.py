@@ -19,9 +19,15 @@ def _parse_xml_no_ns(xml_text: str):
             el.tag = el.tag.split("}", 1)[1]
     return root
 
-import pytest
-from src.reports.renderers import render_html, render_json, render_markdown, render_xml
-from src.reports.report_document import (
+
+import pytest  # noqa: E402 — import block sits after the XML helper by history
+from src.reports.renderers import (  # noqa: E402
+    render_html,
+    render_json,
+    render_markdown,
+    render_xml,
+)
+from src.reports.report_document import (  # noqa: E402
     ReportCoverageItem,
     ReportEvidenceRef,
     ReportFinding,

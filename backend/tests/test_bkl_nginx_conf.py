@@ -17,35 +17,47 @@ from pathlib import Path
 import pytest
 
 ARGUS_ROOT = Path(__file__).resolve().parent.parent.parent
-NGINX_API_CONF_PATH = ARGUS_ROOT / "infra" / "nginx" / "conf.d" / "api.conf"
+# api.conf is generated at container start from api.conf.template by
+# docker-entrypoint.sh (envsubst); the template is the committed source of
+# truth (1a146e83 untracked the generated file).
+NGINX_API_CONF_TEMPLATE = ARGUS_ROOT / "infra" / "nginx" / "conf.d" / "api.conf.template"
+
+# Stand-in values for the three envsubst placeholders, mirroring what
+# docker-entrypoint.sh exports (values only need to be syntactically
+# plausible — assertions check structure, not rendered CORS origins).
+_TEMPLATE_SUBSTITUTIONS = {
+    "${ARGUS_CORS_MAP_ENTRIES}": '    "https://app.example.com" $scheme://$host;',
+    "${ARGUS_PROXY_API_KEY_HEADER}": '        proxy_set_header   X-API-Key "test";',
+    "${ARGUS_RESOLVER}": "127.0.0.11",
+}
 
 
 @pytest.fixture(scope="module")
 def nginx_content() -> str:
-    """Load nginx api.conf content."""
-    assert NGINX_API_CONF_PATH.exists(), f"Not found: {NGINX_API_CONF_PATH}"
-    return NGINX_API_CONF_PATH.read_text(encoding="utf-8")
+    """Render api.conf.template the way docker-entrypoint.sh does."""
+    assert NGINX_API_CONF_TEMPLATE.exists(), f"Not found: {NGINX_API_CONF_TEMPLATE}"
+    content = NGINX_API_CONF_TEMPLATE.read_text(encoding="utf-8")
+    for placeholder, value in _TEMPLATE_SUBSTITUTIONS.items():
+        content = content.replace(placeholder, value)
+    return content
 
 
 class TestNginxApiConfStructure:
     """BKL-005: api.conf must have well-formed nginx directives."""
 
     def test_file_exists(self) -> None:
-        assert NGINX_API_CONF_PATH.exists()
-        assert NGINX_API_CONF_PATH.is_file()
+        assert NGINX_API_CONF_TEMPLATE.exists()
+        assert NGINX_API_CONF_TEMPLATE.is_file()
 
-    def test_has_upstream_block(self, nginx_content: str) -> None:
-        assert "upstream" in nginx_content
-        assert re.search(r"upstream\s+\w+\s*\{", nginx_content), "Must have a named upstream block"
+    def test_has_per_request_upstream_resolution(self, nginx_content: str) -> None:
+        # 568e3512: no static upstream{} blocks — upstreams resolve per
+        # request via the runtime DNS resolver so recreated backends are
+        # picked up without an nginx reload.
+        assert re.search(r'set\s+\$upstream_backend\s+"backend:8000"', nginx_content)
+        assert re.search(r"resolver\s+\S+\s+valid=", nginx_content)
 
-    def test_upstream_has_server(self, nginx_content: str) -> None:
-        upstream_match = re.search(
-            r"upstream\s+\w+\s*\{(.*?)\}",
-            nginx_content,
-            re.DOTALL,
-        )
-        assert upstream_match, "upstream block not found"
-        assert "server" in upstream_match.group(1)
+    def test_proxy_pass_uses_upstream_variable(self, nginx_content: str) -> None:
+        assert re.search(r"proxy_pass\s+http://\$upstream_backend", nginx_content)
 
     def test_has_server_block(self, nginx_content: str) -> None:
         assert re.search(r"server\s*\{", nginx_content)
@@ -98,7 +110,9 @@ class TestNginxSSESupport:
     """BKL-005: SSE location for scan events must have correct proxy settings."""
 
     def test_scans_location_exists(self, nginx_content: str) -> None:
-        assert re.search(r"location\s+/api/v1/scans/", nginx_content)
+        # The SSE endpoint is a regex location (the prefix form caused
+        # redirect loops behind Vercel/Cloudflare — see template comment).
+        assert re.search(r"location\s+~\s+\^/api/v1/scans/", nginx_content)
 
     def test_sse_proxy_buffering_off(self, nginx_content: str) -> None:
         assert "proxy_buffering" in nginx_content
@@ -152,10 +166,17 @@ class TestNginxHealthCheck:
             assert "/health" in health_block
 
 
-def _extract_location_block(content: str, path: str) -> str | None:
-    """Extract a location block body from nginx config."""
-    pattern = re.escape(path)
-    match = re.search(rf"location\s+{pattern}\s*\{{", content)
+def _extract_location_block(content: str, location_regex: str) -> str | None:
+    """Extract the body of the first location block whose header matches.
+
+    ``location_regex`` is matched against the location header text, so both
+    prefix (``/health``) and regex (``\\^/api/v1/scans/``) forms resolve.
+    """
+    match = None
+    for m in re.finditer(r"location\s+([^\{]+)\{", content):
+        if re.search(location_regex, m.group(1)):
+            match = m
+            break
     if not match:
         return None
     start = match.end()

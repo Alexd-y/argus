@@ -19,7 +19,13 @@ _SECRET_CMD = "sqlmap -u https://x.test/?id=1 --dump --batch --os-shell"
 
 
 def _finding(**kw) -> Finding:
-    base = dict(severity="high", title="SQLi on id", description=_SECRET_DESC, cwe="CWE-89", cvss=8.1)
+    base = {
+        "severity": "high",
+        "title": "SQLi on id",
+        "description": _SECRET_DESC,
+        "cwe": "CWE-89",
+        "cvss": 8.1,
+    }
     base.update(kw)
     return Finding(**base)
 
@@ -67,7 +73,14 @@ def test_asgard_markdown_carries_paid_sections() -> None:
     data = _report_data([_finding()])
     proj = classify_for_tier(data, ReportTier.ASGARD)
     md = generate_markdown(proj, tier="asgard").decode("utf-8")
-    for marker in ("## Findings", "TLS", "HTTP Security Headers", "Dark-Web", "OWASP", "AI Conclusions"):
+    for marker in (
+        "## Findings",
+        "TLS",
+        "HTTP Security Headers",
+        "Dark-Web",
+        "OWASP",
+        "AI Conclusions",
+    ):
         assert marker in md, f"asgard markdown missing section: {marker}"
 
 

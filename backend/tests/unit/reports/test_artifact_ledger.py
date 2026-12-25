@@ -21,24 +21,22 @@ _SCAN = "scan-1"
 
 
 def _rec(**kw) -> ArtifactRecord:
-    base = dict(
-        scan_id=_SCAN,
-        evidence_id=None,
-        object_key=None,
-        kind="raw_output",
-        size_bytes=100,
-        source="evidence",
-        tool_run_id=None,
-    )
+    base = {
+        "scan_id": _SCAN,
+        "evidence_id": None,
+        "object_key": None,
+        "kind": "raw_output",
+        "size_bytes": 100,
+        "source": "evidence",
+        "tool_run_id": None,
+    }
     base.update(kw)
     return ArtifactRecord(**base)
 
 
 def test_referenced_by_evidence_id_is_presented() -> None:
     art = _rec(evidence_id="E-1", object_key="t/s/evidence/har-abc.bin")
-    entries = build_artifact_ledger(
-        [art], referenced_keys=set(), referenced_evidence_ids={"E-1"}
-    )
+    entries = build_artifact_ledger([art], referenced_keys=set(), referenced_evidence_ids={"E-1"})
     assert len(entries) == 1
     assert entries[0].state == LedgerState.PRESENTED
     assert entries[0].exclusion_reason is None
@@ -181,9 +179,7 @@ def test_presentation_wins_over_exclusion() -> None:
     # A referenced-but-empty artifact is PRESENTED (reference wins); only unreferenced
     # artifacts are evaluated against the exclusion rules.
     art = _rec(evidence_id="E-9", object_key="t/s/evidence/raw-9.bin", size_bytes=0)
-    entries = build_artifact_ledger(
-        [art], referenced_keys=set(), referenced_evidence_ids={"E-9"}
-    )
+    entries = build_artifact_ledger([art], referenced_keys=set(), referenced_evidence_ids={"E-9"})
     assert entries[0].state == LedgerState.PRESENTED
 
 
@@ -193,9 +189,7 @@ def test_summary_counts_by_state_and_reason() -> None:
         _rec(evidence_id="X1", object_key="k2", size_bytes=0),
         _rec(evidence_id="U1", object_key="k3"),
     ]
-    entries = build_artifact_ledger(
-        arts, referenced_keys=set(), referenced_evidence_ids={"P1"}
-    )
+    entries = build_artifact_ledger(arts, referenced_keys=set(), referenced_evidence_ids={"P1"})
     summ = ledger_summary(entries)
     assert summ["total"] == 3
     assert summ["presented"] == 1

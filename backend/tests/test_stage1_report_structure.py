@@ -13,6 +13,15 @@ import pytest
 ARGUS_ROOT = Path(__file__).resolve().parent.parent.parent
 STAGE1_REPORT = ARGUS_ROOT / "pentest_reports_svalbard" / "stage1-svalbard.html"
 
+# The Stage-1 Svalbard report is a generated local artifact that is not
+# committed (git ls-files pentest_reports_svalbard is empty). Skip the whole
+# module where it is absent instead of erroring in CI / fresh clones.
+if not STAGE1_REPORT.exists():
+    pytest.skip(
+        "stage1-svalbard.html not present (local artifact, not committed)",
+        allow_module_level=True,
+    )
+
 
 class TestStage1ReportExists:
     """Stage 1 report file exists at expected path."""
