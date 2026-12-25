@@ -224,7 +224,7 @@ def test_pod_labels_include_job_id(tool_job: ToolJob) -> None:
 
 def test_resolve_image_prepends_default_registry_for_bare_image() -> None:
     desc = _make_descriptor("nmap:7.94")
-    assert resolve_image(desc) == "ghcr.io/argus/nmap:7.94"
+    assert resolve_image(desc) == "docker.io/library/nmap:7.94"
 
 
 def test_resolve_image_keeps_registry_when_explicit() -> None:
@@ -234,7 +234,7 @@ def test_resolve_image_keeps_registry_when_explicit() -> None:
 
 def test_resolve_image_handles_path_only_reference() -> None:
     desc = _make_descriptor("argus/nmap:7.94")
-    assert resolve_image(desc) == "ghcr.io/argus/nmap:7.94"
+    assert resolve_image(desc) == "docker.io/argus/nmap:7.94"
 
 
 def test_resolve_image_falls_back_binary_alias_to_full(
@@ -246,7 +246,7 @@ def test_resolve_image_falls_back_binary_alias_to_full(
     desc = _make_descriptor("argus-kali-binary:latest")
     with caplog.at_level("WARNING"):
         resolved = resolve_image(desc)
-    assert resolved == "ghcr.io/argus/argus-kali-full:latest"
+    assert resolved == "docker.io/library/argus-kali-full:latest"
     assert any(getattr(rec, "event", None) == "image_alias_fallback" for rec in caplog.records), (
         "expected an image_alias_fallback warning record"
     )
@@ -255,7 +255,7 @@ def test_resolve_image_falls_back_binary_alias_to_full(
 def test_resolve_image_alias_fallback_preserves_missing_tag() -> None:
     """A tagless alias remaps the repo only — no phantom ``:latest`` is added."""
     desc = _make_descriptor("argus-kali-binary")
-    assert resolve_image(desc) == "ghcr.io/argus/argus-kali-full"
+    assert resolve_image(desc) == "docker.io/library/argus-kali-full"
 
 
 # ---------------------------------------------------------------------------

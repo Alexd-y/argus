@@ -203,7 +203,10 @@ jobs:
           # "invalid argument \"ocis\" ... must be one of \"legacy\", \"oci-1-1\"").
           # Non-fatal: if referrer signing fails, the legacy tag signature above
           # still stands for tag-based verifiers.
-          cosign sign --yes --registry-referrers-mode=oci-1-1 "${DIGEST}" \
+          # cosign 3.x gates oci-1-1 referrer mode behind COSIGN_EXPERIMENTAL=1
+          # (run 51776889388: invalid argument "oci-1-1" ... you must set
+          # COSIGN_EXPERIMENTAL=1 → referrer signing warned → Kyverno denied).
+          COSIGN_EXPERIMENTAL=1 cosign sign --yes --registry-referrers-mode=oci-1-1 "${DIGEST}" \
             || echo "::warning::oci-1-1 referrer signing failed — Kyverno referrer lookup may not find a signature"
           # Fail-fast diagnostic: if cosign itself cannot verify, Kyverno
           # cannot either — surface it here instead of a mystery deny later.

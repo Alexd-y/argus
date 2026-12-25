@@ -186,7 +186,8 @@ jobs:
             texlive-fonts-recommended \
             texlive-lang-cyrillic \
             texlive-lang-greek \
-            texlive-pictures
+            texlive-pictures \
+            texlive-plain-generic
           latexmk -version
           pdflatex --version | head -n1
           # Sanity-check that pdfx is reachable; missing the package is the
@@ -200,6 +201,11 @@ jobs:
           # texlive-lang-greek, latexmk dies with "File 'puenc-greek.def'
           # not found" far from the real cause (latex3/hyperref#343).
           kpsewhich puenc-greek.def
+          # pdfx (via xmpincl/8bit.def) also requires tracklang.sty; without it
+          # latexmk dies "File 'tracklang.sty' not found" (run 51776889289) —
+          # the next silent regression surfacing once \CopyrightText was fixed.
+          # texlive-plain-generic provides tracklang.sty (Debian contents).
+          kpsewhich tracklang.sty
 
       - name: "Render PDF/A-2u sample (fixture=${{ matrix.fixture }})"
         working-directory: backend

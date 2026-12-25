@@ -42,7 +42,7 @@ Contracts (in order of failure-blast-radius — cheapest fixes first):
 9. **Image label allowed** (ARG-020) — every tool image lives in the
    ``argus-kali-*`` family AND :func:`src.sandbox.manifest.resolve_image`
    resolves it to a fully-qualified reference under the canonical
-   ``_DEFAULT_REGISTRY`` (``ghcr.io/argus``).
+   ``_DEFAULT_REGISTRY`` (``docker.io/library``).
 10. **Approval policy enforced** (ARG-020) —
     ``descriptor.requires_approval == True`` implies
     ``descriptor.risk_level >= MEDIUM``. Approval-gated PASSIVE / LOW
@@ -308,7 +308,7 @@ _SEMVER_RE: Final[re.Pattern[str]] = re.compile(
 # Canonical default registry used by :func:`src.sandbox.manifest.resolve_image`
 # for bare image refs.  Mirrored here as a constant so a future registry
 # change is observable in this test (single source of truth).
-_CANONICAL_REGISTRY: Final[str] = "ghcr.io/argus"
+_CANONICAL_REGISTRY: Final[str] = "docker.io/library"
 
 
 # Allow-list of image-name prefixes accepted by the catalog.  The 5
@@ -815,7 +815,7 @@ def test_tool_image_label_in_argus_kali_family(tool_id: str, loaded_registry: To
       caught at the catalog gate, not at pod start time.
     * :func:`src.sandbox.manifest.resolve_image` produces a fully-qualified
       reference under :data:`_CANONICAL_REGISTRY` — the canonical
-      ``ghcr.io/argus`` namespace the production cluster pulls from.
+      ``docker.io/library`` namespace the host sandbox runtime pulls from.
     """
     descriptor = loaded_registry.get(tool_id)
     assert descriptor is not None, f"{tool_id!r} missing from registry"
