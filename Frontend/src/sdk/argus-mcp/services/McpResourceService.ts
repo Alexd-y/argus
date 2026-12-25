@@ -88,4 +88,52 @@ export class McpResourceService {
       },
     });
   }
+  /**
+   * ARGUS scan coverage
+   * Coverage records for the scan including reason_code (tenant-scoped). Absence of a finding is not coverage.
+   * @returns any OK
+   * @throws ApiError
+   */
+  public static readArgusScansCoverage({
+    scanId,
+  }: {
+    scanId: string,
+  }): CancelablePromise<Record<string, any>> {
+    return __request(OpenAPI, {
+      method: 'GET',
+      url: '/resources/scans/{scan_id}/coverage',
+      path: {
+        'scan_id': scanId,
+      },
+      errors: {
+        401: `Unauthorized (missing or invalid bearer / API key).`,
+        403: `Forbidden — tenant mismatch, scope violation, or policy denial.`,
+        404: `Resource not found (anti-enumeration response).`,
+      },
+    });
+  }
+  /**
+   * ARGUS Quick scan plan
+   * Latest Quick execution-mode plan for the scan (tenant-scoped). Non-quick scans are not applicable.
+   * @returns any OK
+   * @throws ApiError
+   */
+  public static readArgusScansPlan({
+    scanId,
+  }: {
+    scanId: string,
+  }): CancelablePromise<Record<string, any>> {
+    return __request(OpenAPI, {
+      method: 'GET',
+      url: '/resources/scans/{scan_id}/plan',
+      path: {
+        'scan_id': scanId,
+      },
+      errors: {
+        401: `Unauthorized (missing or invalid bearer / API key).`,
+        403: `Forbidden — tenant mismatch, scope violation, or policy denial.`,
+        404: `Resource not found (anti-enumeration response).`,
+      },
+    });
+  }
 }

@@ -7,7 +7,15 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "sdk:check": "npm run sdk:generate && git diff --exit-code --stat src/sdk/argus-mcp",
+    "sdk:generate": "openapi --input ../docs/mcp-server-openapi.yaml --output ./src/sdk/argus-mcp --client fetch --useUnionTypes --useOptions --indent 2",
+    "test:e2e": "playwright test",
+    "test:e2e:a11y": "playwright test --config playwright.a11y.config.ts",
+    "test:e2e:functional": "playwright test --config playwright.mock.config.ts",
+    "test:e2e:install": "playwright install --with-deps",
+    "test:e2e:session": "playwright test --config playwright.session.config.ts",
+    "test:e2e:vuln-smoke": "playwright test --project=vuln-smoke"
   },
   "dependencies": {
     "@rjsf/core": "^6.0.0",
@@ -24,12 +32,15 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.11.2",
+    "@playwright/test": "^1.50.0",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "^26.2.0",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",
     "eslint": "^9.39.5",
     "eslint-config-next": "16.3.1",
+    "openapi-typescript-codegen": "0.29.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^6.0.3"
   }

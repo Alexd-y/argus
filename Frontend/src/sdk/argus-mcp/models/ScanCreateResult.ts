@@ -9,6 +9,10 @@ import type { ScanStatus } from './ScanStatus';
  */
 export type ScanCreateResult = {
   audit_event_id?: (string | null);
+  /**
+   * Resolved execution profile; omitted for legacy clients.
+   */
+  execution_mode?: (string | null);
   profile: ScanProfile;
   requires_approval?: boolean;
   scan_id: string;

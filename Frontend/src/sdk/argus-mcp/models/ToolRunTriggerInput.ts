@@ -15,6 +15,10 @@ export type ToolRunTriggerInput = {
    */
   params?: Record<string, string>;
   scan_id?: (string | null);
+  /**
+   * Existing scan options payload (execution_mode, lab_lease). Must not contain argv/command strings.
+   */
+  scan_options?: (Record<string, any> | null);
   target: string;
   tool_id: string;
 };

@@ -19,10 +19,14 @@ import type { report_generateArguments } from '../models/report_generateArgument
 import type { ReportDownloadResult } from '../models/ReportDownloadResult';
 import type { ReportGenerateResult } from '../models/ReportGenerateResult';
 import type { scan_cancelArguments } from '../models/scan_cancelArguments';
+import type { scan_coverageArguments } from '../models/scan_coverageArguments';
 import type { scan_createArguments } from '../models/scan_createArguments';
+import type { scan_planArguments } from '../models/scan_planArguments';
 import type { scan_statusArguments } from '../models/scan_statusArguments';
 import type { ScanCancelResult } from '../models/ScanCancelResult';
+import type { ScanCoverageResult } from '../models/ScanCoverageResult';
 import type { ScanCreateResult } from '../models/ScanCreateResult';
+import type { ScanPlanResult } from '../models/ScanPlanResult';
 import type { ScanStatusResult } from '../models/ScanStatusResult';
 import type { scope_verifyArguments } from '../models/scope_verifyArguments';
 import type { ScopeVerifyResult } from '../models/ScopeVerifyResult';
@@ -280,8 +284,35 @@ export class McpToolService {
     });
   }
   /**
+   * scan.coverage
+   * Return coverage records for a tenant-owned scan, including reason_code. Absence of a finding is not coverage.
+   * @returns ScanCoverageResult OK — tool call accepted and executed.
+   * @throws ApiError
+   */
+  public static callScanCoverage({
+    requestBody,
+  }: {
+    requestBody: scan_coverageArguments,
+  }): CancelablePromise<ScanCoverageResult> {
+    return __request(OpenAPI, {
+      method: 'POST',
+      url: '/rpc/scan.coverage',
+      body: requestBody,
+      mediaType: 'application/json',
+      errors: {
+        400: `Invalid arguments — validation error.`,
+        401: `Unauthorized (missing or invalid bearer / API key).`,
+        403: `Forbidden — tenant mismatch, scope violation, or policy denial.`,
+        404: `Resource not found (anti-enumeration response).`,
+        422: `Invalid arguments — validation error.`,
+        429: `Rate limit exceeded.`,
+        500: `Internal MCP error (server-side stack trace redacted).`,
+      },
+    });
+  }
+  /**
    * scan.create
-   * Enqueue a new pentest scan for the authenticated tenant. Returns the new scan_id and high-level lifecycle state. DEEP profile requires a justification.
+   * Enqueue a new pentest scan for the authenticated tenant. Returns the new scan_id and high-level lifecycle state. execution_mode is distinct from profile (scan depth); ScanProfile.QUICK is depth, not Quick execution mode. DEEP profile requires a justification unless a valid lab lease is present. Raw argv/command strings are rejected.
    * @returns ScanCreateResult OK — tool call accepted and executed.
    * @throws ApiError
    */
@@ -293,6 +324,33 @@ export class McpToolService {
     return __request(OpenAPI, {
       method: 'POST',
       url: '/rpc/scan.create',
+      body: requestBody,
+      mediaType: 'application/json',
+      errors: {
+        400: `Invalid arguments — validation error.`,
+        401: `Unauthorized (missing or invalid bearer / API key).`,
+        403: `Forbidden — tenant mismatch, scope violation, or policy denial.`,
+        404: `Resource not found (anti-enumeration response).`,
+        422: `Invalid arguments — validation error.`,
+        429: `Rate limit exceeded.`,
+        500: `Internal MCP error (server-side stack trace redacted).`,
+      },
+    });
+  }
+  /**
+   * scan.plan
+   * Return the latest Quick execution-mode plan for a tenant-owned scan. Non-quick scans return plan_not_applicable. Never includes argv/command.
+   * @returns ScanPlanResult OK — tool call accepted and executed.
+   * @throws ApiError
+   */
+  public static callScanPlan({
+    requestBody,
+  }: {
+    requestBody: scan_planArguments,
+  }): CancelablePromise<ScanPlanResult> {
+    return __request(OpenAPI, {
+      method: 'POST',
+      url: '/rpc/scan.plan',
       body: requestBody,
       mediaType: 'application/json',
       errors: {
