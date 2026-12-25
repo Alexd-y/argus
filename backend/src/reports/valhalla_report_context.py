@@ -24,6 +24,11 @@ from src.recon.vulnerability_analysis.active_scan.whatweb_va_adapter import (
     parse_whatweb_text_fallback,
     parse_whatweb_to_tech_stack,
 )
+from src.reports.auth_context_helpers import (
+    ANON_NOTE,
+    default_matrix_role,
+    derive_auth_scan_flags,
+)
 from src.reports.evidence_gates import (
     EvidenceQuality,
     calculate_evidence_gate,
@@ -34,11 +39,6 @@ from src.reports.report_quality_gate import (
     build_active_injection_coverage,
     is_header_only_advisory_finding,
 )
-from src.reports.auth_context_helpers import (
-    ANON_NOTE,
-    default_matrix_role,
-    derive_auth_scan_flags,
-)
 from src.reports.tls_parser_v2 import (
     WEAK_TLS_VERSIONS,
     _display_tls_version,
@@ -46,6 +46,8 @@ from src.reports.tls_parser_v2 import (
     clean_hsts_display,
     parse_testssl_cert_fields,
     reconcile_tls_protocols,
+)
+from src.reports.tls_parser_v2 import (
     tls_version_cell as _tls_version_cell,
 )
 from src.reports.valhalla_sections._common import _finding_id_for_risk, _truncate
