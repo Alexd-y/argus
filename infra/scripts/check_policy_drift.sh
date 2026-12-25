@@ -25,12 +25,19 @@ tmp_inline="$(mktemp -t argus-policy-inline.XXXXXX.yaml)"
 tmp_standalone="$(mktemp -t argus-policy-standalone.XXXXXX.yaml)"
 trap 'rm -f "$tmp_inline" "$tmp_standalone"' EXIT
 
+# Strip full-line comments from both sides before diffing: helm template
+# prepends a "# Source: <chart>/templates/..." header to every rendered
+# document, and the standalone copy carries the T42/ARG-054 documentation
+# header — comment-only drift must not fail the gate (helm-validation run
+# 51745111267). Comments carry no admission semantics; compare policy body.
+strip_comments() { sed '/^[[:space:]]*#/d'; }
+
 helm template argus "$CHART" --set policy.enabled=true \
   | yq 'select(.kind == "ClusterPolicy" and .metadata.name == "argus-require-signed-images")' \
-  > "$tmp_inline"
+  | strip_comments > "$tmp_inline"
 
 yq 'select(.kind == "ClusterPolicy" and .metadata.name == "argus-require-signed-images")' \
-  "$STANDALONE" > "$tmp_standalone"
+  "$STANDALONE" | strip_comments > "$tmp_standalone"
 
 if diff -u "$tmp_standalone" "$tmp_inline"; then
   echo "policy drift check: OK" >&2

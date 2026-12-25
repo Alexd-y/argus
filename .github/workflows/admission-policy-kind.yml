@@ -63,7 +63,12 @@ env:
   # GHCR repository paths must be lowercase — github.repository_owner renders
   # as "Alexd-y"; GHCR package paths are case-insensitive, so the lowercase
   # literal addresses the same repository (buildah rejects mixed case).
-  FIXTURE_REPO: ghcr.io/alexd-y/argus-policy-fixture
+  # 2026-12-25: renamed from argus-policy-fixture — the old ghcr package
+  # exists but is empty (tags:null) and rejects GITHUB_TOKEN pushes (run
+  # 51745111383 "error from registry: denied"); a fresh name auto-creates
+  # cleanly on first push. The Kyverno policy pins no repo name (cosign
+  # signature + digest only), verified by grep.
+  FIXTURE_REPO: ghcr.io/alexd-y/argus-admission-fixture
   NEGATIVE_IMAGE: nginx:1.27.0
 
 jobs:

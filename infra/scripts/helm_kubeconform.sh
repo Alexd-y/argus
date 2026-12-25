@@ -149,21 +149,27 @@ for overlay in "${OVERLAYS[@]}"; do
     template_args+=("${PROD_DIGEST_OVERRIDES[@]}")
   fi
 
-  # PIPESTATUS captures kubeconform's exit code even when helm template
-  # exits 0 — guarding against the silent-failure trap in piped commands.
+  # Render to a temp file, then validate from it. A `helm | kubeconform`
+  # pipeline is a trap under `set -u`: the helm_ec assignment clobbers
+  # PIPESTATUS (a simple command resets it to a 1-element array), so
+  # ${PIPESTATUS[1]} reads as an unbound variable (helm-validation run
+  # 51745111267, all three k8s legs). Sequential commands keep both exit
+  # codes honest and preserve the --summary JSON on stdout.
+  render_tmp="$(mktemp -t argus-render.XXXXXX.yaml)"
   set +e
-  helm "${template_args[@]}" \
-    | kubeconform \
-        --strict \
-        --summary \
-        --output "${KUBECONFORM_OUTPUT}" \
-        --kubernetes-version "${KUBE_VERSION}" \
-        --skip "${SKIP_KINDS}" \
-        --schema-location default \
-        --schema-location "${CRD_SCHEMA_LOCATION}" \
-        -
-  helm_ec="${PIPESTATUS[0]}"
-  kubeconform_ec="${PIPESTATUS[1]}"
+  helm "${template_args[@]}" > "${render_tmp}"
+  helm_ec=$?
+  kubeconform \
+    --strict \
+    --summary \
+    --output "${KUBECONFORM_OUTPUT}" \
+    --kubernetes-version "${KUBE_VERSION}" \
+    --skip "${SKIP_KINDS}" \
+    --schema-location default \
+    --schema-location "${CRD_SCHEMA_LOCATION}" \
+    < "${render_tmp}"
+  kubeconform_ec=$?
+  rm -f "${render_tmp}"
   set -e
 
   if [[ "${helm_ec}" -ne 0 ]]; then
