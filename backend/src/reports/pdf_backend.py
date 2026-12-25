@@ -642,6 +642,19 @@ class LatexBackend:
                         "pdfa_mode": pdfa_mode,
                     },
                 )
+                # Make the actual LaTeX failure visible in CI: the structlog
+                # ``extra`` fields above are not rendered by the render
+                # script's basicConfig format (pdfa-validation run 51745111262
+                # legs died with no error text), so emit the stderr/stdout
+                # tails as message content. Truncated to keep CI logs sane.
+                logger.error(
+                    "latexmk_stderr_tail: %s",
+                    (result.stderr or b"").decode("utf-8", "replace")[-6000:],
+                )
+                logger.error(
+                    "latexmk_stdout_tail: %s",
+                    (result.stdout or b"").decode("utf-8", "replace")[-2000:],
+                )
                 return False
             tmp_pdf = tmp_dir / f"{_PDFA_JOBNAME}.pdf"
             if not tmp_pdf.exists() or tmp_pdf.stat().st_size == 0:

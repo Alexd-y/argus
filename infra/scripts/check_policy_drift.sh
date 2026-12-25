@@ -25,12 +25,14 @@ tmp_inline="$(mktemp -t argus-policy-inline.XXXXXX.yaml)"
 tmp_standalone="$(mktemp -t argus-policy-standalone.XXXXXX.yaml)"
 trap 'rm -f "$tmp_inline" "$tmp_standalone"' EXIT
 
-# Strip full-line comments from both sides before diffing: helm template
-# prepends a "# Source: <chart>/templates/..." header to every rendered
-# document, and the standalone copy carries the T42/ARG-054 documentation
-# header — comment-only drift must not fail the gate (helm-validation run
-# 51745111267). Comments carry no admission semantics; compare policy body.
-strip_comments() { sed '/^[[:space:]]*#/d'; }
+# Strip full-line comments and bare "---" document separators from both
+# sides before diffing: helm template prepends a "# Source: <chart>/
+# templates/..." header to every rendered document, the standalone copy
+# carries the T42/ARG-054 documentation header, and yq emits the leading
+# "---" separator for single-document input but not for a document selected
+# out of a multi-document stream — none of which carry admission semantics
+# (helm-validation runs 51745111267 and 51748803078). Compare policy body.
+strip_comments() { sed '/^[[:space:]]*#/d; /^---[[:space:]]*$/d'; }
 
 helm template argus "$CHART" --set policy.enabled=true \
   | yq 'select(.kind == "ClusterPolicy" and .metadata.name == "argus-require-signed-images")' \
