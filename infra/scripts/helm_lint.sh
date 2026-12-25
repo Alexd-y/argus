@@ -33,6 +33,9 @@ if ! command -v helm >/dev/null; then
   exit 2
 fi
 
+echo "==> helm_lint: register bitnami repo (needed by dependency update)"
+helm repo add bitnami https://charts.bitnami.com/bitnami >/dev/null 2>&1 || true
+
 echo "==> helm_lint: dependency update"
 helm dependency update "${CHART_DIR}"
 

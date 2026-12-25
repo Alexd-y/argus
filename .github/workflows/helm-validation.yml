@@ -199,6 +199,7 @@ jobs:
       - name: helm dependency build (offline-friendly, respects Chart.lock)
         run: |
           set -euo pipefail
+          helm repo add bitnami https://charts.bitnami.com/bitnami >/dev/null 2>&1 || true
           helm dependency build infra/helm/argus
 
       - name: Render with policy.enabled=false (must emit 0 ClusterPolicy docs)
@@ -313,6 +314,7 @@ jobs:
       - name: helm dependency build (offline-friendly, respects Chart.lock)
         run: |
           set -euo pipefail
+          helm repo add bitnami https://charts.bitnami.com/bitnami >/dev/null 2>&1 || true
           helm dependency build infra/helm/argus
 
       - name: Render with prometheusAdapter.enabled=false (must emit 0 adapter ConfigMaps)
@@ -458,6 +460,7 @@ jobs:
       - name: helm dependency build (offline-friendly, respects Chart.lock)
         run: |
           set -euo pipefail
+          helm repo add bitnami https://charts.bitnami.com/bitnami >/dev/null 2>&1 || true
           helm dependency build infra/helm/argus
 
       - name: Cartesian toggle gate (4 renders × kev-aware HPA count)
@@ -640,6 +643,7 @@ jobs:
       - name: helm dependency build (resolves Bitnami subcharts)
         run: |
           set -euo pipefail
+          helm repo add bitnami https://charts.bitnami.com/bitnami >/dev/null 2>&1 || true
           helm dependency build infra/helm/argus
 
       - name: Run helm-unittest suites
