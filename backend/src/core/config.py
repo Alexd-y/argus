@@ -264,6 +264,18 @@ class Settings(BaseSettings):
             "argus_exploitation_signed_runner",
         ),
     )
+    # §9 (plan 2026-12-22): attack-chain builder. When true, the EXPLOITATION
+    # phase additionally drives a persisted kill-chain (signed chain-template
+    # catalog → chain_steps rows → single signed tool plane). Chain failures
+    # degrade to warnings; the 8-phase pipeline is never blocked by a chain.
+    # Conservative default-off rollout. Env: ARGUS_CHAIN_BUILDER_ENABLED.
+    argus_chain_builder_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ARGUS_CHAIN_BUILDER_ENABLED",
+            "argus_chain_builder_enabled",
+        ),
+    )
     # Single control plane for the VA active-scan runner. When true, VA active
     # scans route through the signed ToolRegistry + DockerSandboxAdapter (argv
     # compiled from the signed descriptor) instead of the caller-built argv +

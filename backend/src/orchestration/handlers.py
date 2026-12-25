@@ -3520,6 +3520,43 @@ async def run_exploit_attempt(
             },
         )
 
+    # §9 (plan 2026-12-22): attack-chain builder — a persisted kill-chain
+    # evidence track on top of the signed chain-template catalog (chain_steps,
+    # migration 089). Flag-gated (ARGUS_CHAIN_BUILDER_ENABLED, default off) and
+    # lab-policy-gated like the executor below; every failure path degrades to
+    # a warning so the 8-phase pipeline is never blocked by a chain.
+    if settings.argus_chain_builder_enabled and _sandbox_tools_allowed and target:
+        try:
+            from src.orchestration.chain_builder import ChainBuilder
+
+            _chain_builder = ChainBuilder(
+                scan_id=str(scan_id or ""),
+                tenant_id=str(tenant_id or ""),
+                target=str(target),
+                step_timeout=int(settings.va_active_scan_tool_timeout_sec),
+                auto_approve=effective_mode == ExecutionMode.LAB_UNRESTRICTED.value,
+            )
+            _chain_summary = await _chain_builder.run()
+            if _chain_summary is not None:
+                logger.info(
+                    "exploitation_chain_completed",
+                    extra={
+                        "event": "exploitation_chain_completed",
+                        "scan_id": scan_id,
+                        "chain_id": _chain_summary.chain_id,
+                        "planned": _chain_summary.planned,
+                        "done": _chain_summary.done,
+                        "failed": _chain_summary.failed,
+                        "skipped": _chain_summary.skipped,
+                        "budget_signal": _chain_summary.budget_signal,
+                    },
+                )
+        except Exception as _chain_exc:  # noqa: BLE001 — a chain never blocks the phase
+            logger.warning(
+                "exploitation_chain_failed",
+                extra={"scan_id": scan_id, "error": str(_chain_exc)},
+            )
+
     # G-1 fix: establish an authenticated session via Playwright, persist it in a
     # SessionStore (isolated per principal), and propagate the owner session's
     # cookies/headers into execute_exploitation so tools run authenticated.
