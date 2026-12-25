@@ -84,7 +84,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install helm v3.14.4 (matches ci.yml/helm-lint)
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
         with:
           version: "v3.14.4"
 
@@ -185,7 +185,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install helm v3.14.4
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
         with:
           version: "v3.14.4"
 
@@ -290,7 +290,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install helm v3.14.4
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
         with:
           version: "v3.14.4"
 
@@ -436,7 +436,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install helm v3.14.4
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
         with:
           version: "v3.14.4"
 
@@ -626,7 +626,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install helm v3.14.4 (matches sibling jobs)
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
         with:
           version: "v3.14.4"
 
