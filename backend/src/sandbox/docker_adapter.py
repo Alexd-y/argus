@@ -423,6 +423,13 @@ class DockerSandboxAdapter:
         root = self._out_dir_root or Path(tempfile.gettempdir()) / "argus-docker-out"
         out_dir = root / str(tool_job.scan_id) / tool_job.id.hex[:8]
         out_dir.mkdir(parents=True, exist_ok=True)
+        # Rootless-podman sharing (scan e5450f65 chain root cause): the daemon
+        # resolves the -v source on the HOST, and the tool container runs as
+        # --user 65532 while the worker created this directory as a different
+        # mapped subuid — world-write both levels so each side can use the
+        # directory regardless of which mapped uid created it.
+        root.chmod(0o777)
+        out_dir.chmod(0o777)
         return out_dir
 
     async def _run_container(

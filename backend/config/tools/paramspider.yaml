@@ -16,11 +16,21 @@ network_policy:
     - "1.1.1.1"
     - "9.9.9.9"
 image: "argus-kali-web:latest"
+# Bare-argv discovery (test_yaml_content_discovery_semantics gate): paramspider
+# has no -o flag, so stream URLs to stdout (-s); the TEXT_LINES parser falls
+# back to captured stdout (load_canonical_or_stdout_text) when the canonical
+# artifact file is absent. The old `sh -c` pipeline tripped the
+# shell-metacharacter and first-token-is-real-binary gates.
 command_template:
-  - "sh"
-  - "-c"
-  - "paramspider -d {domain} -s 2>/dev/null | grep -E '^https?://' > {out_dir}/paramspider.txt || true"
+  - "paramspider"
+  - "-d"
+  - "{domain}"
+  - "-s"
 parse_strategy: text_lines
+# Production contract (load_canonical_or_stdout_text): the sandbox wrapper
+# materialises the canonical artefact; parsers fall back to captured stdout
+# when the file is absent. Required non-empty + /out-prefixed by
+# test_evidence_artifacts_non_empty[paramspider].
 evidence_artifacts:
   - "/out/paramspider.txt"
 cwe_hints:

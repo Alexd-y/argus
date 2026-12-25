@@ -245,6 +245,15 @@ services:
       # k8s_adapter.py (no socket at all) in clusters.
       # See docs/docker-socket-hardening.md.
       - ${ARGUS_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      # ARGUS sandbox tool output sharing (root cause of scan e5450f65 chain
+      # exit 125): DockerSandboxAdapter mounts <out_dir_root>/<scan>/<job> into
+      # tool containers via the daemon socket. Under rootless podman the daemon
+      # resolves -v sources on the HOST, so a mkdir inside the worker's
+      # container-local /tmp is invisible to it (statfs error -> exit 125).
+      # Bind-mount the out-dir root at the SAME path in every service holding
+      # the socket; keep it world-writable on the host (chmod 777) because the
+      # worker and tool containers map to different subuids.
+      - ${ARGUS_SANDBOX_OUT_DIR:-/tmp/argus-docker-out}:${ARGUS_SANDBOX_OUT_DIR:-/tmp/argus-docker-out}
     networks:
       - backend
       - data
@@ -327,6 +336,15 @@ services:
       # Same warning as the `backend` service above; see docs/docker-socket-hardening.md
       # and apply infra/docker-compose.hardened.yml (this service is covered there).
       - ${ARGUS_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      # ARGUS sandbox tool output sharing (root cause of scan e5450f65 chain
+      # exit 125): DockerSandboxAdapter mounts <out_dir_root>/<scan>/<job> into
+      # tool containers via the daemon socket. Under rootless podman the daemon
+      # resolves -v sources on the HOST, so a mkdir inside the worker's
+      # container-local /tmp is invisible to it (statfs error -> exit 125).
+      # Bind-mount the out-dir root at the SAME path in every service holding
+      # the socket; keep it world-writable on the host (chmod 777) because the
+      # worker and tool containers map to different subuids.
+      - ${ARGUS_SANDBOX_OUT_DIR:-/tmp/argus-docker-out}:${ARGUS_SANDBOX_OUT_DIR:-/tmp/argus-docker-out}
     networks:
       - backend
       - data
@@ -398,6 +416,15 @@ services:
       # Same warning as the `backend` service above; see docs/docker-socket-hardening.md
       # and apply infra/docker-compose.hardened.yml (this service is covered there).
       - ${ARGUS_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      # ARGUS sandbox tool output sharing (root cause of scan e5450f65 chain
+      # exit 125): DockerSandboxAdapter mounts <out_dir_root>/<scan>/<job> into
+      # tool containers via the daemon socket. Under rootless podman the daemon
+      # resolves -v sources on the HOST, so a mkdir inside the worker's
+      # container-local /tmp is invisible to it (statfs error -> exit 125).
+      # Bind-mount the out-dir root at the SAME path in every service holding
+      # the socket; keep it world-writable on the host (chmod 777) because the
+      # worker and tool containers map to different subuids.
+      - ${ARGUS_SANDBOX_OUT_DIR:-/tmp/argus-docker-out}:${ARGUS_SANDBOX_OUT_DIR:-/tmp/argus-docker-out}
     networks:
       - backend
       - data
@@ -451,6 +478,15 @@ services:
       # Same warning as the `backend` service above; see docs/docker-socket-hardening.md
       # and apply infra/docker-compose.hardened.yml (this service is covered there).
       - ${ARGUS_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      # ARGUS sandbox tool output sharing (root cause of scan e5450f65 chain
+      # exit 125): DockerSandboxAdapter mounts <out_dir_root>/<scan>/<job> into
+      # tool containers via the daemon socket. Under rootless podman the daemon
+      # resolves -v sources on the HOST, so a mkdir inside the worker's
+      # container-local /tmp is invisible to it (statfs error -> exit 125).
+      # Bind-mount the out-dir root at the SAME path in every service holding
+      # the socket; keep it world-writable on the host (chmod 777) because the
+      # worker and tool containers map to different subuids.
+      - ${ARGUS_SANDBOX_OUT_DIR:-/tmp/argus-docker-out}:${ARGUS_SANDBOX_OUT_DIR:-/tmp/argus-docker-out}
     networks:
       - backend
       - data

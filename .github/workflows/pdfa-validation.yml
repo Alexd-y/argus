@@ -179,6 +179,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             latexmk \
+            lmodern \
             texlive-latex-base \
             texlive-latex-recommended \
             texlive-latex-extra \
@@ -192,6 +193,7 @@ jobs:
           # crisp error message instead of a 200-line latexmk log later.
           kpsewhich pdfx.sty
           kpsewhich colorprofiles.sty
+          kpsewhich lmodern.sty
 
       - name: "Render PDF/A-2u sample (fixture=${{ matrix.fixture }})"
         working-directory: backend

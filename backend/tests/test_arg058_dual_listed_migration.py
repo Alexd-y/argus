@@ -19,8 +19,8 @@ migration-aware:
    keys (the worker contract was "only touch the ``image`` field").
 3. ``tool_to_package.json`` has zero pairwise profile intersection
    (dual-listed count = 0).
-4. ``argus-kali-network.tools`` equals the 16 migrated ``tool_id`` set.
-5. ``argus-kali-web.tools`` is disjoint from the 16 migrated ``tool_id``
+4. ``argus-kali-network.tools`` equals the 20 migrated ``tool_id`` set.
+5. ``argus-kali-web.tools`` is disjoint from the 20 migrated ``tool_id``
    set (the migration removed them from web).
 6. ``tool_to_package.json::schema_version == "1.2.0"``.
 7. ``ai_docs/develop/issues/ISS-cycle6-carry-over.md`` marks ARG-058
@@ -65,14 +65,22 @@ import yaml
 # ---------------------------------------------------------------------------
 MIGRATED_TOOL_IDS: Final[tuple[str, ...]] = (
     "bloodhound_python",
+    # F §11 Tools v2 scope expansion (AD-internal chain template + exploit
+    # generation): added to argus-kali-network in lock-step with
+    # infra/sandbox/images/tool_to_package.json — deliberate scope expansion,
+    # not silent drift (see the network-profile test docstring below).
+    "certipy",
     "crackmapexec",
     "evil_winrm",
     "ike_scan",
     "impacket_examples",
+    "impacket_getnpusers",
+    "impacket_getuserspns",
     "impacket_secretsdump",
     "kerbrute",
     "ldapsearch",
     "mongodb_probe",
+    "msfvenom",
     "ntlmrelayx",
     "onesixtyone",
     "redis_cli_probe",
@@ -336,10 +344,10 @@ def test_arg058_no_dual_listing_in_tool_to_package_json(
     )
 
 
-def test_arg058_argus_kali_network_contains_exactly_16_migrated_tools(
+def test_arg058_argus_kali_network_contains_exactly_20_migrated_tools(
     profile_tool_sets: dict[str, frozenset[str]],
 ) -> None:
-    """``argus-kali-network.tools`` equals the 16 migrated ``tool_id`` set.
+    """``argus-kali-network.tools`` equals the 20 migrated ``tool_id`` set.
 
     Strict equality (not a superset check) because the network profile
     was carved specifically to host these 16 binaries (Backlog/dev1_md
@@ -371,7 +379,7 @@ def test_arg058_argus_kali_network_contains_exactly_16_migrated_tools(
 def test_arg058_argus_kali_web_no_longer_contains_migrated_tools(
     profile_tool_sets: dict[str, frozenset[str]],
 ) -> None:
-    """``argus-kali-web.tools`` is disjoint from the 16 migrated ``tool_id`` set.
+    """``argus-kali-web.tools`` is disjoint from the 20 migrated ``tool_id`` set.
 
     The migration's whole point was to remove the 16 dual-listed tools
     from the web image. A reappearance here is a manifest regression
