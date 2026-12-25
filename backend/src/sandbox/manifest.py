@@ -54,7 +54,13 @@ logger = logging.getLogger(__name__)
 # Public registry prefix used when a descriptor's image is bare ("nmap:7.94"
 # without a host). Centralised here so a future task can swap the registry
 # without touching every adapter call site.
-_DEFAULT_REGISTRY: Final[str] = "ghcr.io/argus"
+# Bare catalog image refs (e.g. ``argus-kali-recon:latest``) resolve against
+# this registry. MUST match the namespace ``infra/scripts/tag_sandbox_images.sh``
+# tags on hosts (docker.io/library/argus-kali-*), or the sandbox adapter asks
+# podman/docker for ``ghcr.io/argus/...`` which 403s anonymously -> exit 125
+# (evidence: scan 059e1399 chain_steps 8x exit 125; manual repro
+# ``docker run ghcr.io/argus/argus-kali-recon:latest`` -> 403 Forbidden).
+_DEFAULT_REGISTRY: Final[str] = "docker.io/library"
 
 # Logical image aliases that have NO Dockerfile of their own and must fall back
 # to a concrete profile at resolution time. ``argus-kali-binary`` is such an

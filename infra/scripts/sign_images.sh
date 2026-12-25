@@ -302,18 +302,40 @@ EOF
     # Rekor entry automatically. We pass --yes to silence the interactive
     # prompt (CI is non-interactive). Identity is supplied transparently by
     # the ambient GH OIDC token (id-token: write).
-    if ! cosign sign --yes "$image_ref"; then
-      echo "ERROR: cosign sign (keyless) failed for ${image_ref}" >&2
+    # Rekor (Sigstore transparency log) suffers transient outages and cosign
+    # v2.x has no built-in retry for tlog uploads. Bounded retry absorbs
+    # 5xx/DNS blips (evidence: sandbox-images run 51762033642 rekor dial
+    # failures) without masking persistent ones. if/[[ ]] are set -e exempt.
+    _sign_ok=0
+    for _attempt in 1 2 3; do
+      if cosign sign --yes "$image_ref"; then
+        _sign_ok=1
+        break
+      fi
+      echo "WARN: cosign sign (keyless) attempt ${_attempt}/3 failed; retrying in 15s" >&2
+      if [[ "$_attempt" -lt 3 ]]; then sleep 15; fi
+    done
+    if [[ "$_sign_ok" -ne 1 ]]; then
+      echo "ERROR: cosign sign (keyless) failed for ${image_ref} after 3 attempts" >&2
       return 1
     fi
 
     if [[ -n "$sbom_path" ]]; then
-      if ! cosign attest \
-            --predicate "$sbom_path" \
-            --type cyclonedx \
-            --yes \
-            "$image_ref"; then
-        echo "ERROR: cosign attest (keyless) failed for ${image_ref}" >&2
+      _attest_ok=0
+      for _attempt in 1 2 3; do
+        if cosign attest \
+              --predicate "$sbom_path" \
+              --type cyclonedx \
+              --yes \
+              "$image_ref"; then
+          _attest_ok=1
+          break
+        fi
+        echo "WARN: cosign attest (keyless) attempt ${_attempt}/3 failed; retrying in 15s" >&2
+        if [[ "$_attempt" -lt 3 ]]; then sleep 15; fi
+      done
+      if [[ "$_attest_ok" -ne 1 ]]; then
+        echo "ERROR: cosign attest (keyless) failed for ${image_ref} after 3 attempts" >&2
         return 2
       fi
     fi

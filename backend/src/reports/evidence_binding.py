@@ -200,7 +200,10 @@ async def materialize_evidence_bindings(
             "event": "evidence_bindings_materialized",
             "scan_id": scan_id,
             "planned": summary["planned"],
-            "created": summary["created"],
+            # LogRecord already owns ``created`` (record timestamp); passing it
+            # through extra= raises KeyError "Attempt to overwrite 'created' in
+            # LogRecord" from stdlib logging's makeRecord.
+            "created_count": summary["created"],
             "findings_total": summary["findings_total"],
             "findings_without_evidence": summary["findings_without_evidence"],
         },

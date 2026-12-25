@@ -23,6 +23,7 @@ FROM docker.io/kalilinux/kali-rolling:latest AS base
 
 # Base: common packages shared across all profiles
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     python3 python3-pip python3-venv python3-dev \
     git curl wget gdb strace ltrace wordlists dirb \
@@ -48,6 +49,7 @@ FROM base AS standard
 #   go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.11.1
 # Templates pin: nuclei-templates v10.4.7 @ 83234ce456da3e90dda86dfbc5e605e64a846df3
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     nmap masscan subfinder amass dnsrecon gobuster ffuf feroxbuster wfuzz nuclei httpx-toolkit \
     sqlmap nikto wpscan dirsearch commix \
@@ -272,6 +274,7 @@ RUN printf '%s\n' \
 # ---- Full profile: standard + metasploit ----
 FROM standard AS full
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     metasploit-framework \
     && rm -rf /var/lib/apt/lists/*
@@ -301,6 +304,7 @@ RUN if [ "$INSTALL_MSF" = "true" ]; then \
 
 # AFL++ — state-of-the-art fuzzer (install from Kali repos to avoid source compilation)
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     afl++ \
     && rm -rf /var/lib/apt/lists/*
@@ -321,18 +325,21 @@ RUN JAZZER_VERSION=$(curl -sL --retry 5 https://api.github.com/repos/CodeIntelli
 
 # radare2 — reverse engineering (from Kali repos to avoid source build OOM)
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     radare2 \
     && rm -rf /var/lib/apt/lists/*
 
 # binwalk — firmware extraction
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     binwalk python3-binwalk \
     && rm -rf /var/lib/apt/lists/*
 
 # libFuzzer harness support (clang with built-in fuzzer)
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     clang llvm \
     && rm -rf /var/lib/apt/lists/*
@@ -344,6 +351,7 @@ RUN apt-get update \
 # browser download non-fatal so the image still builds in constrained/offline
 # environments (Playwright XSS/auth verification is an optional enhancement).
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/* \
     && pip3 install --no-cache-dir --break-system-packages playwright \
@@ -401,6 +409,7 @@ RUN echo "argus ALL=(ALL) NOPASSWD: /usr/local/bin/argus-tool-check" > /etc/sudo
 # promiscuous beyond what the kernel already allows the container.
 RUN set -eux; \
     apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcap2-bin tcpdump tini; \
     rm -rf /var/lib/apt/lists/*; \
     capit() { \

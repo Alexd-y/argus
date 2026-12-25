@@ -77,7 +77,7 @@ services:
       start_period: 5s
 
   minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    image: docker.io/pgsty/silo:RELEASE.2026-12-16T00-00-00Z
     container_name: argus-minio
     restart: unless-stopped
     env_file: .env
@@ -102,7 +102,7 @@ services:
   # in Docker Desktop this looks "stopped"; that is expected (not a crash). Re-run if needed:
   #   docker compose -f infra/docker-compose.yml run --rm minio-init
   minio-init:
-    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+    image: docker.io/pgsty/silo:RELEASE.2026-12-16T00-00-00Z
     container_name: argus-minio-init
     env_file: .env
     restart: "no"

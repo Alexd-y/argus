@@ -190,7 +190,7 @@ services:
       retries: 5
 
   minio:
-    image: minio/minio:latest
+    image: docker.io/pgsty/silo:RELEASE.2026-12-16T00-00-00Z
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-argus}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-argussecret}

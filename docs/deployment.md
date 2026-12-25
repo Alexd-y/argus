@@ -29,7 +29,7 @@ docker compose -f infra/docker-compose.yml up
 |---------|---------------|---------------------|---------|
 | postgres | pgvector/pgvector:pg15 | 5432 (internal only) | PostgreSQL with pgvector extension |
 | redis | redis:7-alpine | 6379 (internal only) | Cache and Celery broker |
-| minio | minio/minio:RELEASE.* | 9000, 9001 (internal only) | S3-compatible object storage |
+| minio | docker.io/pgsty/silo:RELEASE.2026-12-16T00-00-00Z | 9000, 9001 (internal only) | S3-compatible object storage |
 | backend | build: `infra/backend/Dockerfile` | 8000 (internal) | FastAPI application |
 | worker | build: `infra/worker/Dockerfile` | — | Celery worker for scan tasks |
 | sandbox | build: `sandbox/Dockerfile` | — | Kali-based container for pentest tool execution |

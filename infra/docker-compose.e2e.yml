@@ -118,7 +118,7 @@ services:
           memory: 256M
 
   minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    image: docker.io/pgsty/silo:RELEASE.2026-12-16T00-00-00Z
     container_name: argus-e2e-minio
     command: server /data --console-address ":9001"
     environment:
@@ -144,7 +144,7 @@ services:
   # then exits 0. Subsequent compose runs reuse the cached state via the named
   # volume, so this container becomes a no-op on warm starts.
   minio-init:
-    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+    image: docker.io/pgsty/silo:RELEASE.2026-12-16T00-00-00Z
     container_name: argus-e2e-minio-init
     restart: "no"
     networks:

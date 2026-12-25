@@ -193,15 +193,18 @@ jobs:
         run: |
           set -euo pipefail
           DIGEST="${{ steps.build.outputs.image_digest }}"
-          # Default mode first (observed on ghcr: legacy `sha256-<digest>` tags).
+          # Default (legacy) mode first: creates the `sha256-<digest>` tag signature.
           cosign sign --yes "${DIGEST}"
-          # OCI-referrer signatures too: Kyverno's referrer-based lookup cannot
-          # see legacy tag signatures on ghcr (referrers API 404 → "no
-          # signatures found"). Signing both ways means whichever discovery
-          # path Kyverno uses finds a signature. Non-fatal: if this cosign
-          # lacks the flag, the default-mode signature above still stands.
-          cosign sign --yes --registry-referrers-mode=ocis "${DIGEST}" \
-            || echo "::warning::ocis referrer signing failed — Kyverno referrer lookup may not find a signature"
+          # OCI-1.1-referrer signatures too: Kyverno's verifyImages lookup reads
+          # the registry referrers API and does NOT fall back to legacy tags on
+          # ghcr (run 51765327370: legacy tag existed, referrers API empty →
+          # "no signatures found" deny). cosign 3.0.5 accepts exactly
+          # "legacy"|"oci-1-1" for --registry-referrers-mode (run 51765327370:
+          # "invalid argument \"ocis\" ... must be one of \"legacy\", \"oci-1-1\"").
+          # Non-fatal: if referrer signing fails, the legacy tag signature above
+          # still stands for tag-based verifiers.
+          cosign sign --yes --registry-referrers-mode=oci-1-1 "${DIGEST}" \
+            || echo "::warning::oci-1-1 referrer signing failed — Kyverno referrer lookup may not find a signature"
           # Fail-fast diagnostic: if cosign itself cannot verify, Kyverno
           # cannot either — surface it here instead of a mystery deny later.
           cosign verify \
