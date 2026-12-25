@@ -3371,6 +3371,42 @@ async def run_vuln_analysis(
     # Idempotent: recomputation yields identical ids for already-tagged findings.
     assign_stable_finding_ids(llm_output.findings, scan_id=scan_id)
 
+    # §12.7: adversarial finding gate — 5-axis ADVISORY re-check (flag-gated,
+    # default off). Annotates top-severity findings with a deterministic
+    # adversarial_score + advisory_gate labels; both keys ride the finding dicts
+    # into the persisted Finding row and report. Never blocks, never deletes.
+    if getattr(settings, "argus_adversarial_gate_enabled", False):
+        try:
+            from src.orchestration.adversarial_gate import run_adversarial_gate
+
+            async def _gate_executor(system_prompt: str, user_prompt: str) -> dict[str, str]:
+                _gate_text = await llm_facade.call_llm_unified(
+                    system_prompt,
+                    user_prompt,
+                    task=LLMTask.VALIDATION_ONESHOT,
+                    scan_id=scan_id,
+                    phase="advisory_gate",
+                    execution_mode=_llm_execution_mode(scan_options),
+                )
+                return {"content": _gate_text or ""}
+
+            _gate_summary = await run_adversarial_gate(
+                llm_output.findings, _gate_executor, scan_id=scan_id
+            )
+            logger.info(
+                "advisory_gate_applied",
+                extra={"event": "advisory_gate_applied", "scan_id": scan_id, **_gate_summary},
+            )
+        except Exception as _gate_exc:  # noqa: BLE001 — advisory, never breaks
+            logger.warning(
+                "advisory_gate_wiring_failed",
+                extra={
+                    "event": "advisory_gate_wiring_failed",
+                    "scan_id": scan_id,
+                    "error": str(_gate_exc),
+                },
+            )
+
     # Optional reviewer/judge pass (config-gated via phase routing). Advisory only:
     # annotates output metadata, never mutates/drops findings (idempotent).
     await _maybe_run_phase_reviewer(

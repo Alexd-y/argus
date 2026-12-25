@@ -1705,6 +1705,14 @@ class Settings(BaseSettings):
         default=True,
         validation_alias=AliasChoices("ADVERSARIAL_SCORE_ENABLED", "adversarial_score_enabled"),
     )
+    #: §12.7 adversarial finding gate — 5-axis ADVISORY re-check (labels +
+    #: deterministic adversarial_score on top-severity findings). Default off.
+    argus_adversarial_gate_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ARGUS_ADVERSARIAL_GATE_ENABLED", "argus_adversarial_gate_enabled"
+        ),
+    )
     exploitability_validation_enabled: bool = Field(
         default=True,
         validation_alias=AliasChoices(
@@ -2526,6 +2534,10 @@ def _sync_llm_api_keys_to_environ() -> None:
         ("SHODAN_ENRICHMENT_ENABLED", str(settings.shodan_enrichment_enabled).lower()),
         ("PERPLEXITY_INTEL_ENABLED", str(settings.perplexity_intel_enabled).lower()),
         ("ADVERSARIAL_SCORE_ENABLED", str(settings.adversarial_score_enabled).lower()),
+        (
+            "ARGUS_ADVERSARIAL_GATE_ENABLED",
+            str(settings.argus_adversarial_gate_enabled).lower(),
+        ),
         (
             "EXPLOITABILITY_VALIDATION_ENABLED",
             str(settings.exploitability_validation_enabled).lower(),
