@@ -173,7 +173,7 @@ jobs:
       # Pin nothing here — Ubuntu's TeX Live release is stable enough that
       # a bump can only loosen the gate, never tighten it (verapdf is the
       # actual contract enforcer).
-      - name: Install TeX Live (latex-extra + cyrillic + lmodern)
+      - name: Install TeX Live (latex-extra + cyrillic + greek + lmodern)
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -185,6 +185,7 @@ jobs:
             texlive-latex-extra \
             texlive-fonts-recommended \
             texlive-lang-cyrillic \
+            texlive-lang-greek \
             texlive-pictures
           latexmk -version
           pdflatex --version | head -n1
@@ -194,6 +195,11 @@ jobs:
           kpsewhich pdfx.sty
           kpsewhich colorprofiles.sty
           kpsewhich lmodern.sty
+          # hyperref's puenc.def conditionally inputs puenc-greek.def once
+          # greek support is active (pdfx loads l8ugrk-penc.def); without
+          # texlive-lang-greek, latexmk dies with "File 'puenc-greek.def'
+          # not found" far from the real cause (latex3/hyperref#343).
+          kpsewhich puenc-greek.def
 
       - name: "Render PDF/A-2u sample (fixture=${{ matrix.fixture }})"
         working-directory: backend
