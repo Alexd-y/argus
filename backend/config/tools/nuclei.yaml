@@ -26,6 +26,8 @@ command_template:
   - "{out_dir}/nuclei.jsonl"
   - "-disable-update-check"
   - "-no-color"
+  - "-t"
+  - "/opt/nuclei-templates"
   - "-rate-limit"
   - "50"
   - "-c"
