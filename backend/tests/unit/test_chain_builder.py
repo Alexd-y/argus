@@ -7,7 +7,10 @@ valid-JSON and the fail-open fallback paths.
 
 from __future__ import annotations
 
+import json
 import logging
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -84,7 +87,11 @@ class _FakeSession:
         self._store = store
 
     async def execute(self, stmt):
-        return _FakeResult(self._store)
+        # Route by target table so steer (scan_events) and chain (chain_steps)
+        # rows can coexist in one fake store (§12.6 tests).
+        if "scan_events" in str(stmt):
+            return _FakeResult([r for r in self._store if getattr(r, "event", None) == "steer"])
+        return _FakeResult([r for r in self._store if isinstance(r, ChainStep)])
 
     def add_all(self, objs):  # SQLAlchemy add_all is sync
         self._store.extend(objs)
@@ -396,3 +403,143 @@ def test_parse_llm_plan_strictness():
     )
     parsed = cb._parse_llm_plan(bad_mitre)
     assert parsed is not None and parsed[0]["mitre_technique"] is None
+
+
+# ---------------------------------------------------------------------------
+# §12.6 steer directives + §12.3 chain-memory compaction
+# ---------------------------------------------------------------------------
+
+
+class _FakeSteer:
+    """Stand-in for a persisted ``scan_events`` steer row."""
+
+    event = "steer"
+
+    def __init__(self, text: str, created_at: datetime) -> None:
+        self.id = f"steer-{created_at.isoformat()}"
+        self.message = text
+        self.data = {"kind": "direction"}
+        self.created_at = created_at
+
+
+def _steer_rows(factory: _FakeFactory, *texts: str) -> list[_FakeSteer]:
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    out = []
+    for i, text in enumerate(texts):
+        ev = _FakeSteer(text, base.replace(minute=i))
+        factory.store.append(ev)
+        out.append(ev)
+    return out
+
+
+def _chain_row(
+    step_id: str, tool: str = "nuclei", excerpt: str = "", status: str = "planned"
+) -> ChainStep:
+    return ChainStep(
+        tenant_id=_TENANT,
+        scan_id=_SCAN,
+        chain_id="t1",
+        parent_id=None,
+        template_id="t1",
+        phase="recon",
+        depth=0,
+        step={
+            "step_id": step_id,
+            "phase": "recon",
+            "depth": 0,
+            "hypothesis": "h" * 50,
+            "tool": tool,
+            "expected_evidence": "e",
+            "output_excerpt": excerpt,
+        },
+        mitre_technique=None,
+        status=status,
+    )
+
+
+async def test_plan_appends_steers_without_llm():
+    factory = _FakeFactory()
+    registry = _FakeRegistry([_template()], available_tools={"nuclei"})
+    _steer_rows(factory, "run nuclei against /admin", "check for open redirect")
+    p1, p2, p3 = _patches(registry)
+    with p1, p2, p3:
+        rows = await _builder(factory).plan("t1")
+    assert len(rows) == 4  # 2 template steps + 2 steer rows
+    steer_rows = [r for r in rows if r.step.get("steer")]
+    assert [r.step["step_id"] for r in steer_rows] == ["steer-1", "steer-2"]
+    assert steer_rows[0].step["tool"] == "nuclei"  # catalog match found in text
+    assert steer_rows[1].step["tool"] == ""  # no catalog tool named → tool_unavailable later
+    assert all(r.phase == "custom" for r in steer_rows)
+    assert steer_rows[0].step["hypothesis"].startswith("Operator steer:")
+
+
+async def test_plan_steers_inject_into_llm_prompt():
+    factory = _FakeFactory()
+    registry = _FakeRegistry([_template()], available_tools={"nuclei"})
+    _steer_rows(factory, "focus on the admin panel")
+    captured: dict = {}
+
+    async def llm(system_prompt: str, user_prompt: str, scan_id: str, phase: str) -> str:
+        captured["user_prompt"] = user_prompt
+        return json.dumps(
+            {
+                "steps": [
+                    {
+                        "step_id": "x1",
+                        "phase": "recon",
+                        "depth": 0,
+                        "hypothesis": "h",
+                        "tool": "nuclei",
+                        "expected_evidence": "e",
+                    }
+                ]
+            }
+        )
+
+    p1, p2, p3 = _patches(registry)
+    with p1, p2, p3:
+        rows = await _builder(factory, llm_caller=llm).plan("t1")
+    assert "Operator steer directives" in captured["user_prompt"]
+    assert "focus on the admin panel" in captured["user_prompt"]
+    assert len(rows) == 1  # LLM plan wins; steer rows are not appended on top
+
+
+async def test_execute_midflight_steers_annotate_pending_rows(caplog):
+    factory = _FakeFactory()
+    registry = _FakeRegistry([_template()], available_tools={"nuclei"})
+    factory.store.append(_chain_row("s1"))
+    factory.store.append(_chain_row("s2"))
+    _steer_rows(factory, "prioritize auth bypass")
+    run_result = {"exit_code": 0, "stdout": "ok", "duration_ms": 10}
+    p1, p2, p3 = _patches(registry, run_result)
+    with caplog.at_level(logging.INFO), p1, p2, p3:
+        summary = await _builder(factory).execute("t1")
+    assert summary.done == 2
+    events = {getattr(rec, "event", None) for rec in caplog.records}
+    assert "chain_steered_midflight" in events
+    by_id = {r.step.get("step_id"): r for r in factory.store if isinstance(r, ChainStep)}
+    assert by_id["s2"].step.get("steer_directives") == ["prioritize auth bypass"]
+    assert "steer_directives" not in by_id["s1"].step  # already executed when steer arrived
+
+
+async def test_build_chain_memory_compacts_big_history():
+    factory = _FakeFactory()
+    rows = [_chain_row(f"s{i}", excerpt="x" * 1000, status="done") for i in range(60)]
+    builder = _builder(factory)
+    summary_text = "SUMMARY of 60 steps"
+    with patch(
+        "src.agents.memory_compressor.call_llm_for_task",
+        new=AsyncMock(return_value=SimpleNamespace(text=summary_text)),
+    ):
+        memory = await builder._build_chain_memory(rows)
+    assert memory is not None
+    assert summary_text in memory
+    assert "COMPRESSED CONTEXT" in memory
+    assert len(memory) // 4 <= 32_768  # §12.3 token budget
+
+
+async def test_build_chain_memory_small_history_no_compaction():
+    builder = _builder(_FakeFactory())
+    rows = [_chain_row("s1", excerpt="small", status="done")]
+    memory = await builder._build_chain_memory(rows)
+    assert memory is None

@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import String, asc, cast, desc, func, select, update
+from sqlalchemy import String, Text, asc, cast, desc, func, or_, select, update
 from sse_starlette.sse import EventSourceResponse
 
 from src.api.routers.reports import _attachment_content_disposition
@@ -38,15 +38,19 @@ from src.api.schemas import (
     ScanSmartCreateRequest,
     ScanTimelineEventItem,
     ScanTimelineResponse,
+    SteerRequest,
+    SteerResponse,
+    TraceMatch,
+    TraceResponse,
 )
 from src.celery_app import app as celery_app
 from src.core.config import settings
 from src.core.datetime_format import format_created_at_iso_z
 from src.core.observability import record_scan_started
 from src.core.tenant import get_current_tenant_id
+from src.db.models import ChainStep, ReactTrace, ReportObject, Scan, ScanEvent, Target, Tenant
 from src.db.models import Finding as FindingModel
 from src.db.models import Report as ReportModel
-from src.db.models import ReportObject, Scan, ScanEvent, Target, Tenant
 from src.db.session import async_session_factory, set_session_tenant
 from src.execution_mode.mode import ExecutionMode
 from src.execution_mode.repository import load_lease_scope_storage
@@ -1457,9 +1461,7 @@ async def report_context_debug(
         )
         if result.scalar_one_or_none() is None:
             raise HTTPException(status_code=404, detail="Scan not found")
-        data = await gen.collect_scan_report_data(
-            session, tenant_id, scan_id, include_minio=True
-        )
+        data = await gen.collect_scan_report_data(session, tenant_id, scan_id, include_minio=True)
 
     vcd = data.valhalla_context.model_dump(mode="json")
     jinja_context = {
@@ -2025,3 +2027,186 @@ async def get_scan_events(
         },
         # ping_interval is sse_starlette >=2.0 only; skip for backward compat
     )
+
+
+@router.post("/{scan_id}/steer", response_model=SteerResponse)
+async def post_scan_steer(
+    scan_id: str,
+    body: SteerRequest,
+    tenant_id: str = Depends(get_current_tenant_id),
+) -> SteerResponse:
+    """§12.6 steerBox — API-only operator steering.
+
+    Persists a ``scan_events`` row (``event=steer``); the chain builder picks
+    directives up at plan time (LLM prompt + explicit steer rows) and annotates
+    not-yet-executed rows mid-flight. SSE-visible through the event stream.
+    """
+    async with async_session_factory() as session:
+        await set_session_tenant(session, tenant_id)
+        scan = (
+            await session.execute(
+                select(Scan).where(
+                    cast(Scan.id, String) == scan_id,
+                    cast(Scan.tenant_id, String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if not scan:
+            raise HTTPException(status_code=404, detail="Scan not found")
+        ev = ScanEvent(
+            tenant_id=tenant_id,
+            scan_id=scan_id,
+            event="steer",
+            message=body.text[:2000],
+            data={"kind": body.kind},
+        )
+        session.add(ev)
+        await session.commit()
+        logger.info(
+            "scan_steered",
+            extra={"event": "scan_steered", "scan_id": scan_id, "kind": body.kind},
+        )
+        return SteerResponse(steer_id=str(ev.id), scan_id=scan_id, status="recorded")
+
+
+@router.get("/{scan_id}/trace", response_model=TraceResponse)
+async def get_scan_trace(
+    scan_id: str,
+    q: str = Query(..., min_length=1, max_length=200),
+    tenant_id: str = Depends(get_current_tenant_id),
+) -> TraceResponse:
+    """§12.6 trace search — cross-worker text search over chain steps, ReAct
+    traces and scan events (steer directives included)."""
+    pattern = f"%{q}%"
+    matches: list[TraceMatch] = []
+    async with async_session_factory() as session:
+        await set_session_tenant(session, tenant_id)
+        scan = (
+            await session.execute(
+                select(Scan).where(
+                    cast(Scan.id, String) == scan_id,
+                    cast(Scan.tenant_id, String) == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if not scan:
+            raise HTTPException(status_code=404, detail="Scan not found")
+
+        step_rows = (
+            (
+                await session.execute(
+                    select(ChainStep)
+                    .where(
+                        cast(ChainStep.scan_id, String) == scan_id,
+                        cast(ChainStep.tenant_id, String) == tenant_id,
+                        cast(ChainStep.step, Text).ilike(pattern),
+                    )
+                    .limit(20)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in step_rows:
+            step = dict(row.step or {})
+            blob = json.dumps(step, ensure_ascii=False, default=str)
+            matches.append(
+                TraceMatch(
+                    source="chain_step",
+                    id=str(row.id),
+                    at=_trace_time(getattr(row, "updated_at", None)),
+                    snippet=_trace_snippet(blob, q),
+                    meta={
+                        "chain_id": row.chain_id,
+                        "phase": row.phase,
+                        "status": row.status,
+                        "step_id": step.get("step_id"),
+                        "tool": step.get("tool"),
+                        "mitre_technique": row.mitre_technique,
+                    },
+                )
+            )
+
+        trace_rows = (
+            (
+                await session.execute(
+                    select(ReactTrace)
+                    .where(
+                        ReactTrace.scan_id == scan_id,
+                        ReactTrace.tenant_id == tenant_id,
+                        or_(
+                            ReactTrace.task.ilike(pattern),
+                            ReactTrace.phase.ilike(pattern),
+                            ReactTrace.stop_reason.ilike(pattern),
+                            ReactTrace.answer_hash.ilike(pattern),
+                        ),
+                    )
+                    .limit(20)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in trace_rows:
+            matches.append(
+                TraceMatch(
+                    source="react_trace",
+                    id=str(row.id),
+                    at=_trace_time(row.created_at),
+                    snippet=_trace_snippet(
+                        f"{row.task or ''} {row.phase or ''} {row.stop_reason or ''}", q
+                    ),
+                    meta={
+                        "task": row.task,
+                        "phase": row.phase,
+                        "iterations": row.iterations,
+                        "stop_reason": row.stop_reason,
+                        "steps_object_key": row.steps_object_key,
+                    },
+                )
+            )
+
+        event_rows = (
+            (
+                await session.execute(
+                    select(ScanEvent)
+                    .where(
+                        ScanEvent.scan_id == scan_id,
+                        ScanEvent.tenant_id == tenant_id,
+                        or_(
+                            ScanEvent.event.ilike(pattern),
+                            ScanEvent.message.ilike(pattern),
+                            cast(ScanEvent.data, Text).ilike(pattern),
+                        ),
+                    )
+                    .limit(20)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in event_rows:
+            matches.append(
+                TraceMatch(
+                    source="scan_event",
+                    id=str(row.id),
+                    at=_trace_time(row.created_at),
+                    snippet=_trace_snippet(str(row.message or row.event or ""), q),
+                    meta={"event": row.event, "phase": row.phase},
+                )
+            )
+
+    return TraceResponse(scan_id=scan_id, query=q, total=len(matches), matches=matches[:50])
+
+
+def _trace_time(value: object) -> str | None:
+    iso = getattr(value, "isoformat", None)
+    return iso() if callable(iso) else None
+
+
+def _trace_snippet(text: str, q: str, width: int = 160) -> str:
+    idx = text.lower().find(q.lower())
+    if idx < 0:
+        return text[:width]
+    start = max(0, idx - width // 3)
+    return ("…" if start else "") + text[start : start + width]

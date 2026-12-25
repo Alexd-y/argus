@@ -414,6 +414,40 @@ class ScanCancelResponse(BaseModel):
     message: str | None = None
 
 
+class SteerRequest(BaseModel):
+    """POST /scans/{id}/steer — §12.6 steerBox (API-only; frontend frozen)."""
+
+    text: str = Field(..., min_length=1, max_length=2000)
+    kind: Literal["side_question", "direction", "priority"] = "direction"
+
+
+class SteerResponse(BaseModel):
+    """POST /scans/{id}/steer accepted — directive persisted as a scan event."""
+
+    steer_id: str
+    scan_id: str
+    status: str = "recorded"
+
+
+class TraceMatch(BaseModel):
+    """One §12.6 trace-search hit (chain step / ReAct trace / scan event)."""
+
+    source: Literal["chain_step", "react_trace", "scan_event"]
+    id: str
+    at: str | None = None
+    snippet: str = ""
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class TraceResponse(BaseModel):
+    """GET /scans/{id}/trace?q= — cross-worker trace search."""
+
+    scan_id: str
+    query: str
+    total: int
+    matches: list[TraceMatch] = Field(default_factory=list)
+
+
 BulkScanCancelItemStatus = Literal["cancelled", "skipped_terminal", "not_found"]
 
 

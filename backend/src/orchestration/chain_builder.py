@@ -28,11 +28,12 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
 
-from src.db.models import ChainStep
+from src.db.models import ChainStep, ScanEvent
 from src.db.session import async_session_factory, set_session_tenant
 from src.orchestration.chain_templates import (
     ChainTemplate,
@@ -56,6 +57,14 @@ _DOMAIN_RE = re.compile(
 )
 _IP_RE = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
 _CIDR_RE = re.compile(r"^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$")
+
+#: §12.6 steerBox directives are persisted as ``scan_events`` rows with this
+#: event name (no new table — SSE-visible and trace-searchable for free).
+_STEER_EVENT = "steer"
+_STEER_TEXT_MAX = 2000
+#: §12.3 compaction budget — the active chain context must fit the 32K window.
+_MAX_CONTEXT_TOKENS = 32_768
+_CHARS_PER_TOKEN = 4
 
 
 # ---------------------------------------------------------------------------
@@ -115,6 +124,34 @@ def _step_target_kind(kind: object) -> TargetKind | None:
     return None
 
 
+def _steer_text(ev: object) -> str:
+    return str(getattr(ev, "message", "") or "").strip()[:_STEER_TEXT_MAX]
+
+
+def _row_memory_text(row: ChainStep) -> str:
+    step = dict(row.step or {})
+    excerpt = str(step.get("output_excerpt") or "")[:300]
+    return (
+        f"[{row.status}] {step.get('step_id') or row.id} "
+        f"({row.phase}, {step.get('tool') or 'n/a'}): "
+        f"{step.get('hypothesis') or ''} {excerpt}"
+    ).strip()
+
+
+def _context_budget_chars() -> int:
+    """Token budget (§12.3) in chars — settings value when present, else 32K."""
+    tokens = 0
+    try:
+        from src.core.config import settings
+
+        tokens = int(getattr(settings, "whiterabbitneo_max_context_tokens", 0) or 0)
+    except Exception:  # noqa: BLE001 — budget must never block planning
+        tokens = 0
+    if tokens <= 0:
+        tokens = _MAX_CONTEXT_TOKENS
+    return tokens * _CHARS_PER_TOKEN
+
+
 # ---------------------------------------------------------------------------
 # Builder
 # ---------------------------------------------------------------------------
@@ -168,7 +205,13 @@ class ChainBuilder:
         if template is None:
             return []
 
-        steps = await self._llm_adjust(template)
+        # §12.6/§12.3: operator steer directives + compacted chain memory feed
+        # the LLM planner; without an LLM each directive becomes an explicit
+        # steer row, so steering changes the chain deterministically too.
+        steers = await self._load_steers_standalone()
+        preview_rows = await self._load_preview_rows(template.chain_id)
+        memory = await self._build_chain_memory(preview_rows)
+        steps = await self._llm_adjust(template, steers=steers, memory=memory)
         if steps is None:
             steps = [
                 {
@@ -183,6 +226,7 @@ class ChainBuilder:
                 }
                 for s in template.steps
             ]
+            steps = self._append_steers(steps, steers, registry, template)
 
         async with self._session_factory() as session:
             await set_session_tenant(session, self._tenant_id)
@@ -274,7 +318,39 @@ class ChainBuilder:
                     },
                 )
             pending = [r for r in rows if r.status in ("planned", "running")]
+            steer_cursor: datetime | None = None
             for row in pending:
+                # §12.6: mid-flight steer directives annotate every not-yet-
+                # executed row (trace/report-visible) and hit the audit log.
+                fresh = [
+                    ev
+                    for ev in await self._load_steers(session, after=steer_cursor)
+                    if _steer_text(ev)
+                ]
+                if fresh:
+                    stamps = [ev.created_at for ev in fresh if getattr(ev, "created_at", None)]
+                    if stamps:
+                        steer_cursor = max(stamps)
+                    texts = [_steer_text(ev) for ev in fresh]
+                    for nxt in pending:
+                        if nxt is row or nxt.status not in ("planned", "running"):
+                            continue
+                        merged = dict(nxt.step or {})
+                        directives = [str(d) for d in (merged.get("steer_directives") or [])]
+                        for t in texts:
+                            if t not in directives:
+                                directives.append(t)
+                        nxt.step = {**merged, "steer_directives": directives}
+                    logger.info(
+                        "chain_steered_midflight",
+                        extra={
+                            "event": "chain_steered_midflight",
+                            "scan_id": self._scan_id,
+                            "chain_id": chain_id,
+                            "steers": len(texts),
+                            "preview": texts[0][:120],
+                        },
+                    )
                 outcome = await self._execute_step(row)
                 outcomes.append(outcome)
                 await session.commit()
@@ -340,6 +416,143 @@ class ChainBuilder:
             .order_by(ChainStep.depth, ChainStep.id)
         )
         return list(res.scalars().all())
+
+    async def _load_steers_standalone(self) -> list[Any]:
+        """Fail-open steer load in its own short session (plan-time feed)."""
+        try:
+            async with self._session_factory() as session:
+                await set_session_tenant(session, self._tenant_id)
+                return await self._load_steers(session)
+        except Exception as exc:  # noqa: BLE001 — steers are advisory
+            logger.warning(
+                "chain_steers_load_failed",
+                extra={
+                    "event": "chain_steers_load_failed",
+                    "scan_id": self._scan_id,
+                    "error": str(exc),
+                },
+            )
+            return []
+
+    async def _load_preview_rows(self, chain_id: str) -> list[ChainStep]:
+        """Fail-open existing-row preview used only for chain-memory compaction."""
+        try:
+            async with self._session_factory() as session:
+                await set_session_tenant(session, self._tenant_id)
+                return await self._load_rows(session, chain_id)
+        except Exception:  # noqa: BLE001 — memory is advisory
+            return []
+
+    async def _load_steers(self, session: Any, after: datetime | None = None) -> list[Any]:
+        """Persisted steer directives (§12.6), oldest first, optional cursor."""
+        res = await session.execute(
+            select(ScanEvent)
+            .where(ScanEvent.scan_id == self._scan_id, ScanEvent.event == _STEER_EVENT)
+            .order_by(ScanEvent.created_at, ScanEvent.id)
+        )
+        out: list[Any] = []
+        for ev in res.scalars().all():
+            created = getattr(ev, "created_at", None)
+            if after is not None and created is not None and created <= after:
+                continue
+            out.append(ev)
+        return out
+
+    def _append_steers(
+        self,
+        steps: list[dict[str, Any]],
+        steers: list[Any],
+        registry: Any,
+        template: ChainTemplate,
+    ) -> list[dict[str, Any]]:
+        """Deterministic steer path (§12.6): each directive becomes an explicit
+        row (``phase=custom``, catalog-matched tool when the text names one,
+        otherwise ``tool_unavailable`` at execution — the directive is still
+        persisted and trace-searchable)."""
+        if not steers:
+            return steps
+        max_depth = max((int(s.get("depth") or 0) for s in steps), default=0)
+        out = list(steps)
+        added = 0
+        for i, ev in enumerate(steers, start=1):
+            text = _steer_text(ev)
+            if not text:
+                continue
+            tool = ""
+            for token in re.findall(r"[A-Za-z0-9_]+", text):
+                if registry is not None and registry.resolve_tool(token) is not None:
+                    tool = token
+                    break
+            out.append(
+                {
+                    "step_id": f"steer-{i}",
+                    "phase": "custom",
+                    "depth": max_depth + 1,
+                    "hypothesis": f"Operator steer: {text}"[:500],
+                    "tool": tool,
+                    "expected_evidence": "operator directive recorded (trace-searchable)",
+                    "fallback": None,
+                    "mitre_technique": None,
+                    "steer": True,
+                }
+            )
+            added += 1
+        if added:
+            logger.info(
+                "chain_steered_applied",
+                extra={
+                    "event": "chain_steered_applied",
+                    "scan_id": self._scan_id,
+                    "chain_id": template.chain_id,
+                    "steers": added,
+                    "mode": "fallback_rows",
+                },
+            )
+        return out
+
+    async def _build_chain_memory(self, rows: list[ChainStep]) -> str | None:
+        """§12.3 generational compaction: summarize old chain history when the
+        projected context exceeds the compression threshold; the compacted
+        context (summary + recent tail) is capped to the token budget.
+        ``None`` when history is small or compaction is unavailable (fail-open).
+        """
+        if not rows:
+            return None
+        try:
+            from src.agents.memory_compressor import ScanMemoryCompressor
+
+            history = [{"role": "assistant", "content": _row_memory_text(r)} for r in rows]
+            compressor = ScanMemoryCompressor(scan_id=self._scan_id)
+            if not compressor.should_compress(history):
+                return None
+            summary = await compressor.maybe_compress(history)
+            if not summary:
+                return None
+            compacted = compressor.build_compressed_history(history)
+            text = "\n\n".join(str(m.get("content", "")) for m in compacted)
+            budget_chars = _context_budget_chars()
+            if len(text) > budget_chars:
+                text = text[:budget_chars]
+            logger.info(
+                "chain_memory_compacted",
+                extra={
+                    "event": "chain_memory_compacted",
+                    "scan_id": self._scan_id,
+                    "history": len(history),
+                    "chars": len(text),
+                },
+            )
+            return text
+        except Exception as exc:  # noqa: BLE001 — memory is advisory
+            logger.warning(
+                "chain_memory_compaction_failed",
+                extra={
+                    "event": "chain_memory_compaction_failed",
+                    "scan_id": self._scan_id,
+                    "error": str(exc),
+                },
+            )
+            return None
 
     async def _execute_step(self, row: ChainStep) -> ChainStepOutcome:
         step = dict(row.step or {})
@@ -413,11 +626,33 @@ class ChainBuilder:
             duration_ms=duration_ms,
         )
 
-    async def _llm_adjust(self, template: ChainTemplate) -> list[dict[str, Any]] | None:
-        """Optional WRB combine/modify hook (§9.2). ``None`` → template as-is."""
+    async def _llm_adjust(
+        self,
+        template: ChainTemplate,
+        steers: list[Any] | None = None,
+        memory: str | None = None,
+    ) -> list[dict[str, Any]] | None:
+        """Optional WRB combine/modify hook (§9.2). ``None`` → template as-is.
+
+        ``steers`` (§12.6) are operator directives injected verbatim — they take
+        priority over template defaults; ``memory`` (§12.3) is the compacted
+        chain history when compaction fired.
+        """
         if self._llm_caller is None:
             return None
         try:
+            steer_texts = [_steer_text(ev) for ev in (steers or []) if _steer_text(ev)]
+            steer_block = ""
+            if steer_texts:
+                steer_block = (
+                    "\nOperator steer directives (§12.6) — apply them; they take "
+                    "priority over template defaults:\n"
+                    + "\n".join(f"- {t}" for t in steer_texts)
+                    + "\n"
+                )
+            memory_block = (
+                f"\nChain memory (compacted history, §12.3):\n{memory}\n" if memory else ""
+            )
             user_prompt = (
                 f"Target: {self._target}\n"
                 f"Template '{template.chain_id}' (v{template.version}): {template.title}\n"
@@ -428,6 +663,8 @@ class ChainBuilder:
                     f"{s.hypothesis} (expect: {s.expected_evidence})"
                     for s in template.steps
                 )
+                + steer_block
+                + memory_block
                 + "\n\nAdapt this chain to the target: keep valid steps, drop irrelevant "
                 "ones, add missing ones. Reply with ONLY a JSON object "
                 '{"steps": [{"step_id": str, "phase": str, "depth": int, "hypothesis": str, '
