@@ -57,6 +57,7 @@ from src.recon.stage4_storage import STAGE4_ROOT_FILES, download_stage4_artifact
 from src.recon.stage_object_download import StageObjectFetchError
 from src.reports.canonical_findings import apply_canonical_finding_pipeline
 from src.reports.chain_report import ChainReportSection, collect_chain_sections
+from src.reports.evidence_binding import materialize_evidence_bindings
 from src.reports.limits import EVIDENCE_REFS_MAX, EVIDENCE_SNIPPET_MAXLEN, cap_with_overflow
 from src.reports.report_quality_gate import (
     apply_security_header_table_gap_to_findings,
@@ -514,6 +515,7 @@ class ScanReportData(BaseModel):
     #: narrative + ATT&CK heat-map + remediation); empty when the chain builder
     #: was disabled or no chain ran for this scan.
     chains: list[ChainReportSection] = Field(default_factory=list)
+    evidence_binding: dict[str, Any] = Field(default_factory=dict)
 
 
 def _scan_row_from_orm(row: ScanModel) -> ScanRowData:
@@ -937,6 +939,23 @@ class ReportDataCollector:
             finding_rows_from_models(list(f_result.scalars().all()))
         )
 
+        # §12.5: independent evidence binding (non-LLM) — link findings to their
+        # raw tool-run artifacts in the evidence table; findings without bound
+        # evidence get a label, never dropped. Fail-open.
+        try:
+            binding_summary = await materialize_evidence_bindings(session, tid, sid)
+        except Exception as exc:  # noqa: BLE001 — binding is advisory
+            logger.warning(
+                "evidence_bindings_failed",
+                extra={"event": "evidence_bindings_failed", "scan_id": sid, "error": str(exc)},
+            )
+            binding_summary = {}
+        labels_by_finding = {
+            str(item.get("finding_id")): item
+            for item in (binding_summary.get("labels") or [])
+            if isinstance(item, dict)
+        }
+
         s1 = StageArtifactsBundle()
         s2 = StageArtifactsBundle()
         s3 = StageArtifactsBundle()
@@ -965,6 +984,10 @@ class ReportDataCollector:
         for f in findings:
             row = f.model_dump(mode="json")
             row["intel"] = {"exploit_available": derive_exploit_available_flag(row)}
+            lab = labels_by_finding.get(str(row.get("id") or row.get("finding_id") or ""))
+            if lab:
+                row["evidence_bound"] = bool(lab.get("bound"))
+                row["evidence_label"] = str(lab.get("label") or "")
             findings_payload.append(row)
         phase_out_tuples = [(r.phase or "", r.output_data) for r in phase_outputs]
         phase_in_tuples = [(r.phase or "", r.input_data) for r in phase_inputs]
@@ -1067,6 +1090,7 @@ class ReportDataCollector:
             dark_web_monitoring=dark_web_monitoring,
             coverage_occurrence=valhalla_ctx.coverage_occurrence,
             chains=chain_sections,
+            evidence_binding=binding_summary,
         )
         logger.info(
             "report_data_collector_done",
