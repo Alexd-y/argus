@@ -298,6 +298,7 @@ jobs:
           # scale-up assertion.
           kubectl run kev-hpa-seed \
             --namespace "${ARGUS_NAMESPACE}" \
+            -i \
             --rm \
             --restart=Never \
             --image=curlimages/curl:8.11.0 \
@@ -312,6 +313,7 @@ jobs:
           # delete at end-of-step does not race the pytest counter.
           kubectl run kev-hpa-kev-seed \
             --namespace "${ARGUS_NAMESPACE}" \
+            -i \
             --rm \
             --restart=Never \
             --image=curlimages/curl:8.11.0 \

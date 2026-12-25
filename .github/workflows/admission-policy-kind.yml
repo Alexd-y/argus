@@ -60,7 +60,10 @@ env:
   KYVERNO_CHART_VERSION: 3.6.4
   COSIGN_RELEASE: v3.0.5
   POLICY_NAME: argus-require-signed-images
-  FIXTURE_REPO: ghcr.io/${{ github.repository_owner }}/argus-policy-fixture
+  # GHCR repository paths must be lowercase — github.repository_owner renders
+  # as "Alexd-y"; GHCR package paths are case-insensitive, so the lowercase
+  # literal addresses the same repository (buildah rejects mixed case).
+  FIXTURE_REPO: ghcr.io/alexd-y/argus-policy-fixture
   NEGATIVE_IMAGE: nginx:1.27.0
 
 jobs:

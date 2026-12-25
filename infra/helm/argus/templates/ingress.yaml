@@ -6,7 +6,10 @@ metadata:
   labels:
     {{- include "argus.labels" . | nindent 4 }}
   annotations:
-    {{- if .Values.certManager.enabled }}
+    {{- /* Dedupe: skip the hardcoded cert-manager annotation when
+           .Values.ingress.annotations already carries the same key
+           (duplicate keys break kubeconform/kubeval YAML validation). */}}
+    {{- if and .Values.certManager.enabled (or (not .Values.ingress.annotations) (not (hasKey .Values.ingress.annotations "cert-manager.io/cluster-issuer"))) }}
     cert-manager.io/cluster-issuer: {{ .Values.certManager.clusterIssuer | quote }}
     {{- end }}
     {{- with .Values.ingress.annotations }}

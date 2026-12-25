@@ -120,8 +120,11 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://argus:argus@localhost:5432/argus
 
-      - name: Run pytest -m requires_docker
-        run: pytest tests -m "requires_docker" --tb=short -o "addopts="
+      - name: Run pytest -m requires_docker (excl. full-stack e2e)
+        # requires_docker_e2e tests need the full docker-compose.e2e.yml stack
+        # (juice-shop + ARGUS); conftest's union marker also tags them
+        # requires_docker, so exclude the specific class explicitly here.
+        run: pytest tests -m "requires_docker and not requires_docker_e2e" --tb=short -o "addopts="
         env:
           DATABASE_URL: postgresql+asyncpg://argus:argus@localhost:5432/argus
           REDIS_URL: redis://localhost:6379/0
@@ -148,7 +151,10 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Bandit
-        run: bandit -r src -ll
+        # -c honours the documented [tool.bandit] baseline in pyproject.toml
+        # (B104/B105/B106/B108/B501 etc. are justified domain skips — see
+        # docs/security.md "Bandit baseline"); without -c CI re-reports them.
+        run: bandit -c pyproject.toml -r src -ll
 
       - name: Safety
         run: safety check --ignore 51457

@@ -632,12 +632,11 @@ jobs:
       - name: Install helm-unittest plugin ${{ env.HELM_UNITTEST_VERSION }} (pinned)
         run: |
           set -euo pipefail
-          # `--version` pin avoids surprise plugin upgrades. The plugin source
-          # does not ship Sigstore signatures, so `--verify=false` is required
-          # — the integrity gate is the helm-unittest source pin itself.
+          # `--version` pin avoids surprise plugin upgrades; the pinned source
+          # is the integrity gate. (helm plugin install has no --verify flag —
+          # that belongs to `helm pull`; passing it failed the step.)
           helm plugin install https://github.com/helm-unittest/helm-unittest \
-            --version "${HELM_UNITTEST_VERSION}" \
-            --verify=false
+            --version "${HELM_UNITTEST_VERSION}"
           helm unittest --help >/dev/null
 
       - name: helm dependency build (resolves Bitnami subcharts)
