@@ -61,7 +61,7 @@ dependencies = [
     # C7-T01 — ISS-T20-003 Phase 2a Option 1 (TOTP). Pinned strictly at 2.9.0
     # because the wire format contract (provisioning URI / secret length /
     # window semantics) is what the operator runbook will reference.
-    "pyotp==2.9.0",
+    "pyotp==2.12.5",
     # Token counting for LLM cost tracking (facade.py fallback path).
     "tiktoken>=0.7.0",
     # Async SMTP for admin password-reset emails.
