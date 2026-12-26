@@ -112,7 +112,7 @@ dev = [
     # Pinned exactly: ruff's lint ruleset AND ``ruff format`` style change between
     # releases, so an unpinned floor makes the lint gate non-reproducible (the
     # resolved version drifts with every ruff release). Bump deliberately.
-    "ruff==0.16.0",
+    "ruff==0.17.8",
     "black>=24.0.0",
     "bandit>=1.7.0",
     "safety>=3.0.0",
