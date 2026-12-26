@@ -49,6 +49,12 @@
 \PassOptionsToPackage{hidelinks,bookmarks=true,bookmarksopen=true,bookmarksdepth=2}{hyperref}
 \usepackage[a-2u,mathxmp]{pdfx}
 \usepackage{bookmark}
+% ARG-058-followup (C7-T02): the ``images`` PDF/A fixture embeds two raster
+% PNGs via \includegraphics. pdfx does NOT autoload graphicx, so without this
+% the command is undefined and the images-variant render fails before verapdf
+% even runs. Loaded in the PDF/A branch only — the pdfa_mode=False path stays
+% byte-identical to the pre-ARG-058 preamble for the existing snapshot tests.
+\usepackage{graphicx}
 \hypersetup{pdfa}
 % --- END PDF/A-2u preamble (ARG-058) ---------------------------------------
 {% else %}
