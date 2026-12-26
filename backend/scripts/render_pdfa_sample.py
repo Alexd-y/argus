@@ -37,7 +37,7 @@ Usage (PowerShell):
 
     # Validate locally (requires Docker):
     docker run --rm -v "${PWD}/build:/data" `
-      verapdf/verapdf-cli:1.24.1 `
+      verapdf/cli:v1.28.2 `
       --format xml --flavour 2u /data/pdfa-sample.pdf
 
 Exit codes:

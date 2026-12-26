@@ -14,7 +14,7 @@ Test architecture
   ``backend/tests/scripts/fixtures/`` drive the integration-style
   end-to-end tests. The fixture provenance (live ``verapdf-cli`` 1.28.1
   capture vs. hand-crafted-against-the-real-schema) is documented in
-  the fixtures' README. The CI workflow pins ``verapdf-cli 1.24.1`` —
+  the fixtures' README. The CI workflow pins ``verapdf/cli v1.28.2`` —
   schema is stable across the 1.24.x → 1.30.x range, verified via the
   module docstring of ``_verapdf_assert``.
 * **In-memory XML strings** are kept ONLY for the negative-path /

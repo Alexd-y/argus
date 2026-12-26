@@ -9,7 +9,7 @@ silently land on ``main``.
 
 verapdf XML schema (Machine-Readable Report, MRR)
 -------------------------------------------------
-Targets ``verapdf-cli 1.24.1`` (CI workflow pin) and forward-compatible
+Targets ``verapdf/cli v1.28.2`` (CI workflow pin) and forward-compatible
 with at least 1.28.x and 1.30.x — verified against real fixtures
 captured under ``backend/tests/scripts/fixtures/``. The MRR layout is::
 

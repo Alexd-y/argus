@@ -66,9 +66,13 @@ concurrency:
 env:
   # Pin the verapdf release so an upstream behaviour change cannot
   # silently flip the gate's verdict between PRs. Bump deliberately.
-  # ARG-058-followup / C7-T02: this PR is NOT a verapdf upgrade — pin
-  # is unchanged from the B6-T01 baseline.
-  VERAPDF_IMAGE: verapdf/verapdf-cli:1.24.1
+  # Re-pin (2026-12-26): the baseline pin ``verapdf/verapdf-cli:1.24.1``
+  # vanished from Docker Hub when the repo was renamed to ``verapdf/cli``
+  # (no 1.24.x tag survives). v1.28.2 is the oldest surviving tag AND the
+  # version the asserter fixtures were captured with
+  # (backend/tests/scripts/fixtures/README.md), so the gate is restored
+  # against a pullable, output-format-validated image.
+  VERAPDF_IMAGE: verapdf/cli:v1.28.2
   PDFA_FLAVOUR: "2u"
   # Deterministic timestamp baked into the sample PDF (drives
   # SOURCE_DATE_EPOCH in the renderer). Changing this regenerates the

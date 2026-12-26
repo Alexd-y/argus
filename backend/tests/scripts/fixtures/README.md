@@ -13,7 +13,7 @@ schema parser in `backend/scripts/_verapdf_assert.py`.
 | `verapdf_real_warning.xml` | **Hand-crafted** against the live envelope: one `<rule status="warning">` representing a policy-validation soft check. Standard PDF/A profiles in 1.28.x rarely emit `warning` (it surfaces mostly in policy / WCAG profiles), but the parser must handle it defensively because a future PDF/A profile bump could add warning-tier checks. |
 | `verapdf_real_parse_failure.xml` | **Hand-crafted** mirroring the live capture of a truncated/malformed PDF — verapdf emits `<taskException type="PARSE">` instead of `<validationReport>`. The parser surfaces the `<exceptionMessage>` so operators see the upstream reason, not a generic "missing" diagnostic. |
 
-The CI workflow pins `verapdf/cli:v1.24.1` (env `VERAPDF_IMAGE` in
+The CI workflow pins `verapdf/cli:v1.28.2` (env `VERAPDF_IMAGE` in
 `.github/workflows/pdfa-validation.yml`); the MRR schema has been
 stable across the 1.24.x → 1.30.x range, so the 1.28.x captures here
 are forward and backward compatible with the pinned CI version. See
