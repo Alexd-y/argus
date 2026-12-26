@@ -117,7 +117,9 @@ def test_va_adapter_lab_mode_selects_lab_profile(monkeypatch) -> None:
 def test_default_profile_id_for_mode() -> None:
     assert default_profile_id_for_mode("lab_unrestricted") == "lab_unrestricted"
     assert default_profile_id_for_mode(ExecutionMode.PRODUCTION) == "vuln_default"
-    assert default_profile_id_for_mode(None) == "vuln_default"
+    # §5.12/migration 087: None resolves to the default execution_mode
+    # (lab_unrestricted), so the default nuclei profile id follows suit.
+    assert default_profile_id_for_mode(None) == "lab_unrestricted"
 
 
 def test_lab_profile_yaml_matches_spirit_of_section_9_6() -> None:
