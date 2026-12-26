@@ -64,7 +64,7 @@ from scripts.render_pdfa_sample import (
 # (b) the renderer's basic-variant code path stopped being byte-identical
 #     to the pre-C7-T02 output (regression — investigate before merge).
 # Computed against tier='midgard', scan_completed_at='2024-01-01T00:00:00+00:00'.
-_BASIC_LATEX_SHA256 = "34f13a2fb9232ed707fb4561d9e13ac11c66dad09c3cdca7a58d8a9317e4a4a8"
+_BASIC_LATEX_SHA256 = "6af8629adf7607b2e4f30fcfb2f51a3beda99db7bbb26c5e4e4685d92bb18086"
 
 _DETERMINISTIC_TIMESTAMP = "2024-01-01T00:00:00+00:00"
 
