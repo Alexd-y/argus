@@ -240,8 +240,13 @@ ARGUS/
     alembic/versions/   DB migrations
     config/             signed YAML catalogs (tools, payloads, prompts)
     tests/              pytest suite
-  admin-frontend/       Next.js admin UI
-  Frontend/             primary web client (API contract source of truth)
+  admin-frontend/       Next.js admin UI (admin panel for ARGUS)
+  Frontend/             ragnarok-frontend — customer-facing web for ordering
+                        scans. Lives in the separate (private) repo
+                        Svalbard-Security/ragnarok (branch dev): auto-deploys
+                        to Vercel and is deployed manually on the AWS host
+                        (podman, :6200) against the ARGUS backend. Changes are
+                        pushed there; deploy details in CLAUDE.md.
   mcp-server/           MCP tool server (Kali integration)
   infra/                Docker Compose, nginx, Dockerfiles
   docs/                 canonical documentation (see map below)

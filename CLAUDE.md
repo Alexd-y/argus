@@ -2,6 +2,42 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Project Entities (memory)
+
+ARGUS consists of three entities:
+
+1. **ragnarok-frontend** (`Frontend/`) — the customer-facing web for ordering security scans.
+   - Source of truth: **https://github.com/Svalbard-Security/ragnarok** (PRIVATE repo), branch **`dev`**.
+     All changes are pushed back to that repo (not to `Alexd-y/argus`); gh CLI is logged in as Alexd-y (ADMIN).
+   - Local `Frontend/` is a synced copy of dev + the backend-connection overlay (backendClient.ts,
+     `/api/v1` rewrites, proxy branches in the scan API routes, Dockerfile, `.env.example` backend section).
+     The overlay is additive over upstream files. Fork backup: `/tmp/frontend-fork-backup-20261226.tgz`.
+   - Deploy targets:
+     - **Vercel** (auto from repo): https://argus-frontend-jade.vercel.app — demo mode (no BACKEND_URL).
+     - **AWS host** (`ssh argus-aws`, 54.200.1.82, podman rootless): container `argus-ragnarok-frontend`
+       :6200→3000, image `localhost/argus-ragnarok-frontend:latest` (rollback: `:prev-*` tags), network
+       `argus_backend`, env `BACKEND_URL=http://backend:8000` + `BACKEND_API_KEY=change-me` (dev placeholder —
+       replace with a real secret for production). Source clone `/home/ubuntu/ragnarok-dev`; repo is private,
+       so pull via token-URL: `git -C /home/ubuntu/ragnarok-dev pull https://x-access-token:$(gh auth token)@github.com/Svalbard-Security/ragnarok.git dev`.
+       Rebuild = pull → `podman build -t localhost/argus-ragnarok-frontend:latest /home/ubuntu/ragnarok-dev`
+       → `podman rm -f argus-ragnarok-frontend` → `podman run -d --name argus-ragnarok-frontend --restart unless-stopped
+       -p 6200:3000 --network argus_backend -e BACKEND_URL=http://backend:8000 -e BACKEND_API_KEY=change-me
+       localhost/argus-ragnarok-frontend:latest`.
+   - Host SG (sg-0300aad6c9148d13b) allows ports 22/5000/6100/6200/8000/etc only from 99.199.24.237/32 (this Mac).
+   - After a host reboot, rootless podman does NOT auto-start containers — start manually
+     (`ssh argus-aws 'podman start argus-ragnarok-frontend'`; check other stopped services too).
+   - Upstream dev (commit da0a514, 2026-12-22) temporarily hides completed scan results:
+     `src/lib/scan-hold.ts` `HOLD_SCAN_RESULTS=true` → the scan page always shows "Scan in Progress"
+     (ScanOnHold, hardcoded "running" badge). **Deployed state diverges on purpose (user decision
+     2026-12-27):** the AWS host runs with `HOLD_SCAN_RESULTS=false` (flipped directly in
+     `/home/ubuntu/ragnarok-dev`, NOT committed/pushed — repo dev stays `true`), so :6200 shows
+     completed reports. A future `git pull` on the host overwrites the flip → re-apply + rebuild
+     (local `Frontend/` copy keeps `false`).
+   - Domain-ownership verification is enabled by default (upstream anti-abuse; no disable flag in code —
+     the old fork skipped it via a fork-only env var that no longer exists).
+2. **admin-frontend** (`admin-frontend/`) — the administrator panel for managing ARGUS (part of the `Alexd-y/argus` repo).
+3. **Backend** (`backend/`) — FastAPI + Celery API/workers (part of the `Alexd-y/argus` repo).
+
 ## Commands
 
 ### Backend (Python 3.12, FastAPI)
