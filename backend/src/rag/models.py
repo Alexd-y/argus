@@ -6,17 +6,14 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
-    Boolean,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
-    LargeBinary,
     String,
     Text,
     func,
-    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -126,95 +123,6 @@ class RagChunk(Base):
         Index("ix_rag_chunks_tenant_collection", "tenant_id", "collection"),
         Index("ix_rag_chunks_content_hash", "content_hash"),
         Index("ix_rag_chunks_engagement", "tenant_id", "engagement_id"),
-    )
-
-
-class RagEmbedding(Base):
-    """Vector embedding for a chunk."""
-
-    __tablename__ = "rag_embeddings"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
-    chunk_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("rag_chunks.id", ondelete="CASCADE"), nullable=False
-    )
-    tenant_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True
-    )
-    model_id: Mapped[str] = mapped_column(
-        String(128), nullable=False, default="deterministic-hash-v1"
-    )
-    dimensions: Mapped[int] = mapped_column(Integer, nullable=False, default=384)
-    embedding_json: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
-    embedding_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-    __table_args__ = (
-        Index("ix_rag_embeddings_chunk", "chunk_id", unique=True),
-        Index("ix_rag_embeddings_tenant", "tenant_id"),
-    )
-
-
-class RagIngestionJob(Base):
-    """Ingestion job lifecycle."""
-
-    __tablename__ = "rag_ingestion_jobs"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
-    tenant_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
-    )
-    engagement_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=True
-    )
-    source_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("rag_sources.id", ondelete="SET NULL"), nullable=True
-    )
-    collection: Mapped[str] = mapped_column(String(64), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
-    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="production")
-    redact_applied: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=True, server_default=text("true")
-    )
-    error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    metadata_: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSONB, nullable=False, default=dict
-    )
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-    __table_args__ = (
-        Index("ix_rag_ingestion_jobs_tenant_status", "tenant_id", "status"),
-        Index("ix_rag_ingestion_jobs_engagement", "tenant_id", "engagement_id"),
-    )
-
-
-class RagQueryTrace(Base):
-    """Retrieval query audit trace."""
-
-    __tablename__ = "rag_query_traces"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
-    tenant_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
-    )
-    engagement_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=True
-    )
-    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="production")
-    query_text: Mapped[str] = mapped_column(Text, nullable=False)
-    collections: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
-    result_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
-    metadata_: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSONB, nullable=False, default=dict
-    )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-    __table_args__ = (
-        Index("ix_rag_query_traces_tenant", "tenant_id", "created_at"),
-        Index("ix_rag_query_traces_engagement", "tenant_id", "engagement_id"),
     )
 
 

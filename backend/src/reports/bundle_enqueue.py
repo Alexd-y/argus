@@ -9,7 +9,6 @@ from typing import Any
 from sqlalchemy import String, cast, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.schemas import DEFAULT_GENERATE_ALL_FORMATS
 from src.core.config import settings
 from src.db.models import ArtifactLedger as ArtifactLedgerModel
 from src.db.models import Finding as FindingModel
@@ -319,8 +318,3 @@ def schedule_generate_all_reports_task_safe(
                 "bundle_id": bundle_id,
             },
         )
-
-
-def default_post_scan_generate_all_formats() -> list[str]:
-    """Formats for automatic post-scan bundle (must match generate-all API default)."""
-    return list(DEFAULT_GENERATE_ALL_FORMATS)

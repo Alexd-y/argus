@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import pathlib
+from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from src.pipeline.contracts.finding_dto import EvidenceKind
@@ -28,12 +29,20 @@ from src.reports.evidence_materializer import EvidenceRow
 _SENTINEL = "<lost>"
 
 
-def _valid_value(name: str) -> str:
-    """A distinct, type-valid filler for a (string) field, keyed by name."""
+def _valid_value(name: str) -> object:
+    """A distinct, type-valid filler for a field, keyed by name."""
     if name in ("id", "finding_id"):
         return str(uuid5(NAMESPACE_URL, name))  # valid, distinct UUID string
     if name in ("object_key", "s3_key"):
         return "argus/scan/run/poc.json"  # matches EvidenceDTO's s3_key pattern
+    if name == "sha256":
+        return "b" * 64  # valid 64-hex digest, distinct from the to_dto kwarg
+    if name == "kind":
+        return EvidenceKind.SCREENSHOT.value  # valid enum value, distinct from the kwarg
+    if name == "tool_run_id":
+        return str(uuid5(NAMESPACE_URL, "tool_run_id"))  # valid UUID, distinct from kwarg
+    if name == "created_at":
+        return datetime(2026, 1, 1, tzinfo=UTC)  # valid timestamp, distinct from default
     return f"val-{name}"
 
 

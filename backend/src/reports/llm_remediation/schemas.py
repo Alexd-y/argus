@@ -144,11 +144,8 @@ class FixStep(BaseModel):
     action: str = Field(min_length=1, max_length=_TEXT)
     rationale: str = Field(min_length=1, max_length=_TEXT)
     prerequisites: list[str] = Field(default_factory=list, max_length=_LIST)
-    applicable_finding_ids: list[str] = Field(default_factory=list, max_length=_LIST)
     source_reference_ids: list[str] = Field(default_factory=list, max_length=_LIST)
     acceptance_criteria_ids: list[str] = Field(default_factory=list, max_length=_LIST)
-    conditional_config_or_patch: str | None = Field(default=None, max_length=_TEXT)
-    implementation_risks: list[str] = Field(default_factory=list, max_length=_LIST)
     rollback_considerations: str | None = Field(default=None, max_length=_TEXT)
 
 
@@ -168,8 +165,6 @@ class RetestStep(BaseModel):
     preconditions: str | None = Field(default=None, max_length=_TEXT)
     procedure: str = Field(min_length=1, max_length=_TEXT)
     expected_secure_result: str = Field(min_length=1, max_length=_TEXT)
-    positive_control: str | None = Field(default=None, max_length=_TEXT)
-    relevant_bypass_cases: list[str] = Field(default_factory=list, max_length=_LIST)
     evidence_required: list[str] = Field(default_factory=list, max_length=_LIST)
     scope_constraints: str | None = Field(default=None, max_length=_TEXT)
 
@@ -204,7 +199,6 @@ class FindingRemediationAnalysis(BaseModel):
     retest_plan: list[RetestStep] = Field(default_factory=list, max_length=_LIST)
     missing_information: list[str] = Field(default_factory=list, max_length=_LIST)
     assumptions: list[str] = Field(default_factory=list, max_length=_LIST)
-    source_finding_version: str | None = Field(default=None, max_length=_SHORT)
     source_context_hash: str = Field(min_length=8, max_length=_ID)
     llm_provenance: LlmProvenance
 
@@ -305,7 +299,6 @@ class ReportClosureSummary(BaseModel):
     not_verified_closed_finding_ids: list[str] = Field(default_factory=list, max_length=_LIST)
     accepted_risk_finding_ids: list[str] = Field(default_factory=list, max_length=_LIST)
     coverage_gaps: list[str] = Field(default_factory=list, max_length=_LIST)
-    decisions_required: list[str] = Field(default_factory=list, max_length=_LIST)
     source_analysis_ids: list[str] = Field(default_factory=list, max_length=_LIST)
     llm_provenance: LlmProvenance
 

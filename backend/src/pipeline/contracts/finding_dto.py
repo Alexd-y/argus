@@ -193,8 +193,6 @@ class RemediationDTO(BaseModel):
 
     summary: StrictStr = Field(min_length=1, max_length=2000)
     references: list[StrictStr] = Field(default_factory=list, max_length=32)
-    code_fix_hint: StrictStr | None = Field(default=None, max_length=4000)
-    config_fix_hint: StrictStr | None = Field(default=None, max_length=4000)
 
 
 class ReproducerSpecDTO(BaseModel):
@@ -266,6 +264,9 @@ class EvidenceDTO(BaseModel):
     kind: EvidenceKind
     s3_key: StrictStr = Field(min_length=1, max_length=1024)
     sha256: StrictStr = Field(min_length=64, max_length=64)
+    # R-16 content type is part of the persisted evidence row; carry it on the
+    # DTO so the rowdata round-trip is lossless (wave 2 — evidence_dto_links).
+    content_type: StrictStr | None = None
     redactions_applied: StrictInt = Field(ge=0, le=10_000, default=0)
     created_at: datetime = Field(default_factory=_utcnow)
 

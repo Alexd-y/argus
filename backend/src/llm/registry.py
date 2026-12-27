@@ -368,9 +368,6 @@ class AliasRegistry:
                 models.append(record)
         return models
 
-    def list_aliases(self) -> list[str]:
-        return list(self._aliases.keys())
-
     def register(self, entry: AliasEntry) -> None:
         self._aliases[entry.alias] = entry
 

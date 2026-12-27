@@ -17,10 +17,6 @@ class TargetServiceError(Exception):
     """Base error for target service."""
 
 
-class TargetNotFoundError(TargetServiceError):
-    """Target not found."""
-
-
 class TargetOutOfScopeError(TargetServiceError):
     """Target is not within engagement scope."""
 

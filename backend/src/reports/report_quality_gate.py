@@ -1449,13 +1449,6 @@ def build_active_injection_coverage(
     }
 
 
-def build_active_injection_coverage_placeholder(
-    findings: list[Any] | None,
-) -> dict[str, Any]:
-    """Backward-compatible wrapper (no scan options)."""
-    return build_active_injection_coverage(findings, None)
-
-
 def _float_or_none(value: Any) -> float | None:
     try:
         if value is None or value == "":
@@ -1551,51 +1544,6 @@ def is_http_header_gap_topic(finding: Any) -> bool:
     title = str(_get_attr(finding, "title") or "").lower()
     desc = str(_get_attr(finding, "description") or "").lower()
     return bool(_HEADER_ADVISORY_RE.search(f"{title}\n{desc}"))
-
-
-def get_xss_validation_status(finding: Any) -> tuple[str, str]:
-    """Determine XSS finding validation status and mandatory warning.
-
-    Returns (validation_status, warning_message).
-    - If browser-verified OAST callback exists → ("validated", "")
-    - If HTTP reflection only, no browser verification → ("unvalidated", warning)
-    - Otherwise → ("partially_validated", "")
-    """
-    if has_xss_browser_or_oast_signal(finding):
-        return "validated", ""
-    poc = _poc_dict(finding)
-    verification = str(poc.get("verification_method") or "").lower()
-    if "http reflection" in verification or "reflection" in verification:
-        return (
-            "unvalidated",
-            "XSS finding not verified via browser. Reflected payload may not execute "
-            "in a real browser context due to CSP, encoding, or context mismatch. "
-            "Manual browser verification required.",
-        )
-    return "partially_validated", ""
-
-
-def get_command_injection_validation_status(finding: Any) -> tuple[str, str]:
-    """Determine command injection finding validation status.
-
-    Returns (validation_status, warning_message).
-    - If RCE confirmed with command output or OAST → ("validated", "")
-    - If CANDIDATE with no RCE proof → ("possible", warning)
-    - Otherwise → ("likely", "")
-    """
-    if has_command_injection_proof(finding):
-        return "validated", ""
-    title = str(_get_attr(finding, "title") or "").lower()
-    f_type = str(
-        _get_attr(finding, "type") or (_get_attr(finding, "data") or {}).get("type", "")
-    ).upper()
-    if "CANDIDATE" in f_type or "CANDIDATE" in title:
-        return (
-            "possible",
-            "Command injection candidate not confirmed. Commix did not demonstrate RCE. "
-            "This finding requires manual verification with authenticated access.",
-        )
-    return "likely", ""
 
 
 def _normalize_exploit_fields(finding: Any, header_only_advisory: bool) -> tuple[bool, str | None]:
@@ -2922,16 +2870,6 @@ def detect_ai_patterns(text: str) -> list[tuple[str, str]]:
     return matches
 
 
-def detect_code_garbage(text: str) -> list[str]:
-    """Detect code snippets, debug garbage, and ANSI escapes in report text."""
-    issues: list[str] = []
-    for pattern in _CODE_GARBAGE_RE:
-        found = pattern.findall(text)
-        for match in found if isinstance(found, list) else ([found] if found else []):
-            issues.append(f"Code garbage detected: {match}")
-    return issues
-
-
 def sanitize_ai_patterns(text: str) -> tuple[str, list[str]]:
     """Remove AI writing patterns from text. Returns (sanitized_text, warnings)."""
     warnings: list[str] = []
@@ -2940,83 +2878,6 @@ def sanitize_ai_patterns(text: str) -> tuple[str, list[str]]:
             text = pattern.sub(replacement, text)
             warnings.append(f"Replaced AI pattern: {pattern.pattern}")
     return text, warnings
-
-
-def enforce_severity_rules(findings: Iterable[Any]) -> list[dict[str, str]]:
-    """VHL-SEV-001 — enforce severity rules for XSS, Command Injection, rate-limit signals.
-
-    Returns list of {'finding_id': str, 'action': str, 'reason': str} for violations found.
-    """
-    issues: list[dict[str, str]] = []
-    for f in findings:
-        fid = str(_get_attr(f, "id", _get_attr(f, "finding_id", "")) or "")
-        sev = str(_get_attr(f, "severity", "") or "").lower()
-        title = str(_get_attr(f, "title", "") or "").lower()
-        desc = str(_get_attr(f, "description", "") or "").lower()
-        blob = title + " " + desc
-        classification = str(_get_attr(f, "evidence_classification", "") or "").lower()
-        str(_get_attr(f, "confidence", "") or "").lower()
-        poc = _poc_dict(f)
-        # XSS: High only with browser execution proof
-        is_xss = "xss" in blob or "cross-site" in blob or "cwe-79" in blob
-        if is_xss and sev == "high" and classification != "validated":
-            has_browser_proof = bool(
-                poc.get("browser_proof_url")
-                or poc.get("screenshot_url")
-                or poc.get("browser_executed")
-            )
-            if not has_browser_proof:
-                issues.append(
-                    {
-                        "finding_id": fid,
-                        "action": "downgrade_severity_to_medium",
-                        "reason": "XSS High requires browser execution proof; downgraded to Medium",
-                    }
-                )
-        # Command Injection: High/Critical only with server-side command output
-        is_cmd = any(
-            kw in blob
-            for kw in (
-                "command injection",
-                "rce",
-                "cwe-78",
-                "command execution",
-                "shell injection",
-            )
-        )
-        if is_cmd and sev in ("critical", "high") and classification != "validated":
-            has_server_output = bool(
-                poc.get("command_output")
-                or poc.get("shell_output")
-                or poc.get("server_response")
-                or (poc.get("raw_response") and len(str(poc.get("raw_response", ""))) > 100)
-            )
-            if not has_server_output:
-                issues.append(
-                    {
-                        "finding_id": fid,
-                        "action": "downgrade_severity_to_medium",
-                        "reason": "Command Injection High/Critical requires controlled server-side command output; downgraded to Medium",
-                    }
-                )
-        # HTTP 429 rate-limit: observation, not vulnerability
-        if (
-            (
-                "429" in str(poc.get("response_status") or "")
-                or "rate limit" in blob
-                or "too many requests" in blob
-            )
-            and sev in ("high", "critical")
-            and not (getattr(f, "exploit_demonstrated", False))
-        ):
-            issues.append(
-                {
-                    "finding_id": fid,
-                    "action": "downgrade_severity_to_info",
-                    "reason": "HTTP 429 on login is a positive observation, not a confirmed vulnerability; downgraded to Info",
-                }
-            )
-    return issues
 
 
 def build_retest_checklist(findings: Iterable[Any]) -> list[dict[str, str]]:
@@ -3052,85 +2913,3 @@ def build_retest_checklist(findings: Iterable[Any]) -> list[dict[str, str]]:
             }
         )
     return items
-
-
-def verify_cross_format_consistency(
-    *,
-    html_sha256: str = "",
-    pdf_sha256: str = "",
-    md_sha256: str = "",
-    csv_sha256: str = "",
-    json_sha256: str = "",
-    html_findings: int = 0,
-    pdf_findings: int = 0,
-    md_findings: int = 0,
-    csv_findings: int = 0,
-    json_findings: int = 0,
-) -> tuple[bool, list[str]]:
-    """Verify all formats generated from same dataset."""
-    issues: list[str] = []
-    counts = [html_findings, pdf_findings, md_findings, csv_findings, json_findings]
-    non_zero = [c for c in counts if c > 0]
-    if non_zero and len(set(non_zero)) > 1:
-        issues.append(
-            f"Finding count mismatch across formats: html={html_findings}, pdf={pdf_findings}, md={md_findings}, csv={csv_findings}, json={json_findings}"
-        )
-    # Any format with 0 findings and non-zero hashes indicates potential corruption
-    formats_with_hashes = sum(
-        1 for h in [html_sha256, pdf_sha256, md_sha256, csv_sha256, json_sha256] if h
-    )
-    formats_with_findings = sum(1 for c in counts if c > 0)
-    if formats_with_hashes > 0 and formats_with_findings == 0:
-        issues.append("Content hashes present but no findings recorded; possible empty render")
-    return len(issues) == 0, issues
-
-
-def validate_tls_analysis_status(ssl_tls_status: str) -> list[str]:
-    """Check TLS analysis status and return warnings for critical gaps."""
-    warnings: list[str] = []
-    critical_statuses = {
-        "no_observed_items_after_parsing",
-        "not_executed",
-        "no_data",
-        "not_assessed",
-        "",
-    }
-    if ssl_tls_status.strip().lower() in critical_statuses:
-        warnings.append(
-            "CRITICAL GAP: TLS/SSL assessment was not performed (status: {}). "
-            "TLS misconfigurations (expired certs, weak ciphers, missing HSTS) are a common entry vector. "
-            "Re-scan with testssl.sh installed and configured.".format(ssl_tls_status or "empty")
-        )
-    return warnings
-
-
-def validate_mandatory_sections_health(
-    mandatory_section_status: dict[str, str],
-) -> list[str]:
-    """Validate that mandatory report sections meet minimum data quality thresholds."""
-    minimum_status: dict[str, set[str]] = {
-        "ssl_tls_analysis": {
-            "completed",
-            "completed_with_fallback",
-            "parsed_from_fallback",
-            "partial",
-        },
-        "security_headers_analysis": {
-            "completed",
-            "completed_with_fallback",
-            "parsed_from_fallback",
-            "partial",
-        },
-        "outdated_components": {"completed", "completed_with_fallback", "partial"},
-    }
-    warnings: list[str] = []
-    for section, ok_statuses in minimum_status.items():
-        status = (mandatory_section_status.get(section) or "").strip().lower()
-        if status not in ok_statuses:
-            warnings.append(
-                "Section '{}' has status '{}' which is below minimum quality threshold. "
-                "Missing data reduces report provability and must be re-scanned.".format(
-                    section, status or "empty"
-                )
-            )
-    return warnings

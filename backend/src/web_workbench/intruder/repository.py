@@ -386,27 +386,6 @@ class IntruderRepository:
         items = [_request_to_dto(r) for r in result.scalars().all()]
         return items, total
 
-    async def list_flagged(
-        self, session: AsyncSession, tenant_id: str, attack_id: str
-    ) -> list[IntruderRequestDTO]:
-        """Return every flagged (interesting) request for finding bridging."""
-        items, _ = await self.list_requests(
-            session, tenant_id, attack_id, flagged_only=True, offset=0, limit=10_000
-        )
-        return items
-
-    async def count_recorded(self, session: AsyncSession, tenant_id: str, attack_id: str) -> int:
-        """Number of already-recorded requests (used to resume idempotently)."""
-        result = await session.execute(
-            select(func.count())
-            .select_from(WbIntruderRequest)
-            .where(
-                WbIntruderRequest.tenant_id == tenant_id,
-                WbIntruderRequest.attack_id == attack_id,
-            )
-        )
-        return int(result.scalar_one())
-
 
 __all__ = [
     "STATUS_CANCELLED",

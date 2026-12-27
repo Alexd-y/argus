@@ -15,10 +15,6 @@ from src.db.models_recon import Engagement, ThreatModelRun
 logger = logging.getLogger(__name__)
 
 
-class ThreatModelRunNotFoundError(Exception):
-    """Threat model run not found."""
-
-
 def _get_recon_base_dir() -> Path:
     """Return resolved base directory for recon output (path traversal guard)."""
     return Path(settings.recon_output_base_dir).resolve()
@@ -113,20 +109,3 @@ async def get_threat_model_run(
         )
     )
     return result.scalar_one_or_none()
-
-
-async def list_threat_model_runs(
-    db: AsyncSession,
-    tenant_id: str,
-    engagement_id: str,
-) -> list[ThreatModelRun]:
-    """List threat model runs for engagement."""
-    result = await db.execute(
-        select(ThreatModelRun)
-        .where(
-            ThreatModelRun.engagement_id == engagement_id,
-            ThreatModelRun.tenant_id == tenant_id,
-        )
-        .order_by(ThreatModelRun.created_at.desc())
-    )
-    return list(result.scalars().all())

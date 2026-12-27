@@ -13,10 +13,6 @@ from src.db.models_recon import VulnerabilityAnalysisRun
 logger = logging.getLogger(__name__)
 
 
-class VulnerabilityAnalysisRunNotFoundError(Exception):
-    """Vulnerability analysis run not found."""
-
-
 async def create_va_run(
     db: AsyncSession,
     tenant_id: str,

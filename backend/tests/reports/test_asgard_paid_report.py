@@ -136,14 +136,10 @@ def test_project_asgard_keeps_dark_web_strips_raw():
 def test_payload_shape_and_contract():
     p = ap.build_asgard_payload(_projected(), {})
     assert set(p) == {
-        "meta",
-        "severity_counts",
-        "findings",
-        "tls_analysis",
-        "header_analysis",
-        "dark_web",
-        "owasp_alignment",
-        "ai_conclusions",
+        "meta", "severity_counts", "findings", "tls_analysis", "header_analysis",
+        "dark_web", "owasp_alignment", "ai_conclusions",
+        # Shared recon-intel block (build_midgard_intel) — intentional payload member.
+        "target_intelligence",
     }
     assert p["meta"]["tier"] == "asgard"
     assert p["meta"]["plan_price"] == "CA$1,891/month"

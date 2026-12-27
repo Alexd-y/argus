@@ -37,9 +37,7 @@ class ScopeConfig(BaseModel):
 
     rules: list[ScopeRule] = []
     wildcard_subdomains: bool = True
-    allowed_scan_types: list[str] = []
     roe_text: str = ""
-    max_rate_per_second: int = 10
     notes: str = ""
 
     @field_validator("rules")

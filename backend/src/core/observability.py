@@ -926,12 +926,6 @@ class _NoopSpan:
     def set_attribute(self, _key: str, _value: object) -> None:
         return None
 
-    def add_event(self, _name: str, **_kwargs: Any) -> None:
-        return None
-
-    def record_exception(self, _exc: BaseException) -> None:
-        return None
-
     def end(self) -> None:
         return None
 

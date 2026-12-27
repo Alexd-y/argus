@@ -45,7 +45,6 @@ class GatewayResponse:
         self.estimated_cost_usd: float = usage.get("estimated_cost_usd", 0.0)
 
         pd = data.get("policy_decision", {})
-        self.policy_allowed: bool = pd.get("allowed", True)
         self.policy_reason: str | None = pd.get("reason")
 
 
@@ -129,15 +128,3 @@ class GatewayClient:
 
 
 _gateway_client: GatewayClient | None = None
-
-
-def get_gateway_client() -> GatewayClient | None:
-    global _gateway_client
-    from src.core.config import settings
-
-    url = settings.llm_gateway_url
-    if not url:
-        return None
-    if _gateway_client is None:
-        _gateway_client = GatewayClient(url)
-    return _gateway_client

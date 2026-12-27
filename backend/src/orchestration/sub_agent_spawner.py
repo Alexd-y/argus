@@ -34,7 +34,6 @@ class SubAgentResult:
     session_id: str
     depth: int
     output: dict[str, Any] = field(default_factory=dict)
-    sub_results: list[SubAgentResult] = field(default_factory=list)
     tokens_used: int = 0
     error: str = ""
 

@@ -37,7 +37,6 @@ class CommitInfo:
     author_email: str
     committed_at: datetime
     additions: int = 0
-    deletions: int = 0
     files_changed: list[str] = field(default_factory=list)
 
 

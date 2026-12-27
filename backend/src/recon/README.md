@@ -216,7 +216,6 @@ Environment variables (in `.env`):
 | Variable | Default | Description |
 |----------|---------|-------------|
 | RECON_TOOLS_TIMEOUT | 300 | Tool execution timeout (seconds) |
-| RECON_MAX_CONCURRENT_JOBS | 5 | Max parallel recon jobs |
 | RECON_ARTIFACT_BUCKET | argus-recon | MinIO bucket for recon artifacts |
 | RECON_DEFAULT_DNS_RESOLVER | 8.8.8.8 | Default DNS resolver |
 | RECON_SCOPE_STRICT | true | Enforce strict scope checking |

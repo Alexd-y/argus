@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 from uuid import UUID, uuid4
 
@@ -122,10 +122,6 @@ class FakeOASTListener:
     def is_registered(self, token_id: UUID) -> bool:
         with self._lock:
             return token_id in self._registered
-
-    def registered_tokens(self) -> Iterable[OASTToken]:
-        with self._lock:
-            return list(self._registered.values())
 
     def emit_dns_query(
         self,
@@ -243,12 +239,10 @@ class BurpCollaboratorClientStub:
     backend_name: str = "burp_collaborator"
 
     def __init__(self, *, biid: str | None = None, server_url: str | None = None) -> None:
-        # ``biid`` is the Collaborator authentication token; the real
-        # client validates it before issuing requests. We accept it now so
-        # the constructor signature stays stable when the implementation
-        # lands.
-        self._biid = biid
-        self._server_url = server_url
+        # Signature stays stable for the future production client (tests
+        # construct with ``biid=``); the former ``_biid``/``_server_url``
+        # stores were dead, so the parameters are explicitly discarded.
+        del biid, server_url
 
     def poll(self, *, since_token: str | None = None) -> list[OASTInteraction]:
         """Fetch new interactions since ``since_token`` (Collaborator cursor)."""

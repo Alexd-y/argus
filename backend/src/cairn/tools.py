@@ -133,6 +133,14 @@ class CairnToolExecutor:
         self._aggressive = aggressive_tools or set()
         self._timeout = default_timeout
 
+    def allowed_tool_names(self) -> tuple[str, ...]:
+        """Tool names the ReAct loop may invoke (the fail-closed allow-set).
+
+        Surfaced into the ReAct prompt (P3.3) so the model stops hallucinating
+        tools outside the signed-catalog subset it was granted.
+        """
+        return tuple(sorted(self._allowed))
+
     async def __call__(self, tool_name: str, tool_args: dict[str, Any]) -> dict[str, Any]:
         try:
             result = await self._run(tool_name, dict(tool_args or {}))

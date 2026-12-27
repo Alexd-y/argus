@@ -580,17 +580,6 @@ def _map_evidence(report_data: Any) -> list[ReportEvidenceRef]:
     return out
 
 
-def _tools_executed(scan_report_data: Any) -> list[str]:
-    runs = getattr(scan_report_data, "tool_runs", None) or []
-    out: list[str] = []
-    for run in runs:
-        get = run.get if isinstance(run, dict) else (lambda k, d=None, r=run: getattr(r, k, d))
-        name = str(get("tool_name", "") or get("tool", "") or "").strip()
-        if name:
-            out.append(name)
-    return out
-
-
 def _finding_dicts_for_wstg(report_data: Any) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for f in getattr(report_data, "findings", None) or []:

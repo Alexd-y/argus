@@ -51,17 +51,6 @@ _EN: dict[str, str] = {
     "version": "Version",
 }
 
-TRANSLATIONS: dict[str, dict[str, str]] = {"en": _EN}
-
-SUPPORTED_LANGUAGES: frozenset[str] = frozenset({"en"})
-
-
-def get_translations(
-    language: str = "en",  # noqa: ARG001 - reserved for future locale support; API compatibility
-) -> dict[str, str]:
-    """Return the English translation dict. ``language`` param kept for backward compat."""
-    return _EN
-
 
 def t(
     key: str,

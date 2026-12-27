@@ -30,9 +30,6 @@ class NucleiUpdateController:
     def active_release_id(self) -> str | None:
         return self._active_release_id
 
-    def get_release(self, release_id: str) -> NucleiReleaseRecord | None:
-        return self._releases.get(release_id)
-
     def list_releases(self) -> tuple[NucleiReleaseRecord, ...]:
         return tuple(
             sorted(

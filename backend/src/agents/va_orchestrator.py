@@ -10,26 +10,15 @@ Skills content is injected into LLM system prompts.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
-import time
 from dataclasses import dataclass, field
 from enum import Enum
 
 from src.cache.scan_knowledge_base import get_knowledge_base
-from src.llm.facade import call_llm_unified
-from src.llm.task_router import LLMTask
-from src.skills import build_skills_prompt_block
 
 logger = logging.getLogger(__name__)
-
-
-class AgentType(Enum):
-    DISCOVERY = "discovery"
-    VALIDATION = "validation"
-    REPORTING = "reporting"
 
 
 class ScanMode(Enum):
@@ -401,106 +390,6 @@ class VAMultiAgentOrchestrator:
 
         self.stats.categories_tested = list(cats.keys())
         return cats
-
-    async def run_discovery(
-        self,
-        target_url: str,
-        scan_id: str,
-        recon_findings: list[dict] | None = None,
-    ) -> list[dict]:
-        """
-        Run parallel discovery agents and return merged findings.
-
-        Each agent receives:
-        - Category-specific skills content in system prompt
-        - Target URL and scan context
-        - Temperature based on scan mode
-        """
-        t0 = time.monotonic()
-        categories = self.determine_categories(recon_findings)
-
-        sem = asyncio.Semaphore(self.MAX_CONCURRENT_AGENTS)
-        tasks = [
-            self._run_discovery_agent(target_url, cat, skills, scan_id, sem)
-            for cat, skills in categories.items()
-        ]
-        results: list[DiscoveryResult] = await asyncio.gather(*tasks, return_exceptions=False)
-
-        all_findings: list[dict] = []
-        all_skills: set[str] = set()
-
-        for result in results:
-            if isinstance(result, DiscoveryResult):
-                all_findings.extend(result.findings)
-                all_skills.update(result.skills_used)
-                self.stats.agents_spawned += 1
-                if result.error:
-                    logger.warning("Discovery agent %s error: %s", result.category, result.error)
-
-        self.stats.skills_used = sorted(all_skills)
-        self.stats.findings_total = len(all_findings)
-        self.stats.duration_sec = round(time.monotonic() - t0, 2)
-
-        logger.info(
-            "VA discovery complete: %d categories, %d findings, %.1fs",
-            len(categories),
-            len(all_findings),
-            self.stats.duration_sec,
-        )
-        return all_findings
-
-    async def _run_discovery_agent(
-        self,
-        target_url: str,
-        category: str,
-        skill_names: list[str],
-        _scan_id: str,
-        semaphore: asyncio.Semaphore,
-    ) -> DiscoveryResult:
-        """Run a single category-specific discovery agent."""
-        async with semaphore:
-            t0 = time.monotonic()
-            skills_block = build_skills_prompt_block(skill_names)
-            system_prompt = DISCOVERY_SYSTEM_PROMPT
-            if skills_block:
-                system_prompt += "\n\n" + skills_block
-
-            base_tools = TOOLS_BY_CATEGORY.get(category, [])
-            extra = self._category_extra_tools.get(category, [])
-            tools = list(dict.fromkeys([*base_tools, *extra]))
-            user_prompt = (
-                f"Target: {target_url}\n"
-                f"Category: {category}\n"
-                f"Your task: Identify {category} vulnerabilities backed by evidence.\n"
-                f"Only report findings with a PoC and evidence; otherwise return not_assessed.\n"
-                f"Use tools: {', '.join(tools)}\n\n"
-                f"Run bounded, evidence-driven tests. Return findings as a JSON array."
-            )
-
-            try:
-                text = await call_llm_unified(
-                    system_prompt,
-                    user_prompt,
-                    task=LLMTask.VALIDATION_ONESHOT,
-                    scan_id=_scan_id or None,
-                    phase="va_discovery",
-                )
-                findings = self._parse_findings(text, category, target_url)
-                return DiscoveryResult(
-                    category=category,
-                    findings=findings,
-                    skills_used=skill_names,
-                    duration_sec=round(time.monotonic() - t0, 2),
-                )
-            except Exception as exc:
-                logger.warning("Discovery agent %s failed: %s", category, exc)
-                return DiscoveryResult(
-                    category=category,
-                    findings=[],
-                    skills_used=skill_names,
-                    error=str(exc),
-                    duration_sec=round(time.monotonic() - t0, 2),
-                )
 
     def _parse_findings(self, text: str, category: str, _target_url: str) -> list[dict]:
         """Parse LLM response into finding dicts. Best-effort JSON extraction."""

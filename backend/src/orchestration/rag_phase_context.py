@@ -70,6 +70,15 @@ _VA_COLLECTIONS: Final[tuple[CollectionName, ...]] = (
     CollectionName.API_SURFACE,
     CollectionName.PUBLIC_INTEL,
 )
+# P3.6: the exploitation phase previously got NO RAG pack; payload catalog +
+# detection templates + finding history are exactly what exploit planning
+# needs (proven payloads, detection gaps, prior-scan outcomes).
+_EXPLOITATION_COLLECTIONS: Final[tuple[CollectionName, ...]] = (
+    CollectionName.PAYLOAD_CATALOG,
+    CollectionName.DETECTION_TEMPLATES,
+    CollectionName.FINDING_HISTORY,
+    CollectionName.SCAN_EVIDENCE,
+)
 _DEFAULT_COLLECTIONS: Final[tuple[CollectionName, ...]] = (
     CollectionName.SCAN_EVIDENCE,
     CollectionName.FINDING_HISTORY,
@@ -87,6 +96,7 @@ _PHASE_COLLECTIONS: Final[dict[str, tuple[CollectionName, ...]]] = {
     "planner": _PLANNER_COLLECTIONS,
     "threat_modeling": _TM_COLLECTIONS,
     "vuln_analysis": _VA_COLLECTIONS,
+    "exploitation": _EXPLOITATION_COLLECTIONS,
     "quick_planner": _QUICK_COLLECTIONS,
     "quick_fingerprint": _QUICK_COLLECTIONS,
     "quick_triage": _QUICK_COLLECTIONS,

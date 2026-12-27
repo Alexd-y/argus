@@ -43,13 +43,6 @@ class ToolAdapter(abc.ABC):
     def supported_stages(self) -> list[int]:
         """Recon stages this tool supports."""
 
-    async def validate_config(
-        self,
-        config: dict[str, Any],  # noqa: ARG002 - adapter base-class default signature
-    ) -> bool:
-        """Validate tool-specific configuration. Override for custom validation."""
-        return True
-
     @abc.abstractmethod
     async def build_command(self, target: str, config: dict[str, Any]) -> list[str]:
         """Build command-line arguments for the tool. Returns list (no shell=True)."""

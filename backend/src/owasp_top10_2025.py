@@ -60,15 +60,6 @@ OWASP_A05_AI_INDICATORS: tuple[str, ...] = (
     "ai cost amplification",
 )
 
-OWASP_A05_AI_TEST_STEPS: tuple[str, ...] = (
-    "Test AI/LLM endpoints for prompt injection with override payloads",
-    "Test for system prompt leakage via direct queries",
-    "Test for RAG poisoning via malicious document uploads",
-    "Test for LLM output XSS via reflected AI-generated content",
-    "Check AI endpoint authentication and rate limiting",
-    "Verify AI API keys are not exposed in client-side code",
-    "Test for cost amplification via repeated LLM inference requests",
-)
 
 OWASP_AI_SPECIFIC_GAP_DESCRIPTIONS: dict[str, list[str]] = {
     "A01": [

@@ -1724,38 +1724,3 @@ _TOOLS: list[ToolRegistryEntry] = [
 
 
 _TOOLS_BY_NAME: dict[str, ToolRegistryEntry] = {t.name: t for t in _TOOLS}
-
-
-def get_tool_registry() -> list[ToolRegistryEntry]:
-    """Return the full registry (immutable list)."""
-    return list(_TOOLS)
-
-
-def get_tool_by_name(name: str) -> ToolRegistryEntry | None:
-    """Look up a tool by its canonical name."""
-    return _TOOLS_BY_NAME.get(
-        name.lower().replace("_", "").replace("-", "").replace(".", "").replace(" ", "")
-    )
-
-
-def get_tools_by_capability(capability: str) -> list[ToolRegistryEntry]:
-    """Return all tools registered for a given capability."""
-    return [t for t in _TOOLS if t.capability == capability]
-
-
-def get_all_capabilities() -> list[str]:
-    """Return sorted list of all unique capabilities."""
-    seen: dict[str, bool] = {}
-    for t in _TOOLS:
-        seen[t.capability] = True
-    return sorted(seen)
-
-
-def get_tool_names() -> list[str]:
-    """Return list of all canonical tool names."""
-    return [t.name for t in _TOOLS]
-
-
-def get_tool_count() -> int:
-    """Return total number of registered tools."""
-    return len(_TOOLS)

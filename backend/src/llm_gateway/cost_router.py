@@ -7,7 +7,6 @@ to cheapest available when budget constrained.
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -31,23 +30,6 @@ class CostRouter:
     def can_afford(self, estimated_cost: float) -> bool:
         return self._spent + estimated_cost <= self._max_cost or self._max_cost <= 0
 
-    def select_cheapest(
-        self,
-        providers: list[dict[str, Any]],
-    ) -> dict[str, Any] | None:
-        available = sorted(
-            [p for p in providers if p.get("base_url")],
-            key=lambda p: max(
-                p.get("price", {}).get("input_per_million_usd", 0),
-                p.get("price", {}).get("output_per_million_usd", 0),
-            ),
-        )
-        for p in available:
-            cost_est = p.get("price", {}).get("input_per_million_usd", 0) / 500
-            if self.can_afford(cost_est):
-                return p
-        return None
-
     def record_spend(self, cost: float) -> None:
         self._spent += cost
         if self._spent >= self._max_cost > 0:
@@ -57,11 +39,3 @@ class CostRouter:
                 "soft_limit_reached",
                 extra={"spent": self._spent, "soft": self._soft_limit},
             )
-
-
-def build_cost_router(scan_budget: dict[str, Any] | None) -> CostRouter:
-    if not scan_budget:
-        return CostRouter(max_cost_usd=0.5)
-    return CostRouter(
-        max_cost_usd=float(scan_budget.get("max_cost_usd", 0.5)),
-    )

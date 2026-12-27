@@ -55,10 +55,6 @@ class GatewayResponse(BaseModel):
     policy_decision: PolicyDecision = Field(default_factory=PolicyDecision)
 
 
-class GatewayError(BaseModel):
-    error: dict[str, Any]
-
-
 @router.post("/chat/completions", response_model=GatewayResponse)
 async def chat_completions(request: GatewayRequest) -> GatewayResponse:
     from src.llm_gateway.policy_enforcer import PolicyEnforcer

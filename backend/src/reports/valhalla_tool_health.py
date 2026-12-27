@@ -656,19 +656,3 @@ def tool_health_rows_to_jinja(
 
 def any_docker_setup_noise_in_tool_rows(rows: list[dict[str, str]] | None) -> bool:
     return any(row_has_docker_or_infra_noise(row) for row in rows or [])
-
-
-def summarize_tool_error_rows_for_internal(
-    rows: list[dict[str, str]] | None,
-) -> list[dict[str, str]]:
-    """Copy of rows with sanitized `note` for any customer surface (legacy)."""
-    out: list[dict[str, str]] = []
-    for row in rows or []:
-        out.append(
-            {
-                "tool": str(row.get("tool") or "")[:200],
-                "status": str(row.get("status") or "")[:80],
-                "note": sanitize_customer_tool_text(str(row.get("note") or ""), max_len=240),
-            }
-        )
-    return out

@@ -128,44 +128,6 @@ async def fuzz_url(
     return findings
 
 
-async def fuzz_post_json(
-    client: httpx.AsyncClient,
-    url: str,
-    payloads: list[str],
-    fields: list[str],
-    category: str,
-    delay: float = 0.3,
-) -> list[dict[str, Any]]:
-
-    findings: list[dict[str, Any]] = []
-    sigs = DETECTION_SIGNATURES.get(category, [])
-
-    for field in fields:
-        for payload in payloads[:_MAX_PAYLOADS_PER_CATEGORY]:
-            body_data = {field: payload}
-            try:
-                r = await client.post(url, json=body_data, timeout=_HTTP_TIMEOUT)
-                resp_lower = r.text.lower()
-                if any(s.lower() in resp_lower for s in sigs):
-                    findings.append(
-                        {
-                            "url": url,
-                            "param": field,
-                            "payload": payload[:80],
-                            "category": category,
-                            "method": "POST/JSON",
-                            "status": r.status_code,
-                            "response_snippet": r.text[:200],
-                            "triggered": True,
-                        }
-                    )
-                await asyncio.sleep(delay)
-            except httpx.HTTPError:
-                continue
-
-    return findings
-
-
 #: Upper bound on how many URLs (target + recon endpoints) a single quick-fuzz
 #: run will probe, so a large recon crawl cannot explode the pre-scan budget.
 _MAX_FUZZ_TARGETS: int = 25

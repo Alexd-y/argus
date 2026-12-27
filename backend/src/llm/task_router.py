@@ -407,9 +407,6 @@ TIER_MODELS: dict[LLMTier, dict[str, str]] = {
     },
 }
 
-# Confidence threshold below which we escalate to the next tier
-ESCALATION_CONFIDENCE_THRESHOLD = 0.7
-
 
 async def _call_gemini_route(
     *,

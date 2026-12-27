@@ -55,14 +55,6 @@ def set_runtime_scan_options(options: dict[str, Any] | None) -> Token:
     return _scan_options_var.set(options if isinstance(options, dict) else None)
 
 
-def reset_runtime_execution_mode(token: Token) -> None:
-    _execution_mode_var.reset(token)
-
-
-def reset_runtime_scan_options(token: Token) -> None:
-    _scan_options_var.reset(token)
-
-
 def clear_runtime_execution_context() -> None:
     """Drop bound mode/options — tests and task teardown only."""
     _execution_mode_var.set(None)

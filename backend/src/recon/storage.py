@@ -67,25 +67,6 @@ def _compute_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def ensure_recon_bucket() -> bool:
-    """Create recon artifact bucket if not exists."""
-    client = _get_client()
-    if not client:
-        return False
-    bucket = settings.recon_artifact_bucket
-    try:
-        client.head_bucket(Bucket=bucket)
-        return True
-    except Exception:
-        try:
-            client.create_bucket(Bucket=bucket)
-            logger.info("Created recon bucket", extra={"bucket": bucket})
-            return True
-        except Exception:
-            logger.warning("Failed to create recon bucket", extra={"bucket": bucket})
-            return False
-
-
 def upload_artifact(
     engagement_id: str,
     target_id: str,
@@ -155,35 +136,3 @@ def get_artifact_url(object_key: str, expires_in: int = 3600) -> str | None:
         )
     except Exception:
         return None
-
-
-def list_artifacts_by_prefix(prefix: str) -> list[str]:
-    """List object keys with given prefix in recon bucket."""
-    client = _get_client()
-    if not client:
-        return []
-    try:
-        resp = client.list_objects_v2(
-            Bucket=settings.recon_artifact_bucket,
-            Prefix=prefix,
-            MaxKeys=1000,
-        )
-        return [obj["Key"] for obj in resp.get("Contents", [])]
-    except Exception:
-        logger.warning("List artifacts failed", extra={"prefix": prefix})
-        return []
-
-
-def delete_artifact(object_key: str) -> bool:
-    """Delete artifact from recon bucket."""
-    if not _validate_object_key(object_key):
-        return False
-    client = _get_client()
-    if not client:
-        return False
-    try:
-        client.delete_object(Bucket=settings.recon_artifact_bucket, Key=object_key)
-        return True
-    except Exception:
-        logger.warning("Artifact delete failed", extra={"key": object_key})
-        return False

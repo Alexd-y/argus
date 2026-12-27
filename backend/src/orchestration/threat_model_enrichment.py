@@ -89,21 +89,6 @@ class ThreatModelResult:
         }
 
 
-def _classify_form(action: str, inputs: list[dict[str, Any]]) -> str:
-    """Classify an HTML form by its action URL and input fields."""
-    blob = action.lower()
-    for inp in inputs:
-        blob += " " + (inp.get("input_name") or inp.get("name") or "").lower()
-        blob += " " + (inp.get("input_type") or inp.get("type") or "").lower()
-
-    for keyword, form_type in _FORM_TYPE_KEYWORDS.items():
-        if keyword in blob:
-            return form_type
-    if any((inp.get("input_type") or inp.get("type") or "").lower() == "file" for inp in inputs):
-        return "file_upload"
-    return "general"
-
-
 def extract_technologies_from_assets(assets: list[str]) -> list[dict[str, str]]:
     """Extract technology name+version pairs from asset description strings."""
     seen: set[str] = set()

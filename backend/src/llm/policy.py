@@ -21,18 +21,10 @@ class Profile(StrEnum):
     ENTERPRISE = "enterprise"
 
 
-class LogMode(StrEnum):
-    FULL = "full"
-    HASHED = "hashed"
-    SUMMARY_ONLY = "summary_only"
-    OFF = "off"
-
-
 # ===== Compliance =====
 
 
 class Compliance(BaseModel):
-    no_third_party_osint: bool = False
     no_cloud_llm_for_source_code: bool = False
     airgapped_only: bool = False
 
@@ -108,15 +100,12 @@ class OSINTConfig(BaseModel):
 # ===== Safety / Scope =====
 
 
-class Scope(BaseModel):
-    domains: list[str] = Field(default_factory=list)
-    cidrs: list[str] = Field(default_factory=list)
-    allow_prod: bool = False
-
-
 class Safety(BaseModel):
-    allow_offensive_security: bool = True
-    pentest_scope: Scope = Field(default_factory=Scope)
+    """Empty placeholder — former ``safety``/``scope`` fields removed as dead code.
+
+    The class is kept because ``LLMPolicy.safety`` still references the type
+    for config-schema compatibility; it carries no fields.
+    """
 
 
 # ===== Telemetry =====
@@ -124,8 +113,6 @@ class Safety(BaseModel):
 
 class Telemetry(BaseModel):
     trace_id: str = ""
-    log_prompts: LogMode = LogMode.HASHED
-    log_responses: LogMode = LogMode.SUMMARY_ONLY
 
 
 # ===== Full Policy =====

@@ -43,14 +43,11 @@ class ValidationConfig:
 
     profile: ValidationProfile = ValidationProfile.WEB_APP
     timeout_seconds: int = 300
-    memory_limit_mb: int = 512
     cpu_limit: float = 1.0
     network_policy: str = "deny_all"  # deny_all | allowlist
     allowed_domains: list[str] = field(default_factory=list)
     capture_syscalls: bool = True
     capture_network: bool = False
-    capture_screenshots: bool = False
-    snapshot_before: bool = True
     auto_abort_on_policy_breach: bool = True
 
 

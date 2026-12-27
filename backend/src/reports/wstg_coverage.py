@@ -29,7 +29,6 @@ class WstgTestCase:
     id: str
     name: str
     category: str
-    tools_mapped: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -44,7 +43,6 @@ class WstgCoverageResult:
     by_category: dict[str, Any] = field(default_factory=dict)
     tests: list[dict[str, Any]] = field(default_factory=list)
     auth_testing_enabled: bool = False
-    not_covered_reasons: dict[str, str] = field(default_factory=dict)
     missing_artifacts: list[dict] = field(default_factory=list)
     # fix G-4 — explicit methodology version + additive scenario coverage.
     wstg_version: str = WSTG_VERSION
@@ -659,10 +657,6 @@ def _normalize_tool_name(raw: str) -> str:
     """Lowercase + strip, then resolve aliases."""
     key = raw.strip().lower().replace(" ", "_")
     return _TOOL_ALIASES.get(key, key)
-
-
-def _build_wstg_id_to_tests() -> dict[str, WstgTestCase]:
-    return {t.id: t for t in _WSTG_TESTS}
 
 
 def _determine_test_status(

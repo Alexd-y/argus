@@ -285,14 +285,6 @@ def is_destructive_va_tool(tool_name: str) -> bool:
     return canonical in settings.destructive_tools
 
 
-def is_safe_active_va_tool(tool_name: str) -> bool:
-    """True when tool is on the VA active-scan allowlist and not destructive."""
-    canonical = resolve_va_active_scan_tool_canonical(tool_name)
-    if not canonical:
-        return False
-    return not is_destructive_va_tool(tool_name)
-
-
 def evaluate_tool_approval_policy(
     tool_name: str,
     *,
@@ -596,71 +588,7 @@ EXPLOITATION_ALLOWED_TOOLS = frozenset(
         "cloudsploit",
     }
 )
-EXPLOITATION_ALLOWED_OPERATIONS = frozenset(
-    {
-        "exploit_execution",
-        "credential_bruteforce",
-        "vulnerability_verification",
-        "payload_generation",
-        "session_management",
-        "data_extraction",
-        "evidence_collection",
-        "log_capture",
-        "destructive",
-        "evasion",
-        "persistence",
-        "rce",
-        "sqli",
-        "xss",
-        "ssrf",
-        "xxe",
-        "command_injection",
-        "lfi",
-        "rfi",
-        "ssti",
-        "nosqli",
-        "graphql",
-        "prototype_pollution",
-        "open_redirect",
-        "path_traversal",
-        "idor",
-        "csrf",
-    }
-)
-EXPLOITATION_BLOCKED_PATTERNS: tuple = ()
 
-RECON_STAGE1_ALLOWED_OPERATIONS = {
-    "html_extraction",
-    "form_extraction",
-    "link_extraction",
-    "js_extraction",
-    "route_extraction",
-    "endpoint_extraction",
-    "route_endpoint_extraction",
-    "hashing",
-    "similarity_analysis",
-    "clustering",
-    "redirect_comparison",
-    "tls_parse",
-    "header_normalize",
-    "correlation",
-    "csv_transform",
-    "json_transform",
-    "md_transform",
-    "exploit",
-    "bruteforce",
-    "brute_force",
-    "auth_attack",
-    "destructive",
-    "evasion",
-    "persistence",
-    "payload",
-    "rce",
-    "sqli",
-    "xss",
-}
-
-RECON_STAGE1_DENY_PATTERNS: tuple = ()
 
 _SENSITIVE_KEY_RE = re.compile(
     r"(password|passwd|token|secret|api[_-]?key|authorization|cookie|session|auth|code|key)",

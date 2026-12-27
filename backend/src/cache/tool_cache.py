@@ -68,10 +68,6 @@ def get_default_ttl_sec() -> int:
     return _DEFAULT_TTL_SEC
 
 
-def get_base_tool_ttl_map() -> dict[str, int]:
-    return dict(_TOOL_TTL_SEC)
-
-
 def get_all_tool_ttls() -> dict[str, int]:
     merged = dict(_TOOL_TTL_SEC)
     merged.update(_tool_ttl_overrides)

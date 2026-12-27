@@ -14,7 +14,6 @@ from src.findings.lifecycle import (
     FindingLifecycle,
     FindingLifecycleService,
     FindingState,
-    InvalidFindingTransitionError,
     LogicalFinding,
 )
 
@@ -148,39 +147,6 @@ def resolve_retest(
         coverage_status=coverage_status,
         rationale="inconclusive retest",
     )
-
-
-def create_retest_job(
-    *,
-    tenant_id: str,
-    finding_key: str,
-    scan_id: str,
-    baseline_scan_id: str,
-) -> RetestJob:
-    return RetestJob(
-        tenant_id=tenant_id,
-        finding_key=finding_key,
-        scan_id=scan_id,
-        baseline_scan_id=baseline_scan_id,
-    )
-
-
-def apply_retest_or_raise(
-    lifecycle: FindingLifecycle,
-    *,
-    outcome: RetestOutcome,
-    coverage_status: CoverageStatus,
-    job_id: str,
-) -> RetestResult:
-    try:
-        return resolve_retest(
-            lifecycle,
-            outcome=outcome,
-            coverage_status=coverage_status,
-            job_id=job_id,
-        )
-    except InvalidFindingTransitionError as exc:
-        raise RetestResolutionError(str(exc)) from exc
 
 
 class RetestService:

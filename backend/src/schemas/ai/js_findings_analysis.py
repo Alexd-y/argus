@@ -59,17 +59,3 @@ class JsFindingsAnalysisOutput(BaseModel):
 
     summary: str = Field(min_length=1, max_length=5000)
     findings: list[JsFindingOutput] = Field(default_factory=list)
-
-
-def build_finding(
-    category: JsFindingCategory,
-    value: str,
-    evidence_refs: list[str],
-) -> JsFindingOutput:
-    return JsFindingOutput(
-        statement_type=StatementType.OBSERVATION,
-        confidence=0.7,
-        category=category,
-        value=value,
-        evidence_refs=evidence_refs,
-    )

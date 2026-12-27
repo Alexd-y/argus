@@ -159,44 +159,6 @@ def sort_findings_by_evidence_tier(findings: list) -> list:
     return sorted(findings, key=sort_key)
 
 
-def group_findings_by_evidence_tier(findings: list) -> dict[str, list]:
-    """Group findings into evidence tier buckets for report sections.
-
-    Returns a dict with keys "exploited", "confirmed", "suspected",
-    "informational" — each containing the list of findings in that tier.
-    """
-    groups: dict[str, list] = {
-        "exploited": [],
-        "confirmed": [],
-        "suspected": [],
-        "informational": [],
-    }
-
-    for f in findings:
-        tier = classify_finding_evidence_tier(f)
-        if tier == EvidenceTier.EXPLOITED:
-            groups["exploited"].append(f)
-        elif tier == EvidenceTier.CONFIRMED:
-            groups["confirmed"].append(f)
-        elif tier == EvidenceTier.SUSPECTED:
-            groups["suspected"].append(f)
-        else:
-            groups["informational"].append(f)
-
-    return groups
-
-
-def format_evidence_tier_badge(tier: EvidenceTier) -> str:
-    """Format an evidence tier as a human-readable badge string for reports."""
-    labels = {
-        EvidenceTier.EXPLOITED: "[EXPLOITED]",
-        EvidenceTier.CONFIRMED: "[CONFIRMED]",
-        EvidenceTier.SUSPECTED: "[SUSPECTED]",
-        EvidenceTier.INFORMATIONAL: "[INFO]",
-    }
-    return labels.get(tier, "[UNKNOWN]")
-
-
 def _is_valid_title(title) -> bool:
     if not title or not isinstance(title, str):
         return False

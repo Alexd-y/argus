@@ -241,19 +241,6 @@ class ReconOutput(BaseModel):
     coverage_results: list[dict[str, Any]] = Field(default_factory=list)
 
 
-# --- Quick Fuzz ---
-class QuickFuzzInput(BaseModel):
-    """Input for quick_fuzz phase (between recon and threat_modeling).
-
-    Receives the target URL and recon output (discovered endpoints, tech
-    stack) to identify quick-win vulnerabilities before deep VULN_ANALYSIS.
-    """
-
-    target: str
-    recon_output: dict[str, Any] = Field(default_factory=dict)
-    options: dict[str, Any] = Field(default_factory=dict)
-
-
 class QuickFuzzOutput(BaseModel):
     """Output of quick_fuzz phase.
 
@@ -539,8 +526,3 @@ def get_phase_definition(phase: str) -> PhaseDefinition:
         prompt_key=phase,
         retry_prompt_key=f"{phase}_retry",
     )
-
-
-PHASE_DEFINITIONS: dict[str, PhaseDefinition] = {
-    p.value: get_phase_definition(p.value) for p in ScanPhase
-}

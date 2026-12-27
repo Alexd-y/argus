@@ -239,7 +239,3 @@ class RoutingPolicy:
                 )
             )
         return rebuilt
-
-    def is_non_retryable(self, error_code: str) -> bool:
-        normalized = (error_code or "").strip().lower()
-        return normalized in NON_RETRYABLE_ERROR_CODES

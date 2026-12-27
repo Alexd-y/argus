@@ -413,16 +413,21 @@ def build_midgard_intel(
     # collector a value is attributable to. ``collected_at`` is the scan timestamp.
     collected_at = str(getattr(report_data, "created_at", None) or "")
     provenance = {
-        "whois": {"source": "recon:ownership_evidence(whois)", "collected_at": collected_at},
-        "dns": {"source": "recon:ownership_evidence(dig/dnspython)", "collected_at": collected_at},
-        "email_auth": {"source": "recon:dns_security_findings", "collected_at": collected_at},
-        "tls": {"source": "recon:ssl_tls_analysis(testssl)", "collected_at": collected_at},
-        "technologies": {
-            "source": "recon:tech_profile(whatweb/httpx)",
+        # Human-readable collector labels: paid-report output must not carry
+        # internal ``tool:``/``recon:`` pseudo-ids (asgard_completeness A-G4).
+        "whois": {"source": "Ownership evidence (whois)", "collected_at": collected_at},
+        "dns": {"source": "Ownership evidence (dig/dnspython)", "collected_at": collected_at},
+        "email_auth": {
+            "source": "DNS security findings (email auth)",
             "collected_at": collected_at,
         },
-        "subdomains": {"source": "recon:subdomain_enum", "collected_at": collected_at},
-        "asn": {"source": "recon:asnmap", "collected_at": collected_at},
+        "tls": {"source": "TLS analysis (testssl)", "collected_at": collected_at},
+        "technologies": {
+            "source": "Technology profile (whatweb/httpx)",
+            "collected_at": collected_at,
+        },
+        "subdomains": {"source": "Subdomain enumeration", "collected_at": collected_at},
+        "asn": {"source": "ASN mapping (asnmap)", "collected_at": collected_at},
     }
     return {
         "whois": whois,

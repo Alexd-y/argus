@@ -7,15 +7,10 @@ class ReconStage(IntEnum):
     """Recon workflow stages mapped from methodology docs."""
 
     SCOPE_PREP = 0
-    DOMAIN_DNS = 1
     SUBDOMAIN_ENUM = 2
-    DNS_VALIDATION = 3
     LIVE_HOSTS = 4
-    HOST_CLUSTERING = 5
     FINGERPRINTING = 6
     ENTRY_POINTS = 7
-    URL_CRAWLING = 8
-    PARAM_ANALYSIS = 9
     JS_ANALYSIS = 10
     API_SURFACE = 11
     PORT_SCANNING = 12
@@ -23,7 +18,6 @@ class ReconStage(IntEnum):
     CONTENT_DISCOVERY = 14
     OSINT = 15
     HYPOTHESIS = 16
-    ATTACK_MAP = 17
     REPORTING = 18
 
 
@@ -86,15 +80,6 @@ class HypothesisPriority(StrEnum):
     MEDIUM = "medium"
     LOW = "low"
     INFO = "info"
-
-
-class HypothesisStatus(StrEnum):
-    """Hypothesis investigation states."""
-
-    PENDING = "pending"
-    INVESTIGATING = "investigating"
-    CONFIRMED = "confirmed"
-    DISMISSED = "dismissed"
 
 
 class TargetType(StrEnum):

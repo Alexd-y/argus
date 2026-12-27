@@ -196,11 +196,6 @@ def _utcnow() -> datetime:
     return datetime.now(tz=UTC)
 
 
-def _now_naive() -> datetime:
-    """Postgres ``DateTime(timezone=True)`` accepts both — keep audit_logs in UTC."""
-    return _utcnow()
-
-
 # ---------------------------------------------------------------------------
 # Cross-tenant bulk-cancel helper used by stop_all
 # ---------------------------------------------------------------------------

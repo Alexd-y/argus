@@ -170,17 +170,6 @@ def _report_to_summary(report: Report) -> ReportSummary:
     )
 
 
-def _get_ai_insights(report: Report) -> list[str]:
-    """Extract ai_insights from Report.summary JSONB."""
-    s = report.summary or {}
-    ai = s.get("ai_insights")
-    if isinstance(ai, list):
-        return [str(x) for x in ai]
-    if ai:
-        return [str(ai)]
-    return []
-
-
 def _findings_to_schema(findings: list[FindingModel]) -> list[Finding]:
     """Convert DB findings to API schema."""
     return [
@@ -538,18 +527,6 @@ class GenerateReportRequest(BaseModel):
     report_id: StrictStr | None = Field(default=None, max_length=128)
     tier: ReportTier = ReportTier.MIDGARD
     format: ReportFormat = ReportFormat.JSON
-
-
-class GenerateReportMetadata(BaseModel):
-    """Inline metadata returned alongside the bundle (X-Argus-* headers mirror)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    tier: StrictStr
-    format: StrictStr
-    sha256: StrictStr
-    size_bytes: int
-    mime_type: StrictStr
 
 
 def _bundle_response(bundle: ReportBundle) -> StreamingResponse:

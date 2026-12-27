@@ -76,8 +76,15 @@ class WrbAgentDriver:
     ) -> DriverResult:
         if ctx.llm_caller is None:
             raise RuntimeError("WrbAgentDriver requires an llm_caller (WRB unavailable)")
+        # P3.3: surface the executor's allow-list into the ReAct prompt.
+        # Duck-typed so fake/legacy executors without the accessor keep working.
+        available_tools: dict[str, str] = {}
+        names_getter = getattr(ctx.tool_executor, "allowed_tool_names", None)
+        if callable(names_getter):
+            available_tools = dict.fromkeys(names_getter(), "")
         agent = ReActAgent(
             task_description=prompt,
+            available_tools=available_tools or None,
             max_iterations=ctx.max_iterations,
             confidence_threshold=ctx.confidence_threshold,
         )

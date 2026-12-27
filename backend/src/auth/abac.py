@@ -314,15 +314,6 @@ def generate_session_watermark(request: AccessRequest) -> str:
     return hashlib.blake2b(raw.encode(), digest_size=16).hexdigest()
 
 
-def check_device_posture(
-    user_agent: str = "",
-    ip_address: str = "",
-    known_device_ids: set[str] | None = None,  # noqa: ARG001
-) -> bool:
-    """Basic device posture check."""
-    return bool(user_agent and ip_address)
-
-
 MFA_VERIFICATION_TIMEOUT = 300
 
 

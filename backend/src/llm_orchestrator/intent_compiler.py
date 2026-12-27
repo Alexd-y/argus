@@ -67,7 +67,6 @@ class LLMScanIntent(BaseModel):
 
     phase: str = Field(min_length=1, max_length=64)
     scope_refs: list[str] = Field(default_factory=list)
-    finding_refs: list[str] = Field(default_factory=list)
     hypothesis: str = Field(default="", max_length=2000)
     capability_id: str | None = Field(default=None, max_length=128)
     tool_id: str | None = Field(default=None, max_length=128)

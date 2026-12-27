@@ -1596,64 +1596,6 @@ class ReportGenerator:
             )
         return records
 
-    def resolve_celery_ai_results(
-        self,
-        celery_task_ids: dict[str, str],
-        *,
-        timeout: float = 300.0,
-    ) -> dict[str, dict[str, Any]]:
-        """Resolve Celery AI section tasks and apply cross-section dedup.
-
-        Mirrors the dedup logic in ``run_ai_sections_sync`` for parity.
-        Defensive: if any task fails or dedup errors, the report still generates.
-        """
-        from celery.result import AsyncResult
-
-        results: dict[str, dict[str, Any]] = {}
-        for section_key, task_id in celery_task_ids.items():
-            try:
-                res = AsyncResult(task_id)
-                result = res.get(timeout=timeout)
-                if isinstance(result, dict):
-                    results[section_key] = result
-                else:
-                    results[section_key] = {
-                        "text": str(result) if result else "",
-                        "status": "ok",
-                    }
-            except Exception:
-                logger.warning(
-                    "celery_ai_task_resolve_failed",
-                    extra={
-                        "event": "celery_ai_task_resolve_failed",
-                        "section_key": section_key,
-                        "task_id": task_id,
-                    },
-                    exc_info=True,
-                )
-                results[section_key] = {
-                    "text": REPORT_AI_SKIPPED_GENERATION_FAILED,
-                    "status": "error",
-                    "error": "celery_task_failed",
-                }
-
-        text_map = self.ai_results_to_text_map(results)
-        if len(text_map) > 1:
-            try:
-                deduplicator = AITextDeduplicator()
-                deduped = deduplicator.deduplicate_sections(text_map)
-                for key, deduped_text in deduped.items():
-                    if key in results and results[key].get("text") != deduped_text:
-                        results[key]["text"] = deduped_text
-            except Exception:
-                logger.warning(
-                    "ai_text_dedup_celery_failed",
-                    extra={"event": "ai_text_dedup_celery_failed"},
-                    exc_info=True,
-                )
-
-        return results
-
     def prepare_template_context(
         self,
         tier: str,

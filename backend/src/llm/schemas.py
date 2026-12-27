@@ -77,8 +77,6 @@ class LlmRequest(BaseModel):
     context_budget_tokens: int = 32000
     latency_budget_ms: int = 30000
     cost_budget_usd: float = 0.0
-    policy_context_ref: str = ""
-    lab_lease_ref: str | None = None
     lab_cloud_allowed: bool = False
     evidence_refs: list[str] = Field(default_factory=list)
     rag_query: str | None = None

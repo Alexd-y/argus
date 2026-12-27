@@ -42,18 +42,3 @@ class Stage2PreparationSummaryOutput(BaseModel):
 
     summary: str = Field(min_length=1, max_length=5000)
     next_steps: list[Stage2NextStep] = Field(default_factory=list)
-
-
-def build_stage2_next_step(
-    step: str,
-    priority: PriorityLevel,
-    evidence_refs: list[str],
-    confidence: float = 0.7,
-) -> Stage2NextStep:
-    return Stage2NextStep(
-        statement_type=StatementType.HYPOTHESIS,
-        step=step,
-        priority=priority,
-        confidence=confidence,
-        evidence_refs=evidence_refs,
-    )

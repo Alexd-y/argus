@@ -196,7 +196,6 @@ class ScenarioPlanningContext:
     # for downstream consumers and audit; not part of the selection algorithm.
     roles: frozenset[str] = field(default_factory=frozenset)
     tenants: frozenset[str] = field(default_factory=frozenset)
-    scope_targets: tuple[str, ...] = ()
     scan_profile: str | None = None
 
 

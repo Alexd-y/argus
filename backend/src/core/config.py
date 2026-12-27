@@ -537,10 +537,6 @@ class Settings(BaseSettings):
     )
 
     # Data Sources (Phase 6) — optional
-    censys_api_key: str | None = None
-    securitytrails_api_key: str | None = None
-    virustotal_api_key: str | None = None
-    hibp_api_key: str | None = None
     # REM-005: recon/intel provider keys documented in infra/.env.example
     # (NVD_API_KEY, EXPLOITDB_API_KEY, URLSCAN_API_KEY, ABUSEIPDB_API_KEY,
     # GREYNOISE_API_KEY, OTX_API_KEY). Reconciled into Settings so the declared
@@ -554,11 +550,6 @@ class Settings(BaseSettings):
 
     # Dark Web Monitoring (DWM) provider keys — all optional, off-by-default.
     # A source whose key is unset is skipped (gated via DataSourceClient.is_available).
-    ahmia_base_url: str | None = None
-    dehashed_username: str | None = None
-    dehashed_api_key: str | None = None
-    leakcheck_api_key: str | None = None
-    psbdmp_api_key: str | None = None
     telegram_api_id: str | None = None
     telegram_api_hash: str | None = None
     # Hidden-network crawling (W-8) runs ONLY in the isolated argus-darkweb-collector
@@ -1369,7 +1360,6 @@ class Settings(BaseSettings):
     recon_tools_timeout: int = 300
     # Optional path to xsstrike.py on the host (see plugins/tools/xsstrike). Env: XSSTRIKE_SCRIPT_PATH
     xsstrike_script_path: str | None = None
-    recon_max_concurrent_jobs: int = 5
     # VA active scan / sandbox (OWASP-002): max concurrent async tool runs
     active_scan_max_concurrent_jobs: int = 10
     # Active-scan concurrency when the ambient execution mode is lab_unrestricted
@@ -1459,6 +1449,29 @@ class Settings(BaseSettings):
     # self_consistency_samples times at rising temperatures and decided by consensus.
     # Env: SELF_CONSISTENCY_TIER_DECISIONS / SELF_CONSISTENCY_SAMPLES.
     self_consistency_tier_decisions: bool = False
+
+    # P3.5 (LLM productivity) — ReAct iteration budget for the analysis-only /
+    # fallback call sites (ai_prompts vuln_analysis + exploitation, handlers
+    # fallback). The Cairn executor path passes its own budget via
+    # CairnTaskContext.max_iterations. Env: REACT_MAX_ITERATIONS.
+    react_max_iterations: int = Field(default=5, ge=1, le=50)
+
+    @field_validator("llm_structured_output_mode", mode="before")
+    @classmethod
+    def _validate_structured_output_mode(cls, value: object) -> str:
+        """Reject unknown dialects at startup.
+
+        The WRB adapter silently degrades an unknown mode to loose JSON (warn +
+        no constraint), which hides a typo'd env var; fail fast instead.
+        """
+        allowed = {"off", "json_object", "guided_json", "llama_schema"}
+        normalized = str(value).strip().lower()
+        if normalized not in allowed:
+            raise ValueError(
+                f"llm_structured_output_mode must be one of {sorted(allowed)}, got {value!r}"
+            )
+        return normalized
+
     self_consistency_samples: int = 3
     # Block 2 — run DNS/email-security recon (SPF/DMARC/DKIM, DNSSEC, AXFR,
     # subdomains, breach) in the recon phase. Env: DNS_SECURITY_RECON_ENABLED.
@@ -1483,8 +1496,6 @@ class Settings(BaseSettings):
     xss_payload_repos: str = ""
     # Optional JSON array of payload strings (HTTP GET once, merged into all context buckets). Env: XSS_PAYLOAD_COLLECTION_URL
     xss_payload_collection_url: str = ""
-    # Legacy seconds-based cap; prefer xss_playwright_timeout_ms for Playwright navigation.
-    xss_verification_headless_timeout: int = 15
     xss_max_payloads_per_param: int = 50
     # XSS_VERIFICATION_ENABLED — headless Playwright XSS verification (T3).
     xss_verification_enabled: bool = True
@@ -1505,8 +1516,6 @@ class Settings(BaseSettings):
             "XSS_PLAYWRIGHT_TIMEOUT_MS",
         ),
     )
-    # Deprecated: use xss_verification_enabled. Kept for backward-compatible env parsing only.
-    xss_browser_verification_enabled: bool = False
     xss_context_detection_enabled: bool = True
     # Optional Playwright PNG + response_snippet enrichment for XSS / open-redirect PoCs (POC-003).
     # Requires ``playwright`` + browser install; off by default. Env: VA_POC_PLAYWRIGHT_SCREENSHOT_ENABLED.
@@ -1523,8 +1532,6 @@ class Settings(BaseSettings):
     # enforcing would block current reports. Operators who emit references can opt in.
     # Env: REPORT_REQUIRE_PROSE_REFERENCES
     report_require_prose_references: bool = False
-    # VA-007 — after vuln findings, exploitation phase may enqueue Celery sqlmap (policy + approval)
-    va_exploit_aggressive_enabled: bool = False
     # VA-002 — append LLM-suggested active-scan argv after deterministic plan (requires LLM keys)
     va_ai_plan_enabled: bool = False
     # Char caps for VA-pipeline LLM prompts (src/recon/vulnerability_analysis/

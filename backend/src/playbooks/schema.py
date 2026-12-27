@@ -163,7 +163,6 @@ class PreconditionKind(StrEnum):
     PRINCIPAL_AVAILABLE = "principal_available"
     CAPABILITY_AVAILABLE = "capability_available"
     ENDPOINT_REACHABLE = "endpoint_reachable"
-    OPENAPI_AVAILABLE = "openapi_available"
 
 
 # ---------------------------------------------------------------------------

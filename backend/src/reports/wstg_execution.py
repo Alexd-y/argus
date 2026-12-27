@@ -54,9 +54,7 @@ class TestExecution:
     test_id: str
     scenario_id: str | None
     executor: str
-    executor_version: str | None = None
     target_ref: str | None = None
-    actor_context_ref: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
     execution_status: ExecutionStatus = ExecutionStatus.NOT_STARTED

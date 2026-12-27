@@ -33,14 +33,6 @@ class FindingState(StrEnum):
     REGRESSED = "regressed"
 
 
-TERMINAL_FINDING_STATES: Final[frozenset[FindingState]] = frozenset(
-    {
-        FindingState.FALSE_POSITIVE,
-        FindingState.ACCEPTED_RISK,
-        FindingState.RESOLVED,
-    }
-)
-
 _ALLOWED_TRANSITIONS: Final[dict[FindingState, frozenset[FindingState]]] = {
     FindingState.CANDIDATE: frozenset(
         {

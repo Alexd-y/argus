@@ -540,17 +540,6 @@ def _apply_evidence_contract(phase: str, system: str) -> str:
     return f"{system}{contract}"
 
 
-def get_cloud_fallback_prompt(phase: str, **kwargs: Any) -> tuple[str, str]:
-    """Return (system_prompt, user_prompt) for cloud-model fallback of a given phase."""
-    if phase not in CLOUD_FALLBACK_PHASE_PROMPTS:
-        raise ValueError(f"Unknown phase for cloud fallback: {phase}")
-    system, template = CLOUD_FALLBACK_PHASE_PROMPTS[phase]
-    sanitized = _sanitize_kwargs_for_prompt(kwargs)
-    merged = {**_TEMPLATE_DEFAULTS, **sanitized}
-    user = template.format(**merged)
-    return _apply_evidence_contract(phase, system), user
-
-
 # Default values for optional template placeholders (avoids KeyError when not passed)
 _TEMPLATE_DEFAULTS: dict[str, Any] = {
     "tool_results": "",

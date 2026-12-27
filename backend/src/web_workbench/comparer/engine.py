@@ -75,9 +75,6 @@ class _DomTokenizer(HTMLParser):
         rendered = " ".join(f"{k}={v or ''}" for k, v in sorted(attrs))
         self.tokens.append(f"<{tag} {rendered}>".rstrip())
 
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.handle_starttag(tag, attrs)
-
     def handle_endtag(self, tag: str) -> None:
         self.tokens.append(f"</{tag}>")
 

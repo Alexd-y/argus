@@ -66,18 +66,3 @@ class ContentSimilarityInterpretationOutput(BaseModel):
 
     summary: str = Field(min_length=1, max_length=5000)
     clusters: list[ClusterInterpretation] = Field(default_factory=list)
-
-
-def build_cluster_interpretation(
-    cluster_id: str,
-    interpretation: SimilarityInterpretation,
-    confidence: float,
-    evidence_refs: list[str],
-) -> ClusterInterpretation:
-    return ClusterInterpretation(
-        statement_type=StatementType.INFERENCE,
-        cluster_id=cluster_id,
-        interpretation=interpretation,
-        confidence=confidence,
-        evidence_refs=evidence_refs,
-    )

@@ -3732,7 +3732,9 @@ async def run_exploit_attempt(
 
             _react = ReActAgent(
                 task_description="Find exploitable paths for reported vulnerabilities",
-                max_iterations=int((opts or {}).get("react_max_iterations", 5)),
+                max_iterations=int(
+                    (opts or {}).get("react_max_iterations") or settings.react_max_iterations
+                ),
             )
             for _finding in findings[:5]:
                 _react.add_observation(f"Finding: {json.dumps(_finding, default=str)[:500]}")

@@ -18,23 +18,16 @@ __all__ = [
 class SessionTesting(BaseModel):
     session_fixation: bool = False
     session_hijacking: bool = False
-    session_timeout: int = 0
-    session_cookie_secure: bool = False
-    session_cookie_httponly: bool = False
 
 
 class TokenTesting(BaseModel):
     jwt_algorithm: str = "HS256"
     jwt_key_strength: int = 256
     jwt_expiration: int = 3600
-    jwt_rotation: bool = False
-    token_leakage: bool = False
 
 
 class MfaTesting(BaseModel):
     mfa_bypass: bool = False
-    otp_prediction: bool = False
-    sms_interception: bool = False
     backup_codes: bool = False
 
 

@@ -198,28 +198,3 @@ class PolicyEnforcer:
         metadata = getattr(request, "metadata", {}) or {}
         scan_id = metadata.get("scan_id", policy.get("scan_id", ""))
         _record_call(role, scan_id if scan_id else "global", input_tokens, output_tokens)
-
-    def check_token_caps(
-        self, route_cfg: dict[str, Any], estimated_input: int, estimated_output: int
-    ) -> None:
-        """Enforce per-request token caps before sending to provider."""
-        max_in = route_cfg.get("max_input_tokens", 0)
-        max_out = route_cfg.get("max_output_tokens", 0)
-        if max_in > 0 and estimated_input > max_in:
-            raise PolicyDeniedError(
-                f"Request input tokens ({estimated_input}) exceed route cap ({max_in})",
-                {
-                    "reason": "input_tokens_exceeded",
-                    "estimated": estimated_input,
-                    "max": max_in,
-                },
-            )
-        if max_out > 0 and estimated_output > max_out:
-            raise PolicyDeniedError(
-                f"Requested output tokens ({estimated_output}) exceed route cap ({max_out})",
-                {
-                    "reason": "output_tokens_exceeded",
-                    "estimated": estimated_output,
-                    "max": max_out,
-                },
-            )

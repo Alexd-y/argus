@@ -308,15 +308,6 @@ def _effective_evidence_classification(finding: Any) -> str:
     return classify_evidence(finding)
 
 
-def _is_valhalla_context(jinja_context: dict[str, Any] | None, tier: str | None = None) -> bool:
-    """VHL-PROVABLE-001 — the provability partition applies to the Valhalla tier only."""
-    if tier and str(tier).strip().lower() == "valhalla":
-        return True
-    if isinstance(jinja_context, dict):
-        return str(jinja_context.get("tier") or "").strip().lower() == "valhalla"
-    return False
-
-
 def _tag_findings_provability(findings: list[Finding]) -> list[Finding]:
     """Recompute ``evidence_classification`` from each finding's own validation signals,
     then tag the provability partition (VHL-PROVABLE-001).
@@ -852,12 +843,6 @@ _VALIDATED_REQUIRED_EVIDENCE = {
 
 def _clean_ansi(text: str) -> str:
     return _ANSI_ESCAPE_RE.sub("", text)
-
-
-def _md_cell(text: str) -> str:
-    """Make text safe for a Markdown table cell: strip ANSI, escape ``|``, collapse newlines."""
-    cleaned = _clean_ansi(str(text or ""))
-    return cleaned.replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def _apply_scope_filter(findings: list[Finding], target: str) -> list[Finding]:
@@ -1396,22 +1381,6 @@ def _findings_sorted(findings: list[Finding]) -> list[Finding]:
         return (rank, title, cwe, cvss)
 
     return sorted(findings, key=key)
-
-
-def _summary_ordered(s: ReportSummary) -> dict[str, Any]:
-    """Stable key order for JSON export (RPT-009)."""
-    techs = sorted(str(t) for t in (s.technologies or []))
-    return {
-        "critical": s.critical,
-        "high": s.high,
-        "medium": s.medium,
-        "low": s.low,
-        "info": s.info,
-        "technologies": techs,
-        "sslIssues": s.sslIssues,
-        "headerIssues": s.headerIssues,
-        "leaksFound": s.leaksFound,
-    }
 
 
 def _canonical_json_nested(obj: Any) -> Any:
@@ -2303,24 +2272,6 @@ def _unresolved_gaps_from_ctx(
     return getattr(vc, "unresolved_gaps", []) if vc is not None else []
 
 
-def _missing_artifacts_from_ctx(
-    jinja_context: dict[str, Any] | None,
-) -> list[dict[str, str]]:
-    vc = (jinja_context or {}).get("valhalla_context")
-    if isinstance(vc, dict):
-        return vc.get("missing_artifacts", [])
-    return getattr(vc, "missing_artifacts", []) if vc is not None else []
-
-
-def _next_scan_commands_from_ctx(
-    jinja_context: dict[str, Any] | None,
-) -> list[dict[str, str]]:
-    vc = (jinja_context or {}).get("valhalla_context")
-    if isinstance(vc, dict):
-        return vc.get("next_scan_commands", [])
-    return getattr(vc, "next_scan_commands", []) if vc is not None else []
-
-
 def _build_export_integrity(
     *,
     jinja_context: dict[str, Any] | None,  # noqa: ARG001 - uniform report-generator signature
@@ -2807,11 +2758,7 @@ def generate_csv(
         prio = (
             "CRITICAL"
             if sev == "critical"
-            else "HIGH"
-            if sev == "high"
-            else "MEDIUM"
-            if sev == "medium"
-            else "LOW"
+            else "HIGH" if sev == "high" else "MEDIUM" if sev == "medium" else "LOW"
         )
         writer.writerow(
             [

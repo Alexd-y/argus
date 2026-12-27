@@ -142,16 +142,3 @@ class ScopeValidator:
     def filter_in_scope(self, values: list[str], value_type: str = "domain") -> list[str]:
         """Filter list, returning only in-scope values."""
         return [v for v in values if self.is_in_scope(v, value_type).is_in_scope]
-
-    def filter_findings(self, findings: list[dict], key: str = "value") -> list[dict]:
-        """Filter finding dicts, keeping only in-scope entries by a key field."""
-        result = []
-        for finding in findings:
-            val = finding.get(key, "")
-            if not val:
-                result.append(finding)
-                continue
-            check = self.is_in_scope(val, "domain")
-            if check.is_in_scope:
-                result.append(finding)
-        return result

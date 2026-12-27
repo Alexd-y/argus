@@ -141,12 +141,10 @@ class EphemeralWorkerPool:
         self,
         max_containers: int = 5,
         default_image: str = "argus-kali-runner:latest",
-        prune_interval: int = 120,
         mock_mode: bool = False,
     ) -> None:
         self._max_containers = max_containers
         self._default_image = default_image
-        self._prune_interval = prune_interval
         # When False (default, the real/working path), Docker unavailability or
         # a container-creation error is a hard failure — we never hand back a
         # pseudo container-ID that would let callers mistake "no isolation" for

@@ -26,12 +26,6 @@ class BinaryFormat(StrEnum):
     UNKNOWN = "unknown"
 
 
-class AnalysisConfidence(StrEnum):
-    HIGH = "high"
-    MEDIUM = "medium"
-    LOW = "low"
-
-
 @dataclass
 class BinaryMetadata:
     """Extracted binary metadata."""
@@ -51,7 +45,6 @@ class BinaryMetadata:
     packer_hints: list[str] = field(default_factory=list)
     obfuscation_score: float = 0.0
     capabilities: list[str] = field(default_factory=list)  # capa-style
-    yara_matches: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass

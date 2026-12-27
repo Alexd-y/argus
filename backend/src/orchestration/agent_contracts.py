@@ -83,19 +83,15 @@ class AgentTaskSpec(BaseModel):
     scan_id: str
     phase: str
     agent_role: str
-    parent_task_id: str | None = None
     # Normalised fingerprint of the input — used for dedup/idempotency.
     input_fingerprint: str = ""
     task_version: int = 1
-    input_evidence_refs: list[str] = Field(default_factory=list)
-    tool_constraints: list[str] = Field(default_factory=list)
     scope_constraints: dict[str, Any] = Field(default_factory=dict)
     # Budget for THIS task (tokens and optional cost ceiling).
     max_tokens: int = 0
     max_cost_usd: float | None = None
     deadline: datetime | None = None
     prompt_version: str = ""
-    model_version: str = ""
     idempotency_key: str = ""
 
     def with_fingerprint(self, payload: Any) -> AgentTaskSpec:
@@ -112,7 +108,6 @@ class AgentAttempt(BaseModel):
 
     attempt_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     task_id: str
-    attempt_number: int = 1
     state: AgentTaskState = AgentTaskState.QUEUED
     worker_id: str = ""
     fencing_token: int = 0
@@ -142,7 +137,6 @@ class AgentResult(BaseModel):
     usage: AgentUsage = Field(default_factory=AgentUsage)
     errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
-    coverage_note: str = ""
     stop_reason: str = ""
 
     @property

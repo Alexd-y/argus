@@ -83,7 +83,6 @@ class NotificationDispatcher:
         per_tenant_disabled_adapters: Mapping[str, frozenset[str]] | None = None,
     ) -> None:
         self._adapters: tuple[NotifierProtocol, ...] = tuple(adapters)
-        self._adapter_index: dict[str, NotifierProtocol] = {a.name: a for a in self._adapters}
         self._enabled = bool(enabled)
         self._audit_logger = audit_logger
         self._per_adapter_enabled: dict[str, bool] = {a.name: False for a in self._adapters}

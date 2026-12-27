@@ -48,7 +48,6 @@ class BrowserRequest(BaseModel):
     selector: str | None = Field(default=None, description="CSS/XPath selector for click/type")
     text: str | None = Field(default=None, description="Text to type")
     js_code: str | None = Field(default=None, description="JavaScript to execute")
-    wait_ms: int | None = Field(default=None, description="Wait time in milliseconds")
     screenshot_path: str | None = Field(default=None, description="Path to save screenshot")
     timeout_ms: int = Field(default=30000, description="Action timeout in ms")
 
@@ -416,9 +415,7 @@ class PlaywrightAdapter:
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                     )
-                    stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                        proc.communicate(), timeout=60
-                    )
+                    stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
                     stdout = stdout_bytes.decode("utf-8", errors="ignore")
 
                 elapsed = (time.monotonic() - start) * 1000

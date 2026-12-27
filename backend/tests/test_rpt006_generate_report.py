@@ -283,6 +283,17 @@ async def test_run_generate_report_pipeline_valhalla_csv_uploads_valhalla_sectio
     monkeypatch.setattr(rp.settings, "valhalla_release_blockers_enabled", False)
     monkeypatch.setattr(rp.settings, "valhalla_llm_remediation_enabled", False)
 
+    # Pin the orthogonal tenant product-tier clamp: the fake session has no
+    # Subscription row, so ``resolve_product_tier`` conservatively resolves
+    # "free" and would clamp valhalla → midgard before the pipeline mechanics
+    # under test run. Quota clamping has its own tests (src/quota/tier.py).
+    import src.quota.tier as _quota_tier
+
+    async def _no_clamp(_session, _tenant_id, requested):
+        return requested
+
+    monkeypatch.setattr(_quota_tier, "clamp_report_tier_str", _no_clamp)
+
     session = MagicMock()
     session.execute = AsyncMock(side_effect=_exec)
     session.commit = AsyncMock()
@@ -344,13 +355,13 @@ async def test_run_generate_report_pipeline_validation_failure_skips_upload(
         lambda *a, **k: ReportDataValidationResult(ok=False, reason_codes=["unit_test"]),
     )
 
-    exec_results = [
-        ExecScalar(report),
-        MagicMock(),  # processing
-        MagicMock(),  # validation failure → generation_status failed
-    ]
+    # The pipeline's query count is not fixed (scan-id resolution, the §2
+    # product-tier clamp, status updates); return the report on the first call
+    # and a no-op ExecScalar(None) afterwards — the brittle fixed-length
+    # side_effect list broke whenever the pipeline grew a query
+    # (StopAsyncIteration → generic generation_failed).
     session = MagicMock()
-    session.execute = AsyncMock(side_effect=exec_results)
+    session.execute = AsyncMock(side_effect=_report_then_empty(report))
     session.commit = AsyncMock()
 
     out = await run_generate_report_pipeline(
@@ -483,6 +494,17 @@ async def test_run_generate_report_pipeline_valhalla_completion_log_includes_ful
     monkeypatch.setattr(rp.settings, "canonical_report_snapshot_enabled", False)
     monkeypatch.setattr(rp.settings, "valhalla_release_blockers_enabled", False)
     monkeypatch.setattr(rp.settings, "valhalla_llm_remediation_enabled", False)
+
+    # Pin the orthogonal tenant product-tier clamp: the fake session has no
+    # Subscription row, so ``resolve_product_tier`` conservatively resolves
+    # "free" and would clamp valhalla → midgard before the pipeline mechanics
+    # under test run. Quota clamping has its own tests (src/quota/tier.py).
+    import src.quota.tier as _quota_tier
+
+    async def _no_clamp(_session, _tenant_id, requested):
+        return requested
+
+    monkeypatch.setattr(_quota_tier, "clamp_report_tier_str", _no_clamp)
 
     session = MagicMock()
     session.execute = AsyncMock(side_effect=_report_then_empty(report))

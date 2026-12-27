@@ -49,10 +49,6 @@ def gen_uuid() -> str:
 class Base(DeclarativeBase):
     """Base for all models."""
 
-    type_annotation_map = {
-        str: String(255),
-    }
-
 
 class Tenant(Base):
     """Tenant — top-level isolation."""
@@ -1249,91 +1245,7 @@ class Repo(Base):
     )
 
 
-class RepoArtifact(Base):
-    __tablename__ = "repo_artifacts"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
-    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    repo_id: Mapped[str] = mapped_column(String(36), ForeignKey("repos.id", ondelete="CASCADE"))
-    path: Mapped[str] = mapped_column(String(1024), nullable=False)
-    artifact_type: Mapped[str] = mapped_column(
-        String(32), default="source_code", server_default="source_code"
-    )
-    content_hash: Mapped[str] = mapped_column(String(64))
-    commit_sha: Mapped[str | None] = mapped_column(String(64))
-    source: Mapped[str] = mapped_column(String(32), default="webhook", server_default="webhook")
-    size_bytes: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
-    parsed_info: Mapped[dict | None] = mapped_column(JSONB)
-    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class KnowledgeNode(Base):
-    __tablename__ = "knowledge_nodes"
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    repo_id: Mapped[str] = mapped_column(String(36), ForeignKey("repos.id", ondelete="CASCADE"))
-    node_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    name: Mapped[str | None] = mapped_column(String(512))
-    file_path: Mapped[str | None] = mapped_column(String(1024))
-    line_start: Mapped[int | None] = mapped_column(Integer)
-    line_end: Mapped[int | None] = mapped_column(Integer)
-    language: Mapped[str | None] = mapped_column(String(32))
-    # Имя атрибута не «metadata»: зарезервировано Declarative API (Table.metadata).
-    node_meta: Mapped[dict | None] = mapped_column(JSONB, name="metadata")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class KnowledgeEdge(Base):
-    __tablename__ = "knowledge_edges"
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    repo_id: Mapped[str] = mapped_column(String(36), ForeignKey("repos.id", ondelete="CASCADE"))
-    source_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    target_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    edge_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    edge_meta: Mapped[dict | None] = mapped_column(JSONB, name="metadata")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class ThreatModel(Base):
-    __tablename__ = "threat_models"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
-    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    repo_id: Mapped[str] = mapped_column(String(36), ForeignKey("repos.id", ondelete="CASCADE"))
-    version: Mapped[str] = mapped_column(String(16), default="1.0", server_default="1.0")
-    commit_sha: Mapped[str | None] = mapped_column(String(64))
-    model_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
 # ===== Phase 2: Sandbox & Patches & Risk =====
-
-
-class SandboxRun(Base):
-    __tablename__ = "sandbox_runs"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
-    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    scan_id: Mapped[str | None] = mapped_column(String(36))
-    finding_id: Mapped[str | None] = mapped_column(String(36))
-    profile: Mapped[str] = mapped_column(String(32), default="web_app", server_default="web_app")
-    status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")
-    exploitable: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
-    confidence: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0.0"))
-    exit_code: Mapped[int] = mapped_column(Integer, default=-1, server_default=text("-1"))
-    stdout_preview: Mapped[str | None] = mapped_column(Text)
-    stderr_preview: Mapped[str | None] = mapped_column(Text)
-    results_json: Mapped[dict | None] = mapped_column(JSONB)
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    duration_ms: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
-    error: Mapped[str | None] = mapped_column(Text)
-    policy_breaches: Mapped[list | None] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class PatchProposal(Base):
@@ -1394,49 +1306,6 @@ class RiskScore(Base):
 # ===== Phase 3: Binary & Incidents & Safety =====
 
 
-class BinaryAnalysis(Base):
-    __tablename__ = "binary_analyses"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
-    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    sample_id: Mapped[str | None] = mapped_column(String(36))
-    file_path: Mapped[str | None] = mapped_column(String(1024))
-    file_size: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
-    sha256: Mapped[str | None] = mapped_column(String(64))
-    format: Mapped[str | None] = mapped_column(String(16))
-    architecture: Mapped[str | None] = mapped_column(String(32))
-    verdict: Mapped[str | None] = mapped_column(String(32))
-    risk_score: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0.0"))
-    obfuscation_score: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0.0"))
-    packer_hints: Mapped[list | None] = mapped_column(JSONB)
-    capabilities: Mapped[list | None] = mapped_column(JSONB)
-    mitre_attck: Mapped[list | None] = mapped_column(JSONB)
-    wb_analysis: Mapped[dict | None] = mapped_column(JSONB)
-    indicators: Mapped[list | None] = mapped_column(JSONB)
-    error: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class IncidentEnrichment(Base):
-    __tablename__ = "incident_enrichments"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
-    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    incident_id: Mapped[str | None] = mapped_column(String(36))
-    alert_id: Mapped[str | None] = mapped_column(String(36))
-    code_root_cause: Mapped[str | None] = mapped_column(Text)
-    file_path: Mapped[str | None] = mapped_column(String(1024))
-    owner_team: Mapped[str | None] = mapped_column(String(128))
-    repo: Mapped[str | None] = mapped_column(String(256))
-    cloud_asset: Mapped[str | None] = mapped_column(String(256))
-    mitre_enrichment: Mapped[list | None] = mapped_column(JSONB)
-    cwe_mapping: Mapped[list | None] = mapped_column(JSONB)
-    remediation_tasks: Mapped[list | None] = mapped_column(JSONB)
-    confidence: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0.0"))
-    enriched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
 class SafetyAlert(Base):
     __tablename__ = "safety_alerts"
 
@@ -1453,25 +1322,6 @@ class SafetyAlert(Base):
 
 
 # ===== Phase 4: Gateway & Governance =====
-
-
-class GatewayProvider(Base):
-    __tablename__ = "gateway_providers"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
-    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    alias: Mapped[str] = mapped_column(String(64), nullable=False)
-    provider_key: Mapped[str] = mapped_column(String(64), nullable=False)
-    model: Mapped[str | None] = mapped_column(String(128))
-    base_url: Mapped[str | None] = mapped_column(String(512))
-    role: Mapped[str | None] = mapped_column(String(32))
-    cloud_allowed: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
-    config_json: Mapped[dict | None] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
 
 
 class GatewayInvocation(Base):

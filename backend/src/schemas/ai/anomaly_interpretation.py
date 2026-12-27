@@ -60,20 +60,3 @@ class AnomalyInterpretationOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     anomalies: list[AnomalyAssessment] = Field(default_factory=list)
-
-
-def build_anomaly_assessment(
-    host: str,
-    classification: AnomalyClassification,
-    confidence: float,
-    recommendation: str,
-    evidence_refs: list[str],
-) -> AnomalyAssessment:
-    return AnomalyAssessment(
-        statement_type=StatementType.HYPOTHESIS,
-        host=host,
-        classification=classification,
-        confidence=confidence,
-        recommendation=recommendation,
-        evidence_refs=evidence_refs,
-    )

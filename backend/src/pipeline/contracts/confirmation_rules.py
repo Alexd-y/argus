@@ -98,10 +98,6 @@ def _has_negative_control(root: dict[str, Any]) -> bool:
     return _negative_control_value(root) is not None
 
 
-def _has_discriminator(root: dict[str, Any]) -> bool:
-    return _nonempty(root.get("discriminator"), root.get("observed_impact"))
-
-
 def _rule_xss(root: dict[str, Any]) -> bool:
     # Execution in a browser context (DOM/headless event) or OAST from the payload —
     # NOT mere reflection of the string.

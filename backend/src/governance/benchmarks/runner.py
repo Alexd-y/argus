@@ -123,29 +123,6 @@ def run_synthetic_benchmark(
     )
 
 
-DATASET_REGISTRY: dict[str, list[str]] = {
-    "synthetic_vulns": [
-        "sqli_app",
-        "xss_target",
-        "ssrf_service",
-        "idor_api",
-        "crypto_flaws",
-    ],
-    "historical_cve": [
-        "CVE-2024-0001",
-        "CVE-2024-0002",
-        "CVE-2024-0003",
-        "CVE-2024-0004",
-        "CVE-2024-0005",
-    ],
-    "pr_review_corpus": ["pr_001", "pr_002", "pr_003", "pr_004"],
-    "binary_malware_zoo": [
-        "trojan_sample_1",
-        "ransomware_sample_2",
-        "rootkit_sample_3",
-    ],
-}
-
 BENCHMARK_PROFILES: dict[str, dict[str, Any]] = {
     "quick": {
         "datasets": ["synthetic_vulns"],

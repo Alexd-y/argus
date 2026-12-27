@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -22,8 +23,17 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_ITERATIONS = 10
-DEFAULT_TOOL_TIMEOUT_SECONDS = 120
 DEFAULT_MAX_MALFORMED_REPAIRS = 2
+
+# P3.4 (LLM productivity): observation cap for the ReAct prompt transcript.
+# Head+tail smart truncation keeps both the verdict summary and the tail
+# result tables (nmap/sqlmap emit the interesting rows at the end).
+_OBSERVATION_LIMIT = 2000
+
+# P3.4: repeated-action detection window — the last N action keys. An action
+# re-occurring within the window stops the loop (catches A->B->A oscillation);
+# a legitimate revisit after more than N other actions stays allowed.
+_RECENT_ACTION_WINDOW = 4
 
 # §6.4: prompts sent after a malformed/empty LLM response carry explicit repair
 # feedback, so each retry differs from the previous prompt (old behaviour: the
@@ -130,6 +140,23 @@ def _parse_action(response_text: str) -> tuple[str | None, str | None]:
             if depth == 0:
                 return m.group(1), response_text[open_idx + 1 : i]
     return None, None
+
+
+def _truncate_observation(text: str, limit: int = _OBSERVATION_LIMIT) -> str:
+    """Head+tail truncation so long tool output keeps BOTH ends.
+
+    A pure head cut (the old ``str(result)[:2000]``) drops the verdict tables
+    nmap/sqlmap emit at the tail. Total length stays ``<= limit``.
+    """
+    if len(text) <= limit:
+        return text
+    marker_budget = 64
+    head = int(limit * 0.75)
+    tail = max(0, limit - head - marker_budget)
+    if tail == 0:
+        return text[:head]
+    marker = f"...[truncated {len(text) - head - tail} chars]..."
+    return f"{text[:head]}\n{marker}\n{text[-tail:]}"
 
 
 class ReActAgent:
@@ -260,7 +287,7 @@ class ReActAgent:
         error = ""
         evidence_backed = False
         malformed_count = 0
-        prev_action_key: str | None = None
+        recent_action_keys: deque[str] = deque(maxlen=_RECENT_ACTION_WINDOW)
         confidence_met = False
         repair_feedback = ""
 
@@ -322,11 +349,14 @@ class ReActAgent:
                 response_text,
                 re.IGNORECASE | re.DOTALL,
             )
-            conf_m = re.search(r"confidence[:\s]+([0-9.]+)", response_text, re.IGNORECASE)
             action_name, action_args_str = _parse_action(response_text)
 
             if final_m and final_m.group(1).strip():
                 answer = final_m.group(1).strip()
+                # P3.4: confidence is parsed ONLY from the Final Answer block —
+                # a number mentioned mid-loop in a Thought must not become the
+                # final confidence.
+                conf_m = re.search(r"confidence[:\s]+([0-9.]+)", answer, re.IGNORECASE)
                 if conf_m:
                     try:
                         confidence = float(conf_m.group(1))
@@ -373,11 +403,11 @@ class ReActAgent:
                     tool_args = {}
 
                 action_key = f"{tool_name}:{json.dumps(tool_args, sort_keys=True, default=str)}"
-                if action_key == prev_action_key:
+                if action_key in recent_action_keys:
                     stop_reason = ReActStopReason.REPEATED_ACTION
                     error = f"repeated action without new data: {tool_name}"
                     break
-                prev_action_key = action_key
+                recent_action_keys.append(action_key)
 
                 self.add_action(tool_name, tool_args)
 
@@ -391,7 +421,7 @@ class ReActAgent:
 
                 try:
                     result = await tool_executor(tool_name, tool_args)
-                    self.add_observation(str(result)[:2000], tool_result=result)
+                    self.add_observation(_truncate_observation(str(result)), tool_result=result)
                     evidence_backed = True
                 except Exception as exc:
                     self.add_observation(f"Tool error: {exc}")
@@ -464,6 +494,24 @@ def format_react_prompt(
 
     feedback = f"\n\n{repair_feedback}" if repair_feedback else ""
 
+    # P3.3: render the executable tool allow-list so the model stops
+    # hallucinating tools it cannot invoke. Empty (analysis-only mode) keeps
+    # the historical prompt byte-identical.
+    tools_block = ""
+    if agent is not None and agent.available_tools:
+        tool_lines: list[str] = []
+        for name, spec in agent.available_tools.items():
+            description = ""
+            if isinstance(spec, str):
+                description = spec
+            elif isinstance(spec, dict):
+                description = str(spec.get("description") or "")
+            tool_lines.append(f"- {name}: {description}" if description else f"- {name}")
+        tools_block = (
+            "\n\nAvailable tools (invoke as Action: tool_name({...})); "
+            "do not invent tools outside this list:\n" + "\n".join(tool_lines)
+        )
+
     return (
         f"{system_prompt}\n\n"
         f"Task: {task}\n\n"
@@ -478,6 +526,7 @@ def format_react_prompt(
         f"Observation: [tool output summary]\n\n"
         f"When you have enough evidence, output:\n"
         f"Final Answer: [your conclusion with confidence 0.0-1.0]\n"
+        f"{tools_block}"
         f"{context}"
         f"{feedback}"
     )

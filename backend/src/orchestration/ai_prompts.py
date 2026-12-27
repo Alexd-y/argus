@@ -139,6 +139,20 @@ def _option_id(options: dict[str, Any] | None, key: str) -> str | None:
     return text or None
 
 
+def _build_rag_query(*parts: str, limit: int = 4000) -> str:
+    """Join RAG query fragments with separators; word-boundary truncation.
+
+    P3.6: retrieval gets clean tokens — the old f-string concat cut
+    mid-word and mixed unlabelled blobs together. Never raises; empties drop.
+    """
+    fragments = [p.strip() for p in parts if p and p.strip()]
+    query = " | ".join(fragments)
+    if len(query) <= limit:
+        return query
+    cut = query.rfind(" ", 0, limit)
+    return (query[:cut] if cut > limit // 2 else query[:limit]).rstrip() + " ..."
+
+
 def _phase_rag_context(
     phase: str,
     query: str,
@@ -407,6 +421,13 @@ async def _call_llm_with_json_retry(
     Returns parsed dict or None.
     """
     task = _PHASE_TO_TASK.get(phase, LLMTask.ORCHESTRATION)
+    # P3.1: generation-time schema constraint for the legacy WRB-direct path
+    # (structured-output dialect enabled); no-op on the unified-gateway path,
+    # which validates envelopes via response_schema_id instead.
+    try:
+        phase_schema: dict[str, Any] | None = get_schema(phase)
+    except ValueError:
+        phase_schema = None
     response = await call_llm_unified(
         system_prompt,
         user_prompt,
@@ -414,6 +435,7 @@ async def _call_llm_with_json_retry(
         scan_id=scan_id,
         phase=phase,
         execution_mode=execution_mode,
+        response_schema=phase_schema,
     )
     if raw_sink is not None and response:
         await asyncio.to_thread(
@@ -434,6 +456,7 @@ async def _call_llm_with_json_retry(
             scan_id=scan_id,
             phase=phase,
             execution_mode=execution_mode,
+            response_schema=phase_schema,
         )
         if raw_sink is not None and response:
             await asyncio.to_thread(
@@ -569,7 +592,7 @@ async def ai_vuln_analysis(
 
                 _agent = ReActAgent(
                     task_description=f"Analyze vulnerabilities for threat model: {json.dumps(inp.threat_model, default=str)[:2000]}",
-                    max_iterations=5,
+                    max_iterations=settings.react_max_iterations,
                     confidence_threshold=0.85,
                 )
                 _react_result = await _agent.run(
@@ -588,8 +611,13 @@ async def ai_vuln_analysis(
                 logger.debug("ai_vuln_analysis: suppressed best-effort error", exc_info=True)
         threat_blob = json.dumps(inp.threat_model, default=str)[:1500]
         asset_blob = " ".join(str(item) for item in inp.assets[:20])
-        rag_query = (
-            f"vulnerability analysis {asset_blob} {threat_blob} {active_scan_context[:800]}".strip()
+        # P3.6: structured query — labelled fragments joined by separators and
+        # truncated on word boundaries (the old f-string concat cut mid-token).
+        rag_query = _build_rag_query(
+            "vulnerability analysis",
+            asset_blob,
+            threat_blob,
+            active_scan_context[:800],
         )
         rag_context = _phase_rag_context(VULN_ANALYSIS, rag_query, scan_options)
         system, user = _get_phase_prompt(
@@ -601,6 +629,21 @@ async def ai_vuln_analysis(
             memory_context=memory_context,
             rag_context=rag_context,
         )
+        # P3.2: EPSS/KEV exploitability intel (fail-open; "" when unavailable).
+        # The block is built from regex-extracted CVE ids + DB numerics only —
+        # no free text — so appending post-sanitization stays safe.
+        from src.orchestration.cve_intel_context import build_cve_intel_context
+
+        cve_intel = await build_cve_intel_context(
+            {
+                "threat_model": inp.threat_model,
+                "assets": inp.assets,
+                "active_scan_context": active_scan_context,
+            }
+        )
+        if cve_intel:
+            user = f"{user}\n\n{cve_intel}"
+
         data = _require_json(
             await _call_llm_with_json_retry(
                 VULN_ANALYSIS,
@@ -709,7 +752,7 @@ async def ai_exploitation(
 
                 _agent = ReActAgent(
                     task_description=f"Plan exploitation for findings: {json.dumps(inp.findings, default=str)[:2000]}",
-                    max_iterations=5,
+                    max_iterations=settings.react_max_iterations,
                 )
                 _react_result = await _agent.run(
                     system_prompt="You are an exploitation planner. Generate exploit hypotheses and return JSON.",
@@ -742,7 +785,28 @@ async def ai_exploitation(
                 _prompt_findings = build_exploit_candidate_pack(inp.findings)["candidates"]
         except Exception:
             _prompt_findings = inp.findings
-        system, user = _get_phase_prompt(EXPLOITATION, findings=_prompt_findings)
+        # P3.6: exploitation RAG evidence pack (payload catalog / detection
+        # templates / finding history) — fail-open, empty without tenant scope.
+        rag_context = ""
+        if bool((scan_options or {}).get("rag_enrichment_enabled", True)):
+            finding_frags = [
+                f"{f.get('vuln_type', '')} {f.get('affected_url') or f.get('target') or ''}".strip()
+                for f in (inp.findings or [])[:12]
+                if isinstance(f, dict)
+            ]
+            rag_query = _build_rag_query("exploitation planning", *finding_frags)
+            rag_context = _phase_rag_context(EXPLOITATION, rag_query, scan_options)
+        system, user = _get_phase_prompt(
+            EXPLOITATION, findings=_prompt_findings, rag_context=rag_context
+        )
+        # P3.2: EPSS/KEV exploitability intel (fail-open; "" when unavailable).
+        # CVE ids + DB numerics only — safe to append post-sanitization.
+        from src.orchestration.cve_intel_context import build_cve_intel_context
+
+        cve_intel = await build_cve_intel_context({"findings": inp.findings})
+        if cve_intel:
+            user = f"{user}\n\n{cve_intel}"
+
         data = _require_json(
             await _call_llm_with_json_retry(
                 EXPLOITATION,

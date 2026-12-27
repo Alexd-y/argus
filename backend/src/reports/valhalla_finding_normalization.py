@@ -7,8 +7,6 @@ from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
-# OWASP Top 10:2021 label aligned with internal 2025 A02 (Security Misconfiguration) in Valhalla.
-VALHALLA_OWASP_2021_MISCONFIG = "A05:2021"
 
 _HEADER_REMEDIATION = (
     "Prefer a strict Content-Security-Policy (CSP) without unsafe-inline where feasible; use nonces or hashes. "

@@ -80,7 +80,6 @@ class LabPreflightResult:
     engagement_id: str
     manifest_id: str
     expires_at: datetime
-    boundary_proof_present: bool = True
 
 
 def _aware(dt: datetime) -> datetime:

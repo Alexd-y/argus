@@ -18,17 +18,6 @@ from src.auth.admin_sessions import SessionPrincipal
 router = APIRouter(prefix="/admin/gateway", tags=["admin_gateway"])
 
 
-class ProviderCreate(BaseModel):
-    alias: str
-    provider_key: str
-    model: str
-    base_url: str = ""
-    role: str = "planner"
-    cloud_allowed: bool = True
-    enabled: bool = True
-    tenant_id: str = ""
-
-
 class ProviderResponse(BaseModel):
     id: str
     alias: str

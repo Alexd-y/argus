@@ -78,13 +78,6 @@ def _finding_priority_key(f: Finding) -> tuple[int, float, str, str]:
     return (sev_rank, cvss, title, cwe)
 
 
-def _top_n_findings(findings: list[Finding], n: int) -> list[Finding]:
-    """Return the ``n`` most urgent findings (deterministic ordering)."""
-    if n <= 0 or not findings:
-        return []
-    return sorted(findings, key=_finding_priority_key)[:n]
-
-
 def classify_for_tier(
     data: ReportData,
     tier: ReportTier,

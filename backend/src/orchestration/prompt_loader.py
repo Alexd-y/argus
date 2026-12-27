@@ -169,34 +169,6 @@ class PromptLoader:
         }
         return self.render(f"phases/{phase}_user.j2", **merged)
 
-    def render_report_ai_section(
-        self,
-        section_key: str,
-        context_json: str,
-    ) -> tuple[str, str]:
-        """Render a report AI section (system + user) prompt.
-
-        Returns (system_prompt, user_prompt).
-        """
-        from src.orchestration.prompt_registry import (
-            ORCHESTRATION_PROMPT_VERSION,
-            REPORT_AI_SYSTEM,
-        )
-
-        system = self._get_system_base(ORCHESTRATION_PROMPT_VERSION)
-        system_prompt = self.render(
-            "report_ai/system.j2",
-            system_base=system,
-        )
-        if not system_prompt.strip():
-            system_prompt = REPORT_AI_SYSTEM
-
-        user_prompt = self.render(
-            f"report_ai/{section_key}.j2",
-            context_json=context_json,
-        )
-        return system_prompt, user_prompt
-
     def render_extended(self, template_name: str, **kwargs: Any) -> str:
         """Render an extended-phase template (adversarial_critic, auto_patch, etc.).
 
@@ -211,13 +183,6 @@ class PromptLoader:
         """
         system = self.render_extended(f"{module_name}_system", **kwargs)
         user = self.render_extended(f"{module_name}_user", **kwargs)
-        return system, user
-
-    def render_quick(self, prompt_id: str, **kwargs: Any) -> tuple[str, str]:
-        """Render a signed Quick catalog prompt (YAML, not Jinja)."""
-        from src.quick.llm_routes import render_quick_prompt
-
-        system, user, _schema = render_quick_prompt(prompt_id, **kwargs)
         return system, user
 
     def list_templates(self) -> list[str]:

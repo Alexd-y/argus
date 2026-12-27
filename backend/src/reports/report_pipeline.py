@@ -203,23 +203,6 @@ MIDGARD_FREE_FORMATS: tuple[str, ...] = ("pdf", "html", "json", "xml", "csv")
 ASGARD_PAID_FORMATS: tuple[str, ...] = ("pdf", "json", "xml", "html", "csv")
 
 
-def required_formats_for_tier(tier: str) -> tuple[str, ...]:
-    """Minimum format set a tier's bundle must contain.
-
-    Midgard → the five free-tier formats; Asgard → the five paid-tier formats;
-    other tiers keep the existing default generation set. Pure helper, safe to
-    call from the pipeline and from tests.
-    """
-    from src.services.reporting import normalize_report_tier
-
-    t = normalize_report_tier(tier)
-    if t == "midgard":
-        return MIDGARD_FREE_FORMATS
-    if t == "asgard":
-        return ASGARD_PAID_FORMATS
-    return DEFAULT_REPORT_FORMATS
-
-
 CONTENT_TYPES: dict[str, str] = {
     "pdf": "application/pdf",
     "html": "text/html; charset=utf-8",
@@ -1562,7 +1545,9 @@ async def run_generate_report_pipeline(
 
             if get_scan_ledger(scan_id) is None:
                 _store = InMemoryBudgetStore()
-                _scope_keys = BudgetScope(tenant_id=tenant_id, scan_id=scan_id).keys()  # noqa: SIM118 — method, not dict
+                _scope_keys = BudgetScope(
+                    tenant_id=tenant_id, scan_id=scan_id
+                ).keys()  # noqa: SIM118 — method, not dict
                 for _k in _scope_keys:
                     await _store.set_limits(
                         _k,

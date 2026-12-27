@@ -389,12 +389,6 @@ class NotifierBase:
                 self._dedup[tenant_id] = bucket
             bucket.add(event_id)
 
-    async def _drop_idempotent(self, *, tenant_id: str, event_id: str) -> None:
-        async with self._dedup_lock:
-            bucket = self._dedup.get(tenant_id)
-            if bucket is not None:
-                bucket.remove(event_id)
-
     def _disabled_result(
         self, event: NotificationEvent, *, target_redacted: str, reason: str
     ) -> AdapterResult:

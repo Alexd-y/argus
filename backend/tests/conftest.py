@@ -41,6 +41,17 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+# Freeze-safe JWT secret. ``src.core.config`` builds a module-level ``settings``
+# singleton at first import, so whichever module imports it first decides
+# whether ``settings.jwt_secret`` is populated. Collection order is alphabetical:
+# root-level ``tests/test_*.py`` modules and the tests/api|auth subtrees are
+# imported long before ``tests/unit/conftest.py`` applies its env defaults, which
+# froze ``settings.jwt_secret == ""`` and broke every direct ``create_access_token``
+# caller (e.g. tests/unit/security/test_ws_tenant_auth.py) in full-suite runs while
+# passing in isolation. Setting it here — the first conftest pytest imports — makes
+# the freeze order-independent. Same value as tests/unit/conftest.py::_UNIT_ENV_DEFAULTS.
+os.environ.setdefault("JWT_SECRET", "test-secret-not-for-prod-but-required-by-settings")
+
 # pytest-asyncio: async tests run without explicit event loop
 pytest_plugins = ["pytest_asyncio"]
 

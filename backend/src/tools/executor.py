@@ -737,9 +737,3 @@ def build_sqlmap_command(url: str, data: str, additional_args: str) -> str:
     if additional_args:
         cmd.extend(shlex.split(additional_args))
     return " ".join(shlex.quote(p) for p in cmd)
-
-
-def build_generic_tool_command(tool: str, args: list[str]) -> str:
-    """Build generic tool command."""
-    cmd = [tool] + args
-    return " ".join(shlex.quote(p) for p in cmd)

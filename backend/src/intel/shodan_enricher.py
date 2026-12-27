@@ -181,30 +181,3 @@ def create_findings_from_shodan_vulns(
         )
 
     return new_findings
-
-
-def shodan_tech_stack_for_report(
-    shodan_result: ShodanResult | None,
-) -> dict[str, Any]:
-    """Extract Shodan data for Valhalla tech stack section."""
-    if not shodan_result:
-        return {}
-    return {
-        "shodan_ip": shodan_result.ip,
-        "shodan_org": shodan_result.org,
-        "shodan_isp": shodan_result.isp,
-        "shodan_asn": shodan_result.asn,
-        "shodan_country": shodan_result.country,
-        "shodan_open_ports": shodan_result.open_ports,
-        "shodan_services": [
-            {
-                "port": s.port,
-                "product": s.product,
-                "version": s.version,
-                "transport": s.transport,
-            }
-            for s in shodan_result.services[:20]
-        ],
-        "shodan_vulns_count": len(shodan_result.vulns),
-        "shodan_tags": shodan_result.tags,
-    }

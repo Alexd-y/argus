@@ -28,9 +28,6 @@ class DynamicResult:
     processes_spawned: list[str] = field(default_factory=list)
     network_connections: list[dict[str, Any]] = field(default_factory=list)
     file_operations: list[dict[str, Any]] = field(default_factory=list)
-    registry_changes: list[str] = field(default_factory=list)
-    memory_artifacts: list[dict[str, Any]] = field(default_factory=list)
-    syscall_summary: dict[str, int] = field(default_factory=dict)
     verdict: str = ""
     error: str = ""
 

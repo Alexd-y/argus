@@ -92,7 +92,6 @@ class TemplateProposal(BaseModel):
     requests: list[dict[str, Any]] = Field(default_factory=list)
     match_logic: dict[str, Any] = Field(default_factory=dict)
     extractors: list[dict[str, Any]] = Field(default_factory=list)
-    payload_family_ids: tuple[StrictStr, ...] = Field(default_factory=tuple)
     custom_payloads: tuple[StrictStr, ...] = Field(default_factory=tuple)
     negative_controls: tuple[StrictStr, ...] = Field(default_factory=tuple)
     risk_level: StrictStr = "safe_active"
@@ -107,11 +106,9 @@ class LabTemplateArtifact(BaseModel):
     artifact_id: StrictStr = Field(min_length=1, max_length=36)
     template_id: StrictStr = Field(min_length=1, max_length=256)
     content_sha256: StrictStr = Field(min_length=64, max_length=64)
-    content_path: StrictStr | None = None
     yaml_content: StrictStr | None = None
     provenance: dict[str, Any] = Field(default_factory=dict)
     provenance_hash: StrictStr | None = None
-    ingested_at: datetime | None = None
 
 
 class ScanProfile(BaseModel):

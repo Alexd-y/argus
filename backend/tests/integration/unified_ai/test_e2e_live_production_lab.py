@@ -11,13 +11,19 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from src.api.routers import execution_mode as em_api
 from src.api.routers import unified_ai_lab as lab_api
 from src.api.schemas import Finding, ReportSummary
+from src.core.auth import AuthContext, get_optional_auth
 from src.findings.lifecycle import FindingOccurrence, LogicalFinding
-from src.findings.repository import get_findings_repository
+from src.findings.repository import (
+    InMemoryFindingsRepository,
+    get_findings_repository,
+    set_findings_repository,
+)
 from src.nuclei.profile_compiler import NucleiProfileCompiler
 from src.orchestration.coverage_phase_sink import (
     ToolRunSignal,
@@ -28,8 +34,33 @@ from src.orchestration.execution_mode_context import resolve_tool_policy_from_op
 from src.reports.generators import ReportData, generate_json
 
 
+@pytest.fixture(autouse=True)
+def _in_memory_findings_repository():
+    """Pin an in-memory findings repository for the duration of each test.
+
+    The module default (``SqlAlchemyFindingsRepository``) binds the global
+    ``async_session_factory``; this bare-app test has no live DB, so the
+    seeded occurrence never became visible to the API's per-request
+    ``get_findings_repository()`` reads and the happy-path assertions saw an
+    empty occurrences list. Restore the previous default afterwards to keep
+    sibling integration tests intact.
+    """
+    previous = get_findings_repository()
+    set_findings_repository(InMemoryFindingsRepository())
+    yield
+    set_findings_repository(previous)
+
+
 def _app() -> FastAPI:
     app = FastAPI()
+    # §5.1 lab fail-open resolves an *unauthenticated* principal to
+    # ``settings.default_tenant_id``, hiding the ``t-1``-seeded findings from
+    # the tenant-filtered list/diff endpoints. Pin the optional-auth dependency
+    # so the bare app behaves like an authenticated lab caller for the seeded
+    # tenant (matching the ``X-Tenant-Id: t-1`` test headers).
+    app.dependency_overrides[get_optional_auth] = lambda: AuthContext(
+        user_id="u-1", tenant_id="t-1"
+    )
     app.include_router(em_api.router, prefix="/api/v1")
     app.include_router(lab_api.nuclei_router, prefix="/api/v1")
     app.include_router(lab_api.lab_router, prefix="/api/v1")

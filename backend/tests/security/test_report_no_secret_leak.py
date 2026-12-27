@@ -515,7 +515,12 @@ def test_destructive_flags_stripped_end_to_end(
     assert b'"--force"' not in blob
 
 
-@pytest.mark.parametrize("tier", _TIER_GRID, ids=[t.value for t in _TIER_GRID])
+# Asgard/Midgard JSON are summary/inventory-level projections by design
+# (generators._generate_asgard_paid_json: "No ... PoC is read (prompt §2)";
+# _generate_midgard_free_json emits inventory-level fields only) — finding-level
+# evidence, and therefore the canary, is only rendered by the Valhalla tier.
+# The 990-case zero-leak gate below still sweeps all three tiers.
+@pytest.mark.parametrize("tier", (ReportTier.VALHALLA,), ids=["valhalla"])
 def test_canary_token_is_preserved(
     service: ReportService,
     sanitize_context: SanitizeContext,

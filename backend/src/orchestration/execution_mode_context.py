@@ -144,55 +144,6 @@ def lab_auto_approve_enabled(options: dict[str, Any] | None) -> bool:
     )
 
 
-def extract_lab_lease_id(options: dict[str, Any] | None) -> str | None:
-    """Return lab lease id from options or embedded lease payload."""
-    opts = _as_dict(options)
-    lease_id = _str_opt(opts.get("lab_lease_id"))
-    if lease_id is not None:
-        return lease_id
-    lease = resolve_lab_lease_from_options(opts)
-    return lease.lease_id if lease is not None else None
-
-
-def extract_lab_scope_manifest(
-    options: dict[str, Any] | None,
-) -> LabScopeManifest | None:
-    """Return parsed lab scope manifest from options."""
-    return resolve_lab_manifest_from_options(options)
-
-
-def _scan_options_from_row(scan_row: Any | None) -> dict[str, Any]:
-    if scan_row is None:
-        return {}
-    raw_opts = getattr(scan_row, "options", None)
-    if isinstance(raw_opts, dict):
-        return dict(raw_opts)
-    return {}
-
-
-def resolve_mode_context(
-    scan_options: dict[str, Any] | None = None,
-    scan_row: Any | None = None,
-    *,
-    tenant_id: str | None = None,
-    engagement_id: str | None = None,
-    scan_id: str | None = None,
-) -> ModeContext:
-    """Unified resolver: merge scan row options with explicit scan_options."""
-    merged = _scan_options_from_row(scan_row)
-    if scan_options:
-        merged.update(scan_options)
-    row_tid = _str_opt(getattr(scan_row, "tenant_id", None))
-    row_sid = _str_opt(getattr(scan_row, "id", None))
-    effective_scan_id = scan_id or _str_opt(merged.get("scan_id")) or row_sid
-    return resolve_mode_context_from_options(
-        merged,
-        tenant_id=tenant_id or row_tid,
-        engagement_id=engagement_id,
-        scan_id=effective_scan_id,
-    )
-
-
 def resolve_lab_manifest_from_options(
     options: dict[str, Any] | None,
 ) -> LabScopeManifest | None:
@@ -594,10 +545,6 @@ def resolve_tool_policy_from_options(
     if as_dict:
         return tool_policy_as_dict(decision)
     return decision
-
-
-# Alias used by handlers / MCP callers (same as resolve_tool_policy_from_options).
-resolve_tool_policy_for_scan = resolve_tool_policy_from_options
 
 
 def _host_of(value: str) -> str:

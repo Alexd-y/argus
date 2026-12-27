@@ -105,17 +105,12 @@ class Claim:
     subject: str
     evidence_ids: list[str] = field(default_factory=list)
     derived_from: list[str] = field(default_factory=list)
-    test_execution_ids: list[str] = field(default_factory=list)
     limitations: str = ""
     validator: str | None = None
     reviewer: str | None = None
     confidence: float | None = None
     confidence_calibration: str | None = None
     scope_version: str = ""
-    captured_at_utc: str = ""
-
-    def is_high_severity(self) -> bool:
-        return False  # severity is a finding property; overridden by callers if needed
 
 
 @dataclass

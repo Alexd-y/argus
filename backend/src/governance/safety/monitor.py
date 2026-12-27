@@ -39,7 +39,6 @@ class SafetyMonitor:
 
     def __init__(self, alert_callback=None) -> None:
         self._injection_history: deque[dict[str, Any]] = deque(maxlen=500)
-        self._hallucination_history: deque[dict[str, Any]] = deque(maxlen=500)
         self._alert_callback = alert_callback
         self._recent_alerts: list[SafetyAlert] = []
 
@@ -164,15 +163,6 @@ class SafetyMonitor:
             self._record(alert)
             return alert
         return None
-
-    def abuse_rate(self, user_id: str, window_seconds: int = 300) -> int:
-        """Count abuse alerts for a user in time window."""
-        cutoff = time.time() - window_seconds
-        total = 0
-        for entry in self._injection_history:
-            if float(entry.get("ts", 0)) > cutoff and entry.get("user_id") == user_id:
-                total += 1
-        return total
 
     def _record(self, alert: SafetyAlert) -> None:
         self._recent_alerts.append(alert)

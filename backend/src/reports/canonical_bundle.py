@@ -45,17 +45,6 @@ class CanonicalArtifact:
     checksum: str  # sha256 of content
     status: str = "ready"
 
-    def to_metadata(self) -> dict[str, object]:
-        return {
-            "format": self.format,
-            "scan_profile": self.scan_profile,
-            "snapshot_hash": self.snapshot_hash,
-            "generated_at": self.generated_at,
-            "size": self.size,
-            "checksum": self.checksum,
-            "status": self.status,
-        }
-
 
 def _artifact(fmt: str, content: bytes, doc: ReportDocumentV1) -> CanonicalArtifact:
     return CanonicalArtifact(

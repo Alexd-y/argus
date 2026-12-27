@@ -25,8 +25,6 @@ class ReVerificationRequest:
     original_cwe: str
     original_endpoint: str
     original_payload: str = ""
-    patch_description: str = ""
-    requested_by: str = ""
 
 
 @dataclass
@@ -36,10 +34,8 @@ class ReVerificationResult:
     finding_id: str
     status: str
     still_vulnerable: bool | None
-    verification_attempts: int = 1
     verified_fixed_at: str = ""
     details: str = ""
-    re_scan_id: str = ""
 
 
 class ReVerificationTracker:
@@ -119,10 +115,6 @@ class ReVerificationTracker:
 
     def get_history(self, finding_id: str) -> list[ReVerificationResult]:
         return self._history.get(finding_id, [])
-
-    def get_latest(self, finding_id: str) -> ReVerificationResult | None:
-        history = self._history.get(finding_id, [])
-        return history[-1] if history else None
 
 
 __all__ = [

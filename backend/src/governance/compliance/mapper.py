@@ -23,8 +23,6 @@ class Framework(StrEnum):
     SOC2 = "soc2"
     PCI_DSS = "pci_dss"
     GDPR = "gdpr"
-    HIPAA = "hipaa"
-    NIST_CSF = "nist_csf"
 
 
 @dataclass

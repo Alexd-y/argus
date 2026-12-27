@@ -118,7 +118,6 @@ class CanaryFailureReason(StrEnum):
     UNDER_TOLERANCE = "canary_under_tolerance"
     MISSING_HEADER = "canary_missing_header"
     MISSING_COOKIE = "canary_missing_cookie"
-    KIND_MISMATCH = "canary_kind_mismatch"
 
 
 class Canary(BaseModel):

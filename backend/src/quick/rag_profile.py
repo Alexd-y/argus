@@ -17,7 +17,6 @@ from typing import Any, Final
 
 from src.execution_mode.mode import ExecutionMode
 from src.quick.metrics import record_rag_latency
-from src.rag.hybrid_search import HybridSearchEngine, InMemoryRagStore
 from src.rag.retrieval import RagRetriever
 from src.rag.schemas import (
     LAB_ONLY_COLLECTIONS,
@@ -269,13 +268,3 @@ def format_quick_rag_for_prompt(pack: RagEvidencePack) -> str:
             }
         )
     return json.dumps({"citations": items, "degraded": False}, ensure_ascii=False)
-
-
-def default_quick_rag_store() -> InMemoryRagStore:
-    return InMemoryRagStore()
-
-
-def default_quick_search_engine(
-    store: InMemoryRagStore | None = None,
-) -> HybridSearchEngine:
-    return HybridSearchEngine(store or default_quick_rag_store())

@@ -15,14 +15,10 @@ class QuickDisallowedReason(StrEnum):
     OUT_OF_SCOPE = "out_of_scope"
     QUICK_INELIGIBLE = "quick_ineligible"
     BRUTE_FORCE = "brute_force_excluded"
-    EXHAUSTIVE_FUZZ = "exhaustive_fuzz_excluded"
     DESTRUCTIVE = "destructive_excluded"
     REVERSE_ENGINEERING = "heavy_re_excluded"
     POST_EXPLOITATION = "post_exploitation_excluded"
     EXPLOITATION = "exploitation_excluded"
-    CLUSTERBOMB = "clusterbomb_excluded"
-    UNSIGNED_TEMPLATE = "unsigned_template_excluded"
-    CODE_TEMPLATE = "code_template_excluded"
 
 
 NOT_SCHEDULED_BY_QUICK_PROFILE: Final[str] = (

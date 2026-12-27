@@ -80,32 +80,6 @@ class EvidenceChain:
         self._links.append(link)
         return link
 
-    def add_tool_invocation_link(
-        self,
-        tool_name: str,
-        argv: list[str],
-        stdout_hash: str = "",
-    ) -> EvidenceLink:
-        content = json.dumps(
-            {
-                "tool": tool_name,
-                "argv": argv,
-                "stdout_hash": stdout_hash,
-            },
-            sort_keys=True,
-            default=str,
-        )
-        link = EvidenceLink(
-            link_type="tool_invocation",
-            identifier=f"{tool_name}:{self._links[-1].identifier if self._links else self.scan_id}",
-            content_hash=self._hash_content(content),
-            parent_hash=self._current_hash(),
-            timestamp=time.time(),
-            metadata={"tool": tool_name, "argv": argv, "stdout_hash": stdout_hash},
-        )
-        self._links.append(link)
-        return link
-
     def add_finding_link(
         self,
         finding_id: str,

@@ -567,10 +567,6 @@ class CapabilityGraph:
     def get_node(self, node_id: str) -> CapabilityNode | None:
         return self._nodes.get(node_id)
 
-    def nodes_for_family(self, family: CapabilityFamily | str) -> tuple[CapabilityNode, ...]:
-        key = family.value if isinstance(family, CapabilityFamily) else str(family)
-        return tuple(n for n in self._nodes.values() if str(n.family) == key)
-
     def training_nodes(self) -> tuple[CapabilityNode, ...]:
         return tuple(n for n in self._nodes.values() if n.training_only)
 

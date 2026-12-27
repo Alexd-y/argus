@@ -31,7 +31,6 @@ class ImpactCategory(StrEnum):
     INFORMATION_DISCLOSURE = "info_disclosure"
     FINANCIAL_LOSS = "financial_loss"
     COMPLIANCE_VIOLATION = "compliance_violation"
-    REPUTATION_DAMAGE = "reputation_damage"
 
 
 @dataclass
@@ -66,7 +65,6 @@ class AttackPath:
     overall_risk: float = 0.0
     impact_categories: list[ImpactCategory] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
-    evidence_backlinks: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

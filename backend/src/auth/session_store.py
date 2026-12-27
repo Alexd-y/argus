@@ -110,26 +110,15 @@ class PrincipalSession:
         """Return ``name -> value`` for all cookies (secret values included)."""
         return {name: str(rec.get("value", "")) for name, rec in self._cookies.items()}
 
-    def cookies_as_list(self) -> list[dict[str, Any]]:
-        """Return copies of the full cookie records (Playwright shape)."""
-        return [dict(rec) for rec in self._cookies.values()]
-
     def cookie_header(self) -> str:
         """Render the jar as an HTTP ``Cookie`` header value."""
         return "; ".join(f"{name}={rec.get('value', '')}" for name, rec in self._cookies.items())
-
-    # -- headers ----------------------------------------------------------
-    def set_header(self, name: str, value: str) -> None:
-        self._headers[name] = value
 
     def set_bearer(self, token: str) -> None:
         self._headers["Authorization"] = f"Bearer {token}"
 
     def set_api_key(self, value: str, *, header: str = "X-API-Key") -> None:
         self._headers[header] = value
-
-    def set_csrf(self, token: str, *, header: str = "X-CSRF-Token") -> None:
-        self._headers[header] = token
 
     def headers(self) -> dict[str, str]:
         """Return a copy of the header bag (secret values included)."""
@@ -218,9 +207,6 @@ class SessionStore:
     # -- registry ---------------------------------------------------------
     def get_session(self, principal_id: str) -> PrincipalSession | None:
         return self._sessions.get(principal_id)
-
-    def set_session(self, session: PrincipalSession) -> None:
-        self._sessions[session.principal_id] = session
 
     def has_session(self, principal_id: str) -> bool:
         return principal_id in self._sessions

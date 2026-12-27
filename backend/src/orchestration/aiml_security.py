@@ -53,7 +53,6 @@ class MCPSupplyChainRisk:
 class AIMLSecurityScanResult:
     """Result of an AI/ML security scan."""
 
-    prompt_injection_findings: list[PromptInjectionFinding] = field(default_factory=list)
     mcp_supply_chain_risks: list[MCPSupplyChainRisk] = field(default_factory=list)
     training_data_leaks: list[str] = field(default_factory=list)
     overall_risk: str = "low"

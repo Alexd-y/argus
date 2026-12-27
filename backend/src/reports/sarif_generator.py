@@ -115,16 +115,6 @@ def _truncate(value: str | None, limit: int) -> str:
     return s if len(s) <= limit else s[: limit - 1] + "\u2026"
 
 
-def _sanitize_rule_id(raw: str | None) -> str:
-    """Coerce a rule id (CWE-79, custom string, or empty) into SARIF-safe shape."""
-    candidate = (raw or "").strip()
-    if not candidate:
-        return _DEFAULT_RULE_ID
-    cleaned = _RULE_ID_SANITIZER.sub("-", candidate)
-    cleaned = cleaned.strip("-")
-    return cleaned[:_MAX_RULE_ID_LEN] or _DEFAULT_RULE_ID
-
-
 def _cwe_id(raw: str | None) -> str | None:
     """Extract a CWE numeric id from strings like ``CWE-79`` or ``79``."""
     if not raw:

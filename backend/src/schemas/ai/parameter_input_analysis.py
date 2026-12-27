@@ -65,19 +65,3 @@ class ParameterInputAnalysisOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     params: list[ParameterOutput] = Field(default_factory=list)
-
-
-def build_parameter_output(
-    name: str,
-    category: ParameterCategory,
-    context_url: str,
-    evidence_refs: list[str],
-) -> ParameterOutput:
-    return ParameterOutput(
-        statement_type=StatementType.OBSERVATION,
-        confidence=0.7,
-        name=name,
-        category=category,
-        context_url=context_url,
-        evidence_refs=evidence_refs,
-    )

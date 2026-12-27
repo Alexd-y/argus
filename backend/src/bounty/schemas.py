@@ -30,19 +30,6 @@ class ScopeIngestRequest(BaseModel):
     platform: str | None = Field(
         default=None, description="hackerone | bugcrowd | intigriti | private"
     )
-    program_slug: str | None = Field(
-        default=None, description="Platform program slug for API import"
-    )
-
-
-class BountyScopeRule(BaseModel):
-    """A single include/exclude scope rule."""
-
-    rule_type: str = Field(default="include", description="include | exclude")
-    target: str = Field(description="Domain, URL, IP, CIDR, or wildcard pattern")
-    target_type: str = Field(
-        default="domain", description="domain | url | ip | cidr | wildcard | regex"
-    )
 
 
 class BountyScope(BaseModel):

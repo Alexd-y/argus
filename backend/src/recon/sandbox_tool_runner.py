@@ -11,7 +11,6 @@ import logging
 import shutil
 import subprocess
 import time
-from datetime import UTC, datetime
 from typing import Any
 
 from src.core.config import settings
@@ -89,25 +88,6 @@ def check_tool_available(
         )
 
     return available
-
-
-def check_tool_available_with_fallback(
-    tool_binary: str,
-    *,
-    use_sandbox: bool = True,
-) -> dict[str, Any]:
-    """Check tool availability and return a structured result dict.
-
-    Keys: ``available``, ``binary``, ``checked_at``, ``method``.
-    """
-    method = "sandbox" if (use_sandbox and settings.sandbox_enabled) else "local"
-    available = check_tool_available(tool_binary, use_sandbox=use_sandbox)
-    return {
-        "available": available,
-        "binary": tool_binary,
-        "checked_at": datetime.now(UTC).isoformat(),
-        "method": method,
-    }
 
 
 def build_sandbox_exec_argv(

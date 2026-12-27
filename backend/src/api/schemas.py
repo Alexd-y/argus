@@ -1661,17 +1661,6 @@ class ErrorResponse(BaseModel):
     details: Any | None = None
 
 
-# --- Auth ---
-class TokenPayload(BaseModel):
-    """JWT payload."""
-
-    sub: str
-    tenant_id: str
-    exp: int
-    iat: int
-    type: str = "access"
-
-
 # --- Intelligence (/api/v1/intelligence/*) ---
 IntelligenceAnalysisType = Literal["comprehensive", "quick", "passive"]
 IntelligenceTestingPriority = Literal["high", "medium", "low"]
@@ -1690,19 +1679,6 @@ class IntelligenceAnalyzeTargetRequest(BaseModel):
         default="comprehensive",
         description="Depth: comprehensive, quick, or passive",
     )
-
-
-class IntelligenceAnalyzeTargetData(BaseModel):
-    """Structured target intelligence from LLM (validated subset; extra keys allowed in response)."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    attack_surface: list[Any] = Field(default_factory=list)
-    tech_stack: dict[str, Any] = Field(default_factory=dict)
-    vuln_categories: list[Any] = Field(default_factory=list)
-    recommended_tools: list[Any] = Field(default_factory=list)
-    testing_priority: IntelligenceTestingPriority = "medium"
-    estimated_time_minutes: int = Field(default=60, ge=1, le=10080)
 
 
 class IntelligenceCveRequest(BaseModel):

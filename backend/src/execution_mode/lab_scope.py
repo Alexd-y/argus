@@ -94,13 +94,6 @@ class LabScopeManifest(BaseModel):
         digest = hmac.new(key, self.unsigned_digest().encode("utf-8"), hashlib.sha256).hexdigest()
         return self.model_copy(update={"signature": digest})
 
-    def verify_signature(self, secret: str | bytes) -> bool:
-        if not self.signature:
-            return False
-        key = secret.encode("utf-8") if isinstance(secret, str) else secret
-        expected = hmac.new(key, self.unsigned_digest().encode("utf-8"), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(expected, self.signature)
-
     def to_storage_dict(self) -> dict[str, Any]:
         return self.model_dump(mode="json")
 

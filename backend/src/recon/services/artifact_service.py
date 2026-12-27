@@ -8,9 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models_recon import Artifact
 from src.recon.storage import (
-    delete_artifact as storage_delete,
-)
-from src.recon.storage import (
     get_artifact_url as storage_url,
 )
 from src.recon.storage import (
@@ -128,14 +125,3 @@ async def get_artifact_download_url(db: AsyncSession, artifact_id: str) -> str |
     if not artifact:
         return None
     return storage_url(artifact.object_key)
-
-
-async def delete_artifact_record(db: AsyncSession, artifact_id: str) -> bool:
-    """Delete artifact from storage and DB."""
-    artifact = await get_artifact(db, artifact_id)
-    if not artifact:
-        return False
-    storage_delete(artifact.object_key)
-    await db.delete(artifact)
-    await db.flush()
-    return True

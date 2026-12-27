@@ -43,13 +43,6 @@ class GitHubConnector(BaseRepoConnector):
             resp.raise_for_status()
             return resp.json() if resp.status_code != 204 else None
 
-    async def _get_raw(self, path: str) -> str | bytes:
-        url = f"{self._base_url}{path}"
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.get(url, headers=self._headers())
-            resp.raise_for_status()
-            return resp.text
-
     async def get_repo(self, owner: str, name: str) -> RepoInfo:
         data = await self._get(f"/repos/{owner}/{name}")
         if not isinstance(data, dict):

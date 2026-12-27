@@ -94,20 +94,8 @@ class TlsInfoFinding(BaseModel):
     cert_issuer: str | None = None
     cert_subject: str | None = None
     cert_expiry: str | None = None
-    cert_san: list[str] = Field(default_factory=list)
     has_hsts: bool = False
     issues: list[str] = Field(default_factory=list)
-
-
-class HeaderInfoFinding(BaseModel):
-    """HTTP security header analysis."""
-
-    url: str
-    header_name: str
-    header_value: str | None = None
-    is_present: bool = True
-    is_secure: bool = True
-    recommendation: str = ""
 
 
 class JsFinding(BaseModel):
@@ -140,28 +128,4 @@ class ApiEndpointFinding(BaseModel):
     auth_required: bool | None = None
     params: list[str] = Field(default_factory=list)
     content_type: str | None = None
-    api_version: str | None = None
     source: str = ""
-
-
-class OsintEntry(BaseModel):
-    """OSINT finding from public sources."""
-
-    source: str  # github / gitlab / pastebin / document / job_posting / etc
-    entry_type: str  # repo / code_snippet / document / metadata / reference
-    value: str
-    url: str | None = None
-    context: str | None = None
-    relevance: str = "medium"
-
-
-class ContentEntry(BaseModel):
-    """Content discovery result."""
-
-    url: str
-    status_code: int
-    content_length: int | None = None
-    content_type: str | None = None
-    category: str = ""  # admin / config / backup / debug / upload / sensitive
-    is_interesting: bool = False
-    notes: str = ""

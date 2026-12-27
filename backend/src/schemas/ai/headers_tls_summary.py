@@ -56,18 +56,3 @@ class HeadersTlsSummaryOutput(BaseModel):
 
     summary: str = Field(min_length=1, max_length=5000)
     controls: list[HostSecurityControl] = Field(default_factory=list)
-
-
-def build_host_security_control(
-    host: str,
-    posture: SecurityPosture,
-    confidence: float,
-    evidence_refs: list[str],
-) -> HostSecurityControl:
-    return HostSecurityControl(
-        statement_type=StatementType.OBSERVATION,
-        host=host,
-        posture=posture,
-        confidence=confidence,
-        evidence_refs=evidence_refs,
-    )

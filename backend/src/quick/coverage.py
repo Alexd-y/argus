@@ -7,7 +7,7 @@ gets a record so ``coverage_accounting_rate`` is 1.00.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Final
 
 from src.capabilities.coverage import (
     COVERAGE_REASON_CODES,
@@ -18,7 +18,6 @@ from src.orchestration.coverage_phase_sink import (
     CoveragePhaseSink,
     ToolRunSignal,
     get_coverage_phase_sink,
-    serialize_coverage_results,
 )
 from src.quick.circuit_breaker import CIRCUIT_OPEN_REASON
 from src.quick.disallowed import NOT_SCHEDULED_BY_QUICK_PROFILE
@@ -201,11 +200,6 @@ def _pair_keys(
         if cap and asset:
             keys.add((str(cap), str(asset)))
     return keys
-
-
-def serialize_quick_coverage(results: Sequence[CoverageResult]) -> list[dict[str, Any]]:
-    """JSON rows including reason_code / template_ids / evidence_ids."""
-    return serialize_coverage_results(results)
 
 
 def is_honest_coverage(result: CoverageResult) -> bool:

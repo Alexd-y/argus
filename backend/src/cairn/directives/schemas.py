@@ -13,7 +13,6 @@ class DirectiveKind(StrEnum):
     SERVICE_DEEP_DIVE = "service_deep_dive"
     PORT_FINGERPRINT = "port_fingerprint"
     VERSION_PINNING = "version_pinning"
-    CVE_ENUMERATION = "cve_enumeration"
     CVE_VALIDATION = "cve_validation"
     CROSS_CORRELATION = "cross_correlation"
     EXPLOIT_CHAIN = "exploit_chain"
@@ -97,9 +96,7 @@ class PentestDirective(BaseModel):
     steps: list[DirectiveStep] = Field(default_factory=list)
     success_criterion: str
     proof_requirement: ProofRequirement = ProofRequirement.TOOL_OUTPUT
-    unknown_handling: str = ""
     intrusiveness: Intrusiveness = Intrusiveness.ACTIVE_SAFE
-    external_research_allowed: bool = False
     tool_hints: list[str] = Field(default_factory=list)
     priority_score: float = Field(default=0.0, ge=0.0, le=1.0)
     priority_rationale: str = ""

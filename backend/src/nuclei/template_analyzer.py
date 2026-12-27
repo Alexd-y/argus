@@ -5,7 +5,6 @@ from __future__ import annotations
 from src.nuclei.schemas import (
     NucleiTemplateManifest,
     TemplateAnalysisResult,
-    TemplateProposal,
 )
 
 _HIGH_RISK_PROTOCOLS = frozenset({"code", "javascript", "headless", "file", "network", "websocket"})
@@ -43,36 +42,6 @@ class NucleiTemplateAnalyzer:
             protocols=protocols,
             capabilities=capabilities,
             requires_oast=manifest.requires_oast,
-            advisory_warnings=tuple(warnings),
-            production_allowed=production_allowed,
-            lab_allowed=True,
-        )
-
-    def analyze_proposal(self, proposal: TemplateProposal) -> TemplateAnalysisResult:
-        protocol = str(proposal.protocol)
-        warnings: list[str] = []
-        if protocol in _HIGH_RISK_PROTOCOLS:
-            warnings.append(f"high_risk_protocol:{protocol}")
-        if proposal.risk_level in _INTRUSIVE_RISK_LEVELS:
-            warnings.append(f"intrusive_risk:{proposal.risk_level}")
-        if proposal.custom_payloads:
-            warnings.append("custom_payloads_present")
-        if proposal.uncertainties:
-            warnings.extend(f"uncertainty:{u}" for u in proposal.uncertainties)
-
-        production_allowed = proposal.risk_level not in _INTRUSIVE_RISK_LEVELS and protocol not in (
-            "code",
-            "javascript",
-            "headless",
-        )
-
-        template_id = proposal.proposal_id or f"proposal:{hash(proposal.intent) & 0xFFFFFFFF:08x}"
-        return TemplateAnalysisResult(
-            template_id=template_id,
-            risk_level=proposal.risk_level,
-            protocols=(protocol,),
-            capabilities=tuple(proposal.payload_family_ids),
-            requires_oast=False,
             advisory_warnings=tuple(warnings),
             production_allowed=production_allowed,
             lab_allowed=True,

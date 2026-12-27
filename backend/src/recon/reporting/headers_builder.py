@@ -284,22 +284,6 @@ def build_headers_artifacts(
     return summary, detailed_csv
 
 
-def build_headers_summary(
-    live_hosts: list[str],
-    headers_data: dict[str, dict] | None = None,
-    fetch_func: Callable[[str], dict] | None = None,
-    timeout: float = 10.0,
-) -> str:
-    """Backward-compatible wrapper returning markdown summary only."""
-    summary, _ = build_headers_artifacts(
-        live_hosts=live_hosts,
-        headers_data=headers_data,
-        fetch_func=fetch_func,
-        timeout=timeout,
-    )
-    return summary
-
-
 def _extract_tls_info(host: str, port: int = 443, timeout: float = 5.0) -> dict[str, object]:
     try:
         ctx = ssl.create_default_context()

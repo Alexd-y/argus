@@ -61,19 +61,3 @@ class ApiSurfaceInferenceOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     api_surface: list[ApiSurfaceRecord] = Field(default_factory=list)
-
-
-def build_api_surface_record(
-    path: str,
-    api_type: ApiType,
-    auth_boundary_hint: AuthBoundaryHint,
-    evidence_refs: list[str],
-) -> ApiSurfaceRecord:
-    return ApiSurfaceRecord(
-        statement_type=StatementType.INFERENCE,
-        confidence=0.72,
-        path=path,
-        api_type=api_type,
-        auth_boundary_hint=auth_boundary_hint,
-        evidence_refs=evidence_refs,
-    )

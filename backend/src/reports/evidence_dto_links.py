@@ -25,6 +25,8 @@ VaEvidenceBundle) are backlog for the chain — see
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from uuid import UUID
 
 from src.pipeline.contracts.finding_dto import EvidenceDTO, EvidenceKind
@@ -40,9 +42,35 @@ EVIDENCE_ROW_DTO_LOSSY: frozenset[str] = frozenset(
     {"tenant_id", "scan_id", "content_type", "description"}
 )
 
-# EvidenceRowData is a read projection of the evidence table for the report. Its
-# human ``description`` is not modeled by the DTO and is re-supplied by context.
+# EvidenceRowData is a read projection of the evidence table for the report. The
+# R-16 integrity fields (sha256 / kind / tool_run_id / created_at) and content_type
+# are carried by the DTO (wave 2 — see evidence_rowdata_to_dto/from_dto), so the
+# only field the rowdata DTO round-trip does not model is the human ``description``,
+# which is re-supplied by context. (On the Finding-row link — EVIDENCE_ROW_DTO_LOSSY
+# above — tool_run_id / kind / sha256 / created_at remain out of scope: they are
+# supplied when building the DTO from the row's own columns.)
 EVIDENCE_ROWDATA_DTO_LOSSY: frozenset[str] = frozenset({"description"})
+
+
+_SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _coerce_tool_run_id(value: object) -> UUID | None:
+    if not value:
+        return None
+    try:
+        return UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _coerce_kind(value: object) -> EvidenceKind | None:
+    if not value:
+        return None
+    try:
+        return EvidenceKind(str(value))
+    except ValueError:
+        return None
 
 
 def evidence_row_to_dto(
@@ -60,6 +88,7 @@ def evidence_row_to_dto(
         kind=kind,
         s3_key=row.object_key,
         sha256=sha256,
+        content_type=row.content_type,
     )
 
 
@@ -87,18 +116,32 @@ def evidence_rowdata_to_dto(
     row: EvidenceRowData,
     *,
     id: UUID,
-    tool_run_id: UUID,
-    kind: EvidenceKind,
-    sha256: str,
+    tool_run_id: UUID | None = None,
+    kind: EvidenceKind | None = None,
+    sha256: str | None = None,
 ) -> EvidenceDTO:
-    """Project an :class:`EvidenceRowData` onto the canonical ``EvidenceDTO``."""
+    """Project an :class:`EvidenceRowData` onto the canonical ``EvidenceDTO``.
+
+    Row-carried R-16 fields (sha256 / kind / tool_run_id / created_at /
+    content_type) win over the construction kwargs when they are type-valid, so
+    the DTO round-trip is lossless for everything the DTO models; the kwargs
+    stay as fallback for callers that carry those values out-of-band.
+    """
+    row_sha256 = (
+        row.sha256 if isinstance(row.sha256, str) and _SHA256_HEX_RE.fullmatch(row.sha256) else None
+    )
+    dto_kwargs: dict[str, object] = {}
+    if isinstance(row.created_at, datetime):
+        dto_kwargs["created_at"] = row.created_at
     return EvidenceDTO(
         id=id,
         finding_id=UUID(row.finding_id),
-        tool_run_id=tool_run_id,
-        kind=kind,
+        tool_run_id=_coerce_tool_run_id(row.tool_run_id) or tool_run_id,
+        kind=_coerce_kind(row.kind) or kind,
         s3_key=row.object_key,
-        sha256=sha256,
+        sha256=row_sha256 or sha256,
+        content_type=row.content_type,
+        **dto_kwargs,
     )
 
 
@@ -106,12 +149,24 @@ def evidence_rowdata_from_dto(
     dto: EvidenceDTO,
     *,
     description: str | None,
+    content_type: str | None = None,
 ) -> EvidenceRowData:
-    """Rebuild an :class:`EvidenceRowData` from a ``EvidenceDTO`` plus context."""
+    """Rebuild an :class:`EvidenceRowData` from a ``EvidenceDTO`` plus context.
+
+    Everything the DTO models (kind / sha256 / tool_run_id / created_at /
+    content_type) is threaded back onto the projection; only the human
+    ``description`` stays caller-supplied context (see
+    :data:`EVIDENCE_ROWDATA_DTO_LOSSY`).
+    """
     return EvidenceRowData(
         finding_id=str(dto.finding_id),
         object_key=dto.s3_key,
         description=description,
+        sha256=dto.sha256,
+        created_at=dto.created_at,
+        kind=dto.kind.value,
+        tool_run_id=str(dto.tool_run_id) if dto.tool_run_id is not None else None,
+        content_type=content_type if content_type is not None else dto.content_type,
     )
 
 

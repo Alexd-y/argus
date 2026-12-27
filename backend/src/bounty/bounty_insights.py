@@ -49,20 +49,3 @@ async def generate_bounty_insights(
     except Exception as exc:
         logger.warning("bounty_insights_llm_failed", extra={"error": str(exc)})
         return ""
-
-
-def generate_bounty_insights_sync(
-    scope_json: str,
-    llm_facade: Any | None = None,
-) -> str:
-    """Synchronous wrapper for generate_bounty_insights.
-
-    Useful when running outside async context (CLI mode).
-    """
-    import asyncio
-
-    try:
-        asyncio.get_running_loop()
-        return ""
-    except RuntimeError:
-        return asyncio.run(generate_bounty_insights(scope_json, llm_facade))
