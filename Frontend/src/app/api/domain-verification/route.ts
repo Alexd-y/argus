@@ -6,13 +6,12 @@ import {
 } from "@/lib/verification-store";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
 import {
-  emailMatchesTarget,
-  isIpAddress,
   normalizeHostname,
   verificationFileUrl,
   VERIFICATION_RELATIVE_HOST,
 } from "@/lib/domain-verification";
-import { isValidEmail } from "@/lib/validation";
+import { isValidEmail, validateTarget } from "@/lib/validation";
+import { LIMITS, clientIp, rateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -24,33 +23,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Target is required" }, { status: 400 });
     }
 
-    if (!email || !isValidEmail(email)) {
+    if (!email || typeof email !== "string" || !isValidEmail(email)) {
       return NextResponse.json({ error: "Valid email is required" }, { status: 400 });
     }
 
-    if (emailMatchesTarget(email, target)) {
-      return NextResponse.json({ required: false });
+    const targetCheck = validateTarget(target.trim());
+    if (!targetCheck.valid) {
+      return NextResponse.json({ error: targetCheck.message || "Enter a valid domain or URL" }, { status: 400 });
     }
 
-    if (isIpAddress(target)) {
-      return NextResponse.json(
-        {
-          error:
-            "Ownership verification is only available for domain names. Use an email on the target domain, or scan by hostname.",
-        },
-        { status: 400 }
-      );
-    }
+    const limited = await rateLimit(
+      `verify:ip:${clientIp(req)}`,
+      LIMITS.verificationPerIp.limit,
+      LIMITS.verificationPerIp.windowMs
+    );
+    if (limited) return limited;
 
     const existing =
       typeof verificationId === "string" && typeof token === "string"
         ? { id: verificationId, token }
         : undefined;
 
-    const verification = createVerification(target, email, existing);
-    const published = await verifyOwnershipToken(target, verification.token);
+    const verification = await createVerification(target, email, existing);
+    const published = await verifyOwnershipToken(verification.target, verification.token);
     if (published.verified) {
-      markVerificationVerified(verification.id);
+      await markVerificationVerified(verification.id);
       return NextResponse.json({
         required: false,
         alreadyVerified: true,
@@ -68,7 +65,8 @@ export async function POST(req: NextRequest) {
       relativeHost: VERIFICATION_RELATIVE_HOST,
       fileUrl: verificationFileUrl(verification.target),
     });
-  } catch {
+  } catch (error) {
+    console.error("[ragnarok] Failed to create verification:", error);
     return NextResponse.json({ error: "Failed to create verification" }, { status: 500 });
   }
 }
@@ -79,7 +77,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Verification ID is required" }, { status: 400 });
   }
 
-  const record = getVerification(id);
+  const record = await getVerification(id);
   if (!record) {
     return NextResponse.json({ error: "Verification not found" }, { status: 404 });
   }

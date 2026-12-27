@@ -3,19 +3,22 @@
 import type { ReactNode } from "react";
 import type { ScanData } from "@/lib/scan-types";
 import type { ScanResults } from "@/lib/scan-results";
-import { hardeningBreakdown, summarizeLeaks } from "@/lib/scan-results";
+import { summarizeLeaks } from "@/lib/scan-results";
 import { getTierConfig, getUnlockCtaLabel } from "@/lib/scan-tiers";
 import {
   categoryBreakdown,
   pct,
   severityBreakdown,
+  summarizeOwaspTop10,
   topPriorityFindings,
 } from "@/lib/scan-summary";
 import { formatReportDate } from "@/lib/report-date";
 import { SeverityDonut } from "@/components/scan/SeverityDonut";
 import { CategoryBars } from "@/components/scan/CategoryBars";
 import { TopFindingsList } from "@/components/scan/TopFindingsList";
+import { ScanChangesList } from "@/components/scan/ScanChangesList";
 import { ScanQuotaTile } from "@/components/scan/ScanQuota";
+import type { ScanComparison } from "@/lib/scan-diff";
 
 const META_COLUMNS: Record<number, string> = {
   1: "",
@@ -35,6 +38,9 @@ interface ScanExecutiveHeaderProps {
   findingsAnchor: string;
   leaksAnchor: string;
   subdomainsAnchor: string;
+  comparison?: ScanComparison;
+  onSampleRetest?: () => void;
+  sampleRetesting?: boolean;
 }
 
 function Icon({ path, className = "" }: { path: ReactNode; className?: string }) {
@@ -73,14 +79,37 @@ const ICONS = {
       <path d="M4 10h16M7 14h4" />
     </>
   ),
+  history: (
+    <>
+      <path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5" />
+      <path d="M4 4v4.5h4.5M12 8v4.5l3 1.8" />
+    </>
+  ),
 } as const;
 
 interface Tile {
   label: string;
-  value: number | string;
+  value: number;
   sub: string;
   tone: { border: string; label: string; value: string };
   wide?: boolean;
+  /** Change against the previous scan. Negative is an improvement for open findings. */
+  delta?: number;
+  /** Set when a rising count is the good outcome, as with passed checks. */
+  moreIsBetter?: boolean;
+  /** Optional hover tooltip shown next to the tile label. */
+  tooltip?: string;
+}
+
+function TileDelta({ delta, moreIsBetter = false }: { delta: number; moreIsBetter?: boolean }) {
+  const improved = moreIsBetter ? delta > 0 : delta < 0;
+  const tone = improved ? "text-emerald-400" : "text-red-400";
+  return (
+    <span className={`${tone} tabular-nums`}>
+      {delta > 0 ? "+" : "−"}
+      {Math.abs(delta)} since last scan
+    </span>
+  );
 }
 
 function MetaChip({
@@ -119,18 +148,20 @@ function Panel({
   title,
   children,
   delay,
+  className = "",
 }: {
   title: string;
   children: ReactNode;
   delay: number;
+  className?: string;
 }) {
   return (
     <div
-      className="border border-neutral-800 bg-neutral-900 rounded-sm px-4 py-4 rise-in"
+      className={`flex flex-col border border-neutral-800 bg-neutral-900 rounded-sm px-4 py-3.5 rise-in ${className}`}
       style={{ animationDelay: `${delay}ms` }}
     >
-      <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-4">{title}</div>
-      {children}
+      <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-3">{title}</div>
+      <div className="min-h-0 flex-1 flex flex-col">{children}</div>
     </div>
   );
 }
@@ -146,15 +177,18 @@ export function ScanExecutiveHeader({
   findingsAnchor,
   leaksAnchor,
   subdomainsAnchor,
+  comparison,
+  onSampleRetest,
+  sampleRetesting,
 }: ScanExecutiveHeaderProps) {
   const tier = getTierConfig(scan.tier);
   const total = results.totalFindings;
   const severity = severityBreakdown(results);
   const categories = categoryBreakdown(results.findings);
-  const priorities = topPriorityFindings(results.findings);
+  const priorities = topPriorityFindings(results.findings, 3);
+  const owasp = summarizeOwaspTop10(results.findings);
   const leaks = scan.darkWebMonitoring ? (results.leaks ?? []) : [];
   const leakSummary = summarizeLeaks(leaks);
-  const hardening = hardeningBreakdown(results.findings);
   const showQuota = Boolean(scan.quota) && isUnlocked;
   const metaCells = 2 + (scan.darkWebMonitoring ? 1 : 0) + (showQuota ? 1 : 0);
   // Past this width the target no longer fits beside the date and payment
@@ -185,30 +219,7 @@ export function ScanExecutiveHeader({
     />
   );
 
-  const baseline = results.baseline ?? null;
-  const passedTile: Tile = baseline
-    ? {
-        label: "Baseline pass rate",
-        value: Math.round(baseline.passRate * 100),
-        sub: `${Math.round(baseline.coverage * 100)}% coverage · ${baseline.passed}/${baseline.total} controls`,
-        tone: {
-          border: "border-emerald-500/30 bg-emerald-500/[0.06]",
-          label: "text-emerald-300",
-          value: "text-emerald-400",
-        },
-        wide: true,
-      }
-    : {
-        label: "Passed",
-        value: results.passed,
-        sub: `${pct(results.passed, total)}% pass rate`,
-        tone: {
-          border: "border-emerald-500/30 bg-emerald-500/[0.06]",
-          label: "text-emerald-300",
-          value: "text-emerald-400",
-        },
-        wide: true,
-      };
+  const severityDelta = comparison?.diff.severityDelta;
 
   const tiles: Tile[] = [
     {
@@ -230,9 +241,10 @@ export function ScanExecutiveHeader({
         label: "text-red-300",
         value: "text-red-400",
       },
+      delta: severityDelta?.critical,
     },
     {
-      label: "High",
+      label: "Important",
       value: results.high,
       sub: `${pct(results.high, total)}% of total`,
       tone: {
@@ -240,51 +252,32 @@ export function ScanExecutiveHeader({
         label: "text-orange-300",
         value: "text-orange-400",
       },
+      delta: severityDelta?.high,
     },
     {
-      label: "Medium",
-      value: results.medium,
-      sub: `${pct(results.medium, total)}% of total`,
+      label: "Optional",
+      value: results.medium + results.low,
+      sub: `${pct(results.medium + results.low, total)}% of total`,
       tone: {
         border: "border-amber-500/30 bg-amber-500/[0.05]",
         label: "text-amber-300",
         value: "text-amber-400",
       },
+      delta: severityDelta ? severityDelta.medium + severityDelta.low : undefined,
     },
     {
-      label: "Low",
-      value: results.low,
-      sub: `${pct(results.low, total)}% of total`,
+      label: "Passed",
+      value: owasp.passed,
+      sub: `out of ${owasp.total}`,
       tone: {
-        border: "border-yellow-500/30 bg-yellow-500/[0.05]",
-        label: "text-yellow-300",
-        value: "text-yellow-400",
+        border: "border-emerald-500/30 bg-emerald-500/[0.06]",
+        label: "text-emerald-300",
+        value: "text-emerald-400",
       },
-    },
-    passedTile,
-  ];
-
-  const wstg = results.wstg ?? null;
-  if (wstg) {
-    const coverageOk = wstg.coverageGatePassed && wstg.evidenceIntegrityPassed;
-    tiles.push({
-      label: "WSTG v4.2 coverage",
-      value: wstg.coveragePct === null ? "n/a" : Math.round(wstg.coveragePct),
-      sub: `${coverageOk ? "gate passed" : "below gate"} · ${wstg.counted}/${wstg.applicable} applicable`,
-      tone: coverageOk
-        ? {
-            border: "border-emerald-500/30 bg-emerald-500/[0.06]",
-            label: "text-emerald-300",
-            value: "text-emerald-400",
-          }
-        : {
-            border: "border-amber-500/30 bg-amber-500/[0.05]",
-            label: "text-amber-300",
-            value: "text-amber-400",
-          },
       wide: true,
-    });
-  }
+      tooltip: `We scan OWASP Top 10 vulnerabilities. You passed ${owasp.passed} out of ${owasp.total}.`,
+    },
+  ];
 
   return (
     <section className="space-y-2 sm:space-y-3">
@@ -310,6 +303,14 @@ export function ScanExecutiveHeader({
                   value={formatReportDate(scan.completedAt ?? scan.createdAt)}
                   valueClass="text-neutral-200"
                 />
+                {comparison && (
+                  <MetaChip
+                    icon={ICONS.history}
+                    label="Previous scan"
+                    value={formatReportDate(comparison.previousCompletedAt)}
+                    valueClass="text-neutral-200"
+                  />
+                )}
                 <MetaChip
                   icon={ICONS.receipt}
                   label="Payment"
@@ -326,7 +327,7 @@ export function ScanExecutiveHeader({
                 <a
                   href={`/api/scans/${scan.id}/report`}
                   download
-                  className="text-xs text-white bg-[#A655F7] hover:bg-[#b875f8] px-3 py-2 rounded-sm transition-colors"
+                  className="text-xs text-white bg-brand-fill hover:bg-brand-fill-hover px-3 py-2 rounded-sm transition-colors"
                 >
                   Download PDF
                 </a>
@@ -335,7 +336,7 @@ export function ScanExecutiveHeader({
                   type="button"
                   onClick={onUnlock}
                   disabled={unlocking}
-                  className="text-xs text-white bg-[#A655F7] hover:bg-[#b875f8] px-3 py-2 rounded-sm disabled:opacity-60 cursor-pointer"
+                  className="text-xs text-white bg-brand-fill hover:bg-brand-fill-hover px-3 py-2 rounded-sm disabled:opacity-60 cursor-pointer"
                 >
                   {unlocking ? "Redirecting..." : getUnlockCtaLabel(scan.tier)}
                 </button>
@@ -354,27 +355,58 @@ export function ScanExecutiveHeader({
             }`}
             style={{ animationDelay: `${60 + index * 60}ms` }}
           >
-            <div className={`text-[10px] uppercase tracking-wider truncate ${tile.tone.label}`}>
-              {tile.label}
+            <div className={`flex items-center gap-1.5 text-[10px] uppercase tracking-wider ${tile.tone.label}`}>
+              <span className="truncate">{tile.label}</span>
+              {tile.tooltip ? (
+                <span className="group/tip relative inline-flex flex-shrink-0">
+                  <button
+                    type="button"
+                    aria-label={tile.tooltip}
+                    className="flex h-3.5 w-3.5 items-center justify-center rounded-full border border-current/40 text-[9px] leading-none opacity-70 hover:opacity-100 focus:opacity-100 focus:outline-none"
+                  >
+                    ?
+                  </button>
+                  <span
+                    role="tooltip"
+                    className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 w-52 -translate-x-1/2 rounded-sm border border-neutral-700 bg-neutral-950 px-2.5 py-2 text-[10px] normal-case tracking-normal text-neutral-200 opacity-0 shadow-lg transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100"
+                  >
+                    {tile.tooltip}
+                  </span>
+                </span>
+              ) : null}
             </div>
             <div className={`text-3xl mt-2.5 leading-none tabular-nums ${tile.tone.value}`}>
               {tile.value}
             </div>
-            <div className="text-[10px] text-neutral-500 mt-1.5">{tile.sub}</div>
+            <div className="text-[10px] text-neutral-500 mt-1.5">
+              {tile.delta ? (
+                <TileDelta delta={tile.delta} moreIsBetter={tile.moreIsBetter} />
+              ) : (
+                tile.sub
+              )}
+            </div>
           </div>
         ))}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-2 sm:gap-3">
-        <Panel title="Findings by severity" delay={360}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 sm:gap-3 lg:items-stretch">
+        <Panel title="Findings by severity" delay={360} className="h-full">
           <SeverityDonut slices={severity} total={total} />
         </Panel>
-        <Panel title="Findings by category" delay={420}>
-          <CategoryBars rows={categories} />
-        </Panel>
-        <Panel title="Top priority findings" delay={480}>
-          <TopFindingsList findings={priorities} anchor={findingsAnchor} />
-        </Panel>
+        <div className="flex flex-col gap-2 sm:gap-3 min-h-0">
+          <Panel title="Findings by category" delay={420}>
+            <CategoryBars rows={categories} />
+          </Panel>
+          {comparison ? (
+            <Panel title="Changes since last scan" delay={480}>
+              <ScanChangesList changes={comparison.diff.changes} anchor={findingsAnchor} />
+            </Panel>
+          ) : (
+            <Panel title="Top priority findings" delay={480}>
+              <TopFindingsList findings={priorities} anchor={findingsAnchor} />
+            </Panel>
+          )}
+        </div>
       </div>
 
       <div
@@ -384,7 +416,7 @@ export function ScanExecutiveHeader({
         <div className={`grid grid-cols-1 gap-px bg-neutral-800 ${META_COLUMNS[metaCells]}`}>
           {scan.darkWebMonitoring && (
             <div className="bg-neutral-900 px-4 py-3.5">
-              <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-2">Dark web</div>
+              <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-2">Credential exposure</div>
               <div className="space-y-1">
                 {leakSummary.accounts === 0 ? (
                   <p className="text-xs text-neutral-300">No leaked accounts found</p>
@@ -416,19 +448,6 @@ export function ScanExecutiveHeader({
             </div>
             {scan.tier === "free" ? (
               <p className="text-xs text-neutral-600">Included on {getTierConfig("standard").name}</p>
-            ) : hardening.total > 0 ? (
-              <p className="text-xs text-neutral-300">
-                {[
-                  hardening.tls > 0 ? `${hardening.tls} TLS` : null,
-                  hardening.headers > 0 ? `${hardening.headers} header${hardening.headers === 1 ? "" : "s"}` : null,
-                  hardening.dnssec > 0 ? `${hardening.dnssec} DNSSEC` : null,
-                  hardening.email > 0 ? `${hardening.email} mail-auth` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-                {" issue"}
-                {hardening.total === 1 ? "" : "s"}
-              </p>
             ) : (
               <p className="text-xs text-neutral-300">
                 TLS 1.2 / 1.3
@@ -458,7 +477,14 @@ export function ScanExecutiveHeader({
               </p>
             )}
           </div>
-          {showQuota ? <ScanQuotaTile scan={scan} sample={sample} /> : null}
+          {showQuota ? (
+            <ScanQuotaTile
+              scan={scan}
+              sample={sample}
+              onSampleRetest={onSampleRetest}
+              sampleRetesting={sampleRetesting}
+            />
+          ) : null}
         </div>
       </div>
     </section>

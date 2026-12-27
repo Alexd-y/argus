@@ -20,7 +20,7 @@
   /* Text */
   --text-primary: #f5f5f5;
   --text-secondary: #a3a3a3;
-  --text-muted: #525252;
+  --text-muted: #808080;
   
   /* Status */
   --success: #22c55e;
@@ -33,6 +33,20 @@
   --color-foreground: var(--text-primary);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+}
+
+/*
+ * Contrast (WCAG AA, 4.5:1 for normal text) on the near-black surfaces (#0a0a0a, #171717):
+ * stock neutral-500/600 fall short, so they are lifted here. White text needs the darker
+ * brand-fill behind it; #A655F7 itself is for borders, dots and tints only.
+ */
+@theme {
+  --color-neutral-500: #8c8c8c;
+  --color-neutral-600: #808080;
+  --color-brand: #a655f7;
+  --color-brand-fill: #8b44d4;
+  --color-brand-fill-hover: #7a36c2;
+  --color-brand-text: #c996fa;
 }
 
 body {
@@ -50,6 +64,11 @@ body {
 
 :focus {
   outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-brand-text);
+  outline-offset: 2px;
 }
 
 input::placeholder {
@@ -203,10 +222,6 @@ select {
   background-image: none;
 }
 
-select:focus {
-  outline: none;
-}
-
 /* Prevent iOS Safari auto-zoom on input focus */
 @media screen and (max-width: 640px) {
   input[type="text"],
@@ -291,7 +306,10 @@ select:focus {
   .rise-in,
   .reveal-in,
   .arc-draw,
-  .bar-grow {
+  .bar-grow,
+  .pulse-glow,
+  .flicker,
+  .glitch-hover:hover:not(:disabled) {
     animation: none;
   }
 

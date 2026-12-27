@@ -49,19 +49,18 @@ export const SCAN_TIERS: TierConfig[] = [
     currency: null,
     scansPerPeriod: 1,
     description:
-      "A free scan of the domain you own: severity counts, every finding title, and one complete writeup with evidence and a fix. No card required.",
+      "A free scan of the domain you own: severity counts, finding titles, and one sample writeup with evidence and a fix. No card required.",
     reportSummary:
-      "A free overview of your external exposure. Every finding title plus one complete writeup, so you can judge the depth before you subscribe.",
+      "A free overview of your external exposure. Finding titles plus one sample writeup, so you can judge the depth before you subscribe.",
     features: [
       { text: "Issue count by severity", included: true },
-      { text: "Web server, CMS, and framework detection", included: true },
       { text: "All finding titles", included: true },
       { text: "One complete writeup (evidence and fix)", included: true },
       { text: "Downloadable PDF report", included: true },
-      { text: "Optional dark web monitoring", included: true },
+      { text: "Optional credential-exposure section", included: true },
       { text: "What to fix for remaining findings", included: false },
       { text: "SSL/TLS and headers analysis", included: false },
-      { text: "Subdomain discovery and testing", included: false },
+      { text: "Subdomain inventory", included: false },
     ],
   },
   {
@@ -75,20 +74,19 @@ export const SCAN_TIERS: TierConfig[] = [
     currency: "cad",
     scansPerPeriod: 4,
     description:
-      "Unlocks every critical and important finding with evidence and what to fix, adds TLS and header analysis, and watches the dark web for leaked credentials. Rescans this target four times a month.",
+      "Unlocks every critical and important finding with evidence and what to fix, adds TLS and header analysis, and includes a credential-exposure section. Up to four scans of this target each month.",
     reportSummary:
-      "Every critical and important finding unlocked with evidence and what to fix, plus TLS and header analysis and dark web monitoring. This target is rescanned monthly.",
+      "Every critical and important finding unlocked with evidence and what to fix, plus TLS and header analysis and a credential-exposure section. Up to four scans of this target each month.",
     features: [
       { text: "Everything in Overview", included: true },
       { text: "This report unlocked", included: true },
       { text: "What to fix for critical and important findings", included: true },
       { text: "SSL/TLS and HTTP headers analysis", included: true },
-      { text: "Dark web monitoring for this target", included: true },
-      { text: "Password leak information (hashed)", included: true },
+      { text: "Credential-exposure section for this target", included: true },
       { text: "Up to 4 scans per month of the same target", included: true },
       { text: "Buy up to 3 additional scans this period", included: true },
       { text: "How to fix, step by step", included: false },
-      { text: "Subdomain discovery and testing", included: false },
+      { text: "Subdomain inventory", included: false },
     ],
   },
   {
@@ -102,17 +100,15 @@ export const SCAN_TIERS: TierConfig[] = [
     currency: "cad",
     scansPerPeriod: 6,
     description:
-      "Everything in Continuous plus subdomain discovery and testing, low-severity findings, step-by-step fixes, a prioritized roadmap, and a server hardening review. Rescans this target six times a month.",
+      "Everything in Continuous plus a subdomain inventory, low-severity findings, and step-by-step fixes. Up to six scans of this target each month.",
     reportSummary:
-      "Our widest scan. We discover and test subdomains, unlock every finding down to low severity, and include step-by-step remediation with a prioritized fix roadmap.",
+      "Our widest report. Includes a subdomain inventory, every finding down to low severity, and step-by-step remediation where available.",
     popular: true,
     features: [
       { text: "Everything in Continuous", included: true },
-      { text: "Subdomain discovery and testing", included: true },
+      { text: "Subdomain inventory", included: true },
       { text: "All findings, including low severity", included: true },
       { text: "How to fix each issue, step by step", included: true },
-      { text: "Fix prioritization roadmap", included: true },
-      { text: "Server configuration and hardening review", included: true },
       { text: "Up to 6 scans per month of the same target", included: true },
       { text: "Buy up to 3 additional scans this period", included: true },
     ],
@@ -138,22 +134,18 @@ export const TIER_COMPARISON: ComparisonGroup[] = [
         values: { free: true, standard: true, premium: true },
       },
       {
-        label: "Web server, CMS, and framework detection",
-        values: { free: true, standard: true, premium: true },
-      },
-      {
         label: "Scan scope",
-        hint: `${SCAN_METHOD_LABEL}. Every level runs the same scanner — scope is what we point it at.`,
+        hint: `${SCAN_METHOD_LABEL}. Every level uses the same assessment method — scope is what we point it at.`,
         values: {
           free: "Apex host",
           standard: "Apex host, TLS and headers",
-          premium: "Apex host and subdomains",
+          premium: "Apex host and subdomain inventory",
         },
       },
       {
         label: "Findings included in the report",
         values: {
-          free: "Titles only",
+          free: "Titles + one sample writeup",
           standard: "Critical and important",
           premium: "All, including low",
         },
@@ -163,11 +155,7 @@ export const TIER_COMPARISON: ComparisonGroup[] = [
         values: { free: false, standard: true, premium: true },
       },
       {
-        label: "Server configuration and hardening review",
-        values: { free: false, standard: false, premium: true },
-      },
-      {
-        label: "Subdomain discovery and testing",
+        label: "Subdomain inventory",
         values: { free: false, standard: false, premium: true },
       },
     ],
@@ -188,25 +176,17 @@ export const TIER_COMPARISON: ComparisonGroup[] = [
         values: { free: false, standard: false, premium: true },
       },
       {
-        label: "Fix prioritization roadmap",
-        values: { free: false, standard: false, premium: true },
-      },
-      {
         label: "Downloadable PDF report",
         values: { free: true, standard: true, premium: true },
       },
     ],
   },
   {
-    title: "Monitoring",
+    title: "Exposure section",
     rows: [
       {
-        label: "Dark web monitoring",
+        label: "Credential-exposure section",
         values: { free: "Optional add-on", standard: true, premium: true },
-      },
-      {
-        label: "Password leak information (hashed)",
-        values: { free: false, standard: true, premium: true },
       },
     ],
   },
@@ -233,8 +213,8 @@ export const TIER_COMPARISON: ComparisonGroup[] = [
         label: "Commitment",
         values: {
           free: "None",
-          standard: "Monthly, cancel anytime",
-          premium: "Monthly, cancel anytime",
+          standard: "Monthly subscription",
+          premium: "Monthly subscription",
         },
       },
     ],
@@ -277,6 +257,11 @@ export function getUpgradeTiers(currentTier: ScanTier): TierConfig[] {
   return [];
 }
 
+/** True when a subscription at `have` includes everything a `want` scan unlocks. */
+export function tierCovers(have: ScanTier, want: ScanTier): boolean {
+  return SCAN_TIERS.findIndex((t) => t.id === have) >= SCAN_TIERS.findIndex((t) => t.id === want);
+}
+
 export function isScanUnlocked(scan: { tier: ScanTier; paid: boolean }): boolean {
   return scan.tier === "free" || scan.paid;
 }
@@ -295,9 +280,9 @@ export function getUnlockCtaLabel(tier: ScanTier): string {
 export function getUnlockBody(tier: ScanTier, target: string): string {
   const scans = getScansPerPeriod(tier);
   if (tier === "standard") {
-    return `Counts and titles above are from this scan of ${target}. Continuous unlocks every critical and important finding in this report with evidence and what to fix, adds dark web monitoring, and rescans this target up to ${scans} times a month so you can confirm fixes landed. You can buy up to ${MAX_EXTRA_SCANS} additional scans if those run out.`;
+    return `Counts and titles above are from this scan of ${target}. Continuous unlocks every critical and important finding in this report with evidence and what to fix, adds a credential-exposure section, and includes up to ${scans} scans a month so you can retest after fixes. You can buy up to ${MAX_EXTRA_SCANS} additional scans if those run out.`;
   }
-  return `Counts and titles above are from this scan of ${target}. Full Surface unlocks every finding in this report down to low severity with step-by-step fixes, adds subdomain discovery and testing plus dark web monitoring, and rescans this target up to ${scans} times a month so you can confirm fixes landed. You can buy up to ${MAX_EXTRA_SCANS} additional scans if those run out.`;
+  return `Counts and titles above are from this scan of ${target}. Full Surface unlocks every finding in this report down to low severity with step-by-step fixes, adds a subdomain inventory plus a credential-exposure section, and includes up to ${scans} scans a month so you can retest after fixes. You can buy up to ${MAX_EXTRA_SCANS} additional scans if those run out.`;
 }
 
 export function includesSubdomainDiscovery(tier: ScanTier): boolean {

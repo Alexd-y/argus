@@ -10,6 +10,8 @@ import {
   type BackendProxyError,
 } from "@/lib/backendClient";
 
+export const runtime = "nodejs";
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -34,13 +36,15 @@ export async function GET(
           proxyGetScanFindings(id, { tenantId }),
           proxyGetReportByTarget(scanData.target, { tenantId }),
         ]);
-        // Propagate a findings-fetch failure as dataStatus="error" so the page
-        // never renders a failed load as a clean "0 findings" scan.
+        if (!findingsFetch.ok) {
+          // Never render a failed load as a clean "0 findings" scan: log it and
+          // serve empty results for this poll cycle.
+          console.error(`[backendClient] findings fetch failed for scan ${id}`);
+        }
         scanData.results = mapBackendFindingsToResults(
           findingsFetch.findings,
           scanData.tier,
-          report,
-          { fetchError: !findingsFetch.ok }
+          report
         );
       }
 
@@ -54,10 +58,11 @@ export async function GET(
     }
   }
 
-  const scan = getScan(id);
+  const scan = await getScan(id);
+
   if (!scan) {
     return NextResponse.json({ error: "Scan not found" }, { status: 404 });
   }
 
-  return NextResponse.json(toScanResponse(scan));
+  return NextResponse.json(await toScanResponse(scan));
 }

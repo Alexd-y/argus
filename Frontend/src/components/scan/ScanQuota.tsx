@@ -10,9 +10,12 @@ import { formatReportDayAndMonth } from "@/lib/report-date";
 interface ScanQuotaSectionProps {
   scan: ScanData;
   sample?: boolean;
+  /** Drives the simulated retest on the sample report instead of creating a real scan. */
+  onSampleRetest?: () => void;
+  sampleRetesting?: boolean;
 }
 
-function QuotaPips({ quota }: { quota: ScanQuota }) {
+export function QuotaPips({ quota }: { quota: ScanQuota }) {
   return (
     <div className="flex gap-1">
       {quotaSlots(quota).map((slot) => {
@@ -33,15 +36,23 @@ function QuotaPips({ quota }: { quota: ScanQuota }) {
   );
 }
 
-export function ScanQuotaTile({ scan, sample = false }: ScanQuotaSectionProps) {
+export function ScanQuotaTile({
+  scan,
+  sample = false,
+  onSampleRetest,
+  sampleRetesting = false,
+}: ScanQuotaSectionProps) {
   const router = useRouter();
   const quota = scan.quota;
   const [retesting, setRetesting] = useState(false);
   const [buying, setBuying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [openingPortal, setOpeningPortal] = useState(false);
 
   if (!quota) return null;
+
+  const active = quota.subscriptionStatus === "active";
 
   const remaining = quotaExceeded ? 0 : quota.remaining;
   const used = quotaExceeded ? quota.capacity : quota.used;
@@ -50,12 +61,14 @@ export function ScanQuotaTile({ scan, sample = false }: ScanQuotaSectionProps) {
     ...quota,
     remaining,
     used,
-    canRetest: remaining > 0,
-    canBuyExtra: remaining === 0 && !extraAtCap,
+    canRetest: active && remaining > 0,
+    canBuyExtra: active && remaining === 0 && !extraAtCap,
   };
-  const canRetest = !sample && remaining > 0;
+  const canRetest = (sample ? Boolean(onSampleRetest) : true) && active && remaining > 0;
   const canBuyExtra = !sample && displayQuota.canBuyExtra;
-  const atExtraCap = !sample && remaining === 0 && extraAtCap;
+  const atExtraCap = !sample && active && remaining === 0 && extraAtCap;
+  const canManageBilling = !sample && quota.canManageBilling;
+  const retestPending = sample ? sampleRetesting : retesting;
 
   const handleRetest = async () => {
     setRetesting(true);
@@ -74,6 +87,10 @@ export function ScanQuotaTile({ scan, sample = false }: ScanQuotaSectionProps) {
         }),
       });
       const data = await res.json();
+      if (data.code === "SUBSCRIPTION_INACTIVE") {
+        setError(data.error || "Your subscription is not active. Update billing to retest.");
+        return;
+      }
       if (data.code === "QUOTA_EXCEEDED") {
         setQuotaExceeded(true);
         setError(
@@ -117,6 +134,28 @@ export function ScanQuotaTile({ scan, sample = false }: ScanQuotaSectionProps) {
     }
   };
 
+  const handleManageBilling = async () => {
+    setOpeningPortal(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/billing/portal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scanId: scan.id }),
+      });
+      const data = await res.json();
+      if (!res.ok || typeof data.url !== "string") {
+        setError(data.error || "Could not open billing settings");
+        return;
+      }
+      window.location.assign(data.url);
+    } catch {
+      setError("Could not reach billing. Try again.");
+    } finally {
+      setOpeningPortal(false);
+    }
+  };
+
   return (
     <div className="bg-neutral-900 px-4 py-3.5">
       <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-2">Scans this period</div>
@@ -128,18 +167,18 @@ export function ScanQuotaTile({ scan, sample = false }: ScanQuotaSectionProps) {
         {canRetest ? (
           <button
             type="button"
-            onClick={handleRetest}
-            disabled={retesting}
-            className="flex-shrink-0 cursor-pointer bg-[#A655F7] px-2.5 py-1 text-white text-[11px] font-medium hover:bg-[#b875f8] rounded-sm disabled:opacity-60"
+            onClick={sample ? onSampleRetest : handleRetest}
+            disabled={retestPending}
+            className="flex-shrink-0 cursor-pointer bg-brand-fill px-2.5 py-1 text-white text-[11px] font-medium hover:bg-brand-fill-hover rounded-sm disabled:opacity-60"
           >
-            {retesting ? "Starting..." : "Retest"}
+            {retestPending ? (sample ? "Retesting..." : "Starting...") : "Retest"}
           </button>
         ) : canBuyExtra ? (
           <button
             type="button"
             onClick={handleBuyExtra}
             disabled={buying}
-            className="flex-shrink-0 cursor-pointer bg-[#A655F7] px-2.5 py-1 text-white text-[11px] font-medium hover:bg-[#b875f8] rounded-sm disabled:opacity-60"
+            className="flex-shrink-0 cursor-pointer bg-brand-fill px-2.5 py-1 text-white text-[11px] font-medium hover:bg-brand-fill-hover rounded-sm disabled:opacity-60"
           >
             {buying ? "Redirecting..." : getExtraScanCtaLabel(scan.tier, quota.extra)}
           </button>
@@ -158,6 +197,23 @@ export function ScanQuotaTile({ scan, sample = false }: ScanQuotaSectionProps) {
             : `Up to ${quota.extraCap} additional`}
         {` · resets ${formatReportDayAndMonth(quota.periodEnd)}`}
       </p>
+      {!active ? (
+        <p className="text-[11px] text-amber-400 mt-2">
+          {quota.subscriptionStatus === "canceled"
+            ? "Subscription canceled. This report stays available; retests are paused."
+            : "Payment issue on your subscription. Retests are paused until billing is updated."}
+        </p>
+      ) : null}
+      {canManageBilling ? (
+        <button
+          type="button"
+          onClick={handleManageBilling}
+          disabled={openingPortal}
+          className="mt-2 cursor-pointer text-[11px] text-brand-text hover:text-[#b875f8] underline disabled:opacity-60"
+        >
+          {openingPortal ? "Opening billing..." : "Manage billing"}
+        </button>
+      ) : null}
       {error ? <p className="text-[11px] text-red-400 mt-2">{error}</p> : null}
     </div>
   );

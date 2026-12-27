@@ -1,14 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
-import { addBonusCredits, attachSubscriptionId, resetPeriodBySubscriptionId } from "@/lib/scan-quota";
+import { addBonusCredits, resetPeriodBySubscriptionId, setSubscriptionStatus } from "@/lib/entitlements";
+import type { SubscriptionStatus } from "@/lib/scan-quota";
 import { getStripe } from "@/lib/stripe";
-import { getScan, markScanPaid } from "@/lib/scans";
+import { billingRefsFromSession, isCheckoutSettled, subscriptionIdFromInvoice } from "@/lib/stripe-refs";
+import { getStoredScan, markScanPaid } from "@/lib/scans";
 
 export const runtime = "nodejs";
 
-function subscriptionIdFrom(session: Stripe.Checkout.Session): string | null {
-  if (!session.subscription) return null;
-  return typeof session.subscription === "string" ? session.subscription : session.subscription.id;
+function statusFromStripe(status: Stripe.Subscription.Status): SubscriptionStatus {
+  if (status === "active" || status === "trialing") return "active";
+  if (status === "canceled" || status === "incomplete_expired") return "canceled";
+  return "past_due";
 }
 
 export async function POST(req: NextRequest) {
@@ -33,42 +36,48 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }
 
-  if (event.type === "checkout.session.completed") {
-    const session = event.data.object as Stripe.Checkout.Session;
-    const scanId = session.metadata?.scanId;
-    const kind = session.metadata?.kind;
-    const paid = session.payment_status === "paid";
-
-    if (scanId && paid) {
-      const scan = getScan(scanId);
-      if (kind === "extra_scan") {
-        if (scan) {
-          addBonusCredits(scan, 1, session.id);
+  try {
+    switch (event.type) {
+      case "checkout.session.completed": {
+        const session = event.data.object;
+        const scanId = session.metadata?.scanId;
+        if (!scanId || !isCheckoutSettled(session)) break;
+        if (session.metadata?.kind === "extra_scan") {
+          const scan = await getStoredScan(scanId);
+          if (scan) await addBonusCredits(scan, 1, session.id);
+        } else {
+          await markScanPaid(scanId, billingRefsFromSession(session));
         }
-      } else {
-        const subscriptionId = subscriptionIdFrom(session);
-        markScanPaid(scanId, subscriptionId);
-        if (scan && subscriptionId) {
-          attachSubscriptionId(scan.email, scan.target, subscriptionId);
+        break;
+      }
+      case "invoice.paid": {
+        const invoice = event.data.object;
+        const subscriptionId = subscriptionIdFromInvoice(invoice);
+        if (subscriptionId && invoice.billing_reason === "subscription_cycle") {
+          await resetPeriodBySubscriptionId(subscriptionId);
+        } else if (subscriptionId) {
+          await setSubscriptionStatus(subscriptionId, "active");
         }
+        break;
+      }
+      case "invoice.payment_failed": {
+        const subscriptionId = subscriptionIdFromInvoice(event.data.object);
+        if (subscriptionId) await setSubscriptionStatus(subscriptionId, "past_due");
+        break;
+      }
+      case "customer.subscription.updated": {
+        const subscription = event.data.object;
+        await setSubscriptionStatus(subscription.id, statusFromStripe(subscription.status));
+        break;
+      }
+      case "customer.subscription.deleted": {
+        await setSubscriptionStatus(event.data.object.id, "canceled");
+        break;
       }
     }
-  }
-
-  if (event.type === "invoice.paid") {
-    const invoice = event.data.object as Stripe.Invoice;
-    const billingReason = invoice.billing_reason;
-    const subscription = invoice.parent?.subscription_details?.subscription;
-    const subscriptionId =
-      typeof subscription === "string"
-        ? subscription
-        : subscription && typeof subscription === "object"
-          ? subscription.id
-          : null;
-
-    if (billingReason === "subscription_cycle" && subscriptionId) {
-      resetPeriodBySubscriptionId(subscriptionId);
-    }
+  } catch (error) {
+    console.error(`[ragnarok] Webhook ${event.type} failed:`, error);
+    return NextResponse.json({ error: "Webhook handler failed" }, { status: 500 });
   }
 
   return NextResponse.json({ received: true });

@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isPaidTier } from "@/lib/scan-tiers";
-import { getScanQuota } from "@/lib/scan-quota";
-import { getScan } from "@/lib/scans";
+import { getTierConfig, isPaidTier } from "@/lib/scan-tiers";
+import { getScanQuota } from "@/lib/entitlements";
+import { getStoredScan } from "@/lib/scans";
+import { findCoveringSubscription } from "@/lib/subscription-confirmation";
 import { getStripe, resolveStripePriceId, missingCatalogMessage, getBaseUrl } from "@/lib/stripe";
+
+export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
   try {
@@ -13,7 +16,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Scan ID is required" }, { status: 400 });
     }
 
-    const scan = getScan(scanId);
+    const scan = await getStoredScan(scanId);
     if (!scan) {
       return NextResponse.json({ error: "Scan not found" }, { status: 404 });
     }
@@ -30,7 +33,14 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Subscribe before buying extra scans" }, { status: 400 });
       }
 
-      const quota = getScanQuota(scan);
+      const quota = await getScanQuota(scan);
+      if (quota && quota.subscriptionStatus !== "active") {
+        return NextResponse.json(
+          { error: "Your subscription is not active. Update billing before buying extra scans.", quota },
+          { status: 400 }
+        );
+      }
+
       if (quota && quota.remaining > 0) {
         return NextResponse.json(
           { error: "You still have scans remaining this month", quota },
@@ -83,6 +93,17 @@ export async function POST(req: NextRequest) {
 
     if (scan.status !== "complete") {
       return NextResponse.json({ error: "Scan must be complete before unlocking" }, { status: 400 });
+    }
+
+    const subscription = await findCoveringSubscription(scan.email, scan.target, scan.tier);
+    if (subscription) {
+      return NextResponse.json(
+        {
+          error: `${scan.target} is already on a ${getTierConfig(subscription.tier).name} plan for ${scan.email}. Start a new scan and confirm with the emailed code, or retest from your latest report.`,
+          code: "ALREADY_SUBSCRIBED",
+        },
+        { status: 409 }
+      );
     }
 
     const priceId = await resolveStripePriceId(scan.tier);

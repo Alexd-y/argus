@@ -5,6 +5,8 @@ import { Collapse } from "@/components/Collapse";
 import type { ScanTier } from "@/lib/scan-tiers";
 import { getTierConfig } from "@/lib/scan-tiers";
 import type { CheckPriority, CheckStatus, Finding, FindingProbe } from "@/lib/scan-results";
+import type { ActiveFindingChange } from "@/lib/scan-diff";
+import { CHANGE_LABEL, CHANGE_PILL } from "@/components/scan/ScanChangesList";
 
 const STATUS_BAR: Record<CheckStatus, string> = {
   fail: "border-red-500/40 bg-red-500/10 text-red-300",
@@ -19,11 +21,10 @@ const PRIORITY_PILL: Record<CheckPriority, string> = {
   optional: "border-neutral-700 text-neutral-400 bg-neutral-900",
 };
 
-const FRAMEWORK_LABELS: Record<string, string> = {
-  iso27001: "ISO 27001",
-  soc2: "SOC 2",
-  pci_dss: "PCI DSS",
-  gdpr: "GDPR",
+const CHANGE_ACCENT: Record<ActiveFindingChange, string> = {
+  fixed: "border-l-emerald-500/60",
+  regression: "border-l-red-500/60",
+  worsened: "border-l-amber-500/60",
 };
 
 function ProbeField({
@@ -55,7 +56,7 @@ function FindingProbeCard({ probe }: { probe: FindingProbe }) {
       <div className="text-[10px] uppercase tracking-wider text-neutral-500">Scanner output</div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
         <ProbeField label="Port">
-          <span className="text-[#A655F7] font-medium">{probe.port}</span>
+          <span className="text-brand-text font-medium">{probe.port}</span>
         </ProbeField>
         <ProbeField label="Template Path">
           <ProbeWell>{probe.templatePath}</ProbeWell>
@@ -108,14 +109,19 @@ interface FindingDossierProps {
   locked: boolean;
   tier: ScanTier;
   onToggle: () => void;
+  change?: ActiveFindingChange;
 }
 
-export function FindingDossier({ finding, open, locked, tier, onToggle }: FindingDossierProps) {
+export function FindingDossier({ finding, open, locked, tier, onToggle, change }: FindingDossierProps) {
   const access = locked ? "title" : finding.access;
   const showWriteup = !locked && (access === "basic" || access === "full");
 
   return (
-    <div className="border border-neutral-800 bg-neutral-900 rounded-sm overflow-hidden">
+    <div
+      className={`border border-neutral-800 bg-neutral-900 rounded-sm overflow-hidden ${
+        change ? `border-l-2 ${CHANGE_ACCENT[change]}` : ""
+      }`}
+    >
       <button
         type="button"
         aria-expanded={open}
@@ -134,13 +140,15 @@ export function FindingDossier({ finding, open, locked, tier, onToggle }: Findin
         >
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
         </svg>
-        <span
-          className="text-[11px] text-neutral-500 font-mono flex-shrink-0 pt-0.5"
-          title={finding.id}
-        >
-          {finding.id.slice(0, 8)}
-        </span>
+        <span className="text-[11px] text-neutral-500 font-mono flex-shrink-0 pt-0.5">{finding.id}</span>
         <span className="text-sm text-white min-w-0 flex-1">{finding.name}</span>
+        {change && (
+          <span
+            className={`text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded-sm border flex-shrink-0 ${CHANGE_PILL[change]}`}
+          >
+            {CHANGE_LABEL[change]}
+          </span>
+        )}
         <span
           className={`text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded-sm border flex-shrink-0 ${PRIORITY_PILL[finding.priority]}`}
         >
@@ -181,24 +189,6 @@ export function FindingDossier({ finding, open, locked, tier, onToggle }: Findin
               </div>
               <p className="text-xs text-neutral-300 leading-relaxed whitespace-pre-wrap">{finding.remediation}</p>
             </div>
-            {finding.compliance && finding.compliance.length > 0 && (
-              <div>
-                <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1">
-                  Compliance mapping
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {finding.compliance.map((c) => (
-                    <span
-                      key={`${c.framework}-${c.controlId}`}
-                      title={c.controlName}
-                      className="text-[10px] text-neutral-300 border border-neutral-700 bg-neutral-950 rounded-sm px-1.5 py-0.5"
-                    >
-                      {FRAMEWORK_LABELS[c.framework] ?? c.framework} {c.controlId}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
           </>
         ) : null}
       </Collapse>

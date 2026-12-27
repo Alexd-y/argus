@@ -6,7 +6,8 @@ import {
 } from "@/lib/verification-store";
 import { isIpAddress, isVerificationToken } from "@/lib/domain-verification";
 import { verifyOwnershipToken } from "@/lib/verify-ownership";
-import { isValidEmail } from "@/lib/validation";
+import { isValidEmail, validateTarget } from "@/lib/validation";
+import { LIMITS, clientIp, rateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -18,16 +19,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Verification ID is required" }, { status: 400 });
     }
 
-    let record = getVerification(verificationId);
+    const limited = await rateLimit(
+      `verify:ip:${clientIp(req)}`,
+      LIMITS.verificationPerIp.limit,
+      LIMITS.verificationPerIp.windowMs
+    );
+    if (limited) return limited;
+
+    let record = await getVerification(verificationId);
 
     if (
       !record &&
       typeof target === "string" &&
+      validateTarget(target.trim()).valid &&
       typeof email === "string" &&
       isValidEmail(email) &&
       isVerificationToken(String(token ?? ""))
     ) {
-      record = createVerification(target, email, { id: verificationId, token });
+      record = await createVerification(target, email, { id: verificationId, token });
     }
 
     if (!record) {
@@ -56,7 +65,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      markVerificationVerified(record.id);
+      await markVerificationVerified(record.id);
       return NextResponse.json({
         verified: true,
         verificationId: record.id,

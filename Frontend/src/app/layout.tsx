@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { SITE_URL } from "@/lib/landing-content";
+import { SITE_DESCRIPTION, SITE_NAME } from "@/lib/seo";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -13,9 +15,23 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: "Ragnarøk | Svalbard Security",
-  description:
-    "Automated external scanning for the domain you own. Prove ownership, see findings in minutes, and subscribe only when you want them unlocked and rescanned. Svalbard's team can fix them for you.",
+  description: SITE_DESCRIPTION,
+  applicationName: "Ragnarøk",
+  openGraph: {
+    type: "website",
+    siteName: SITE_NAME,
+    title: "Ragnarøk — Online website pentest",
+    description: SITE_DESCRIPTION,
+    url: "/",
+    locale: "en_CA",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Ragnarøk — Online website pentest",
+    description: SITE_DESCRIPTION,
+  },
   icons: {
     icon: [
       { url: "/favicon/favicon.ico", sizes: "any" },

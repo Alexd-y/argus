@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import type { ScanData } from "@/lib/scan-types";
+import { ButtonLink } from "@/components/ui/Button";
 import { getTierConfig } from "@/lib/scan-tiers";
 import { SCAN_STAGES } from "@/lib/scan-tiers";
 
@@ -25,6 +25,12 @@ function formatElapsed(createdAt: string): string {
   return `${seconds}s`;
 }
 
+function typicalRuntime(tier: ScanData["tier"]): string {
+  if (tier === "premium") return "Most Full Surface scans finish within a couple of minutes.";
+  if (tier === "standard") return "Most Continuous scans finish within a couple of minutes.";
+  return "Most Overview scans finish within a couple of minutes.";
+}
+
 export function ScanRunning({ scan, scanUrl }: ScanRunningProps) {
   const tier = getTierConfig(scan.tier);
 
@@ -42,10 +48,10 @@ export function ScanRunning({ scan, scanUrl }: ScanRunningProps) {
           Tier: <span className="text-neutral-300">{tier.name}</span>
         </p>
         <p className="text-xs text-neutral-500">
-          Report will be sent to: <span className="text-neutral-300">{scan.email}</span>
+          Contact email on file: <span className="text-neutral-300">{scan.email}</span>
         </p>
         {scan.darkWebMonitoring && (
-          <p className="text-xs text-[#E3CAFE] mt-1">Dark Web Monitoring enabled</p>
+          <p className="text-xs text-[#E3CAFE] mt-1">Credential exposure section enabled</p>
         )}
       </div>
 
@@ -57,11 +63,12 @@ export function ScanRunning({ scan, scanUrl }: ScanRunningProps) {
           <div className="flex-1 text-xs space-y-1.5">
             <p className="text-blue-300">You can safely close this page.</p>
             <p className="text-neutral-400">
-              We&apos;ll email you at <span className="text-white">{scan.email}</span> when the scan completes.
+              {typicalRuntime(scan.tier)} Keep this link — the report appears here when the scan finishes.
+              {scan.emailNotifications ? ` We'll also email ${scan.email} a link.` : " Email delivery is not enabled."}
             </p>
             <p className="text-neutral-400">
               Return anytime at:{" "}
-              <a href={scanUrl} className="text-[#A655F7] hover:text-[#b875f8] underline break-all">
+              <a href={scanUrl} className="text-brand-text hover:text-[#b875f8] underline break-all">
                 {scanUrl}
               </a>
             </p>
@@ -80,7 +87,7 @@ export function ScanRunning({ scan, scanUrl }: ScanRunningProps) {
             style={{ width: `${scan.progress}%` }}
           />
         </div>
-        <p className="text-[11px] text-neutral-600 mt-2 text-right">
+        <p className="text-[11px] text-neutral-600 mt-2 text-right" suppressHydrationWarning>
           Elapsed: {formatElapsed(scan.createdAt)}
         </p>
       </div>
@@ -121,14 +128,11 @@ export function ScanRunning({ scan, scanUrl }: ScanRunningProps) {
         })}
       </div>
 
-      <Link
-        href="/"
-        className="block w-full text-center cursor-pointer bg-[#A655F7] px-4 py-2.5 text-white font-medium hover:bg-[#b875f8] rounded-sm glitch-hover text-sm"
-      >
+      <ButtonLink href="/start" variant="secondary" className="w-full">
         Start another scan
-      </Link>
+      </ButtonLink>
       <p className="text-[11px] text-neutral-600 text-center">
-        This scan keeps running in the background. We&apos;ll still email you when it finishes.
+        This scan keeps running in the background. Use the link above to return to the report.
       </p>
     </div>
   );

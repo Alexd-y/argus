@@ -1,22 +1,24 @@
 import { normalizeHostname } from "./domain-verification";
 import type { ScanTier } from "./scan-tiers";
-import type { CheckPriority, CheckStatus, Finding, FindingProbe, ScanResults } from "./scan-results";
+import type {
+  CheckPriority,
+  CheckStatus,
+  CredentialLeak,
+  Finding,
+  FindingProbe,
+  FindingSeverity,
+  LeakSeed,
+  ScanResults,
+} from "./scan-results";
 import {
   apexHostname,
-  backendSeverityToBand,
   censusFromFindings,
   midgardWriteupId,
   sampleSubdomainsFor,
   subdomainsForTier,
+  withLeakAccess,
   withTierAccess,
 } from "./scan-results";
-
-export const LIVE_FINDINGS_HOST = "alleksy.com";
-export const LIVE_FINDINGS_URL =
-  "https://raw.githubusercontent.com/swe/jsoncsvdata/refs/heads/master/ragnarok_findings_demo.json";
-
-const FETCH_TIMEOUT_MS = 15_000;
-const CACHE_TTL_MS = 60_000;
 
 const SEVERITY_RANK: Record<string, number> = {
   critical: 0,
@@ -87,22 +89,60 @@ export interface CanonicalFinding {
   };
 }
 
-export interface DemoFindingsPayload {
-  agent?: { name?: string; schemaVersion?: string; assessmentType?: string };
-  summary?: {
-    total?: number;
-    bySeverity?: Record<string, number>;
-  };
-  frameworks?: { id?: string; name?: string }[];
-  findings: CanonicalFinding[];
+export interface DemoSubdomainHost {
+  hostname: string;
+  ipAddress?: string | null;
+  source?: string | null;
 }
 
-const globalForFindings = globalThis as unknown as {
-  liveFindingsCache?: { fetchedAt: number; payload: DemoFindingsPayload };
-};
+export interface DemoDarkWebExposure {
+  id: string;
+  identity: string;
+  identityKind: "email" | "username";
+  source: string;
+  breachedAt: string;
+  exposed: string[];
+  secretKind: "plaintext" | "hash";
+  algorithm: string | null;
+  secret: string;
+}
 
-export function isLiveFindingsTarget(target: string): boolean {
-  return normalizeHostname(target) === LIVE_FINDINGS_HOST;
+export interface DemoFindingsPayload {
+  agent?: { name?: string; schemaVersion?: string; assessmentType?: string };
+  /** Roll-up counts for the assessment. Kept in schema so UIs can trust totals without re-scanning findings. */
+  summary?: {
+    total?: number;
+    open?: number;
+    bySeverity?: Record<string, number>;
+    sourceDerived?: number;
+    syntheticDemo?: number;
+    subdomainsDiscovered?: number;
+    darkWebExposures?: number;
+    assessmentBasis?: string;
+    note?: string;
+  };
+  frameworks?: { id?: string; name?: string; type?: string; mappingBasis?: string }[];
+  /** Discovered hosts under the assessed apex. Optional; omitted when subdomain discovery was not run. */
+  subdomains?: {
+    target?: string;
+    discovered?: number;
+    method?: string[];
+    hosts?: DemoSubdomainHost[];
+  };
+  /** Dark-web credential monitoring results. Optional; omitted when monitoring was not enabled. */
+  darkWeb?: {
+    monitored?: boolean;
+    query?: string;
+    exposuresFound?: boolean;
+    summary?: {
+      accounts?: number;
+      sources?: number;
+      plaintext?: number;
+      hashed?: number;
+    };
+    exposures?: DemoDarkWebExposure[];
+  };
+  findings: CanonicalFinding[];
 }
 
 function isCanonicalFinding(value: unknown): value is CanonicalFinding {
@@ -117,33 +157,13 @@ function isCanonicalFinding(value: unknown): value is CanonicalFinding {
   );
 }
 
-function isDemoPayload(value: unknown): value is DemoFindingsPayload {
-  return !!value && typeof value === "object" && Array.isArray((value as DemoFindingsPayload).findings);
-}
-
-export async function fetchDemoFindings(): Promise<DemoFindingsPayload> {
-  const cached = globalForFindings.liveFindingsCache;
-  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-    return cached.payload;
-  }
-
-  const response = await fetch(LIVE_FINDINGS_URL, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    headers: { Accept: "application/json" },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Findings API returned ${response.status}`);
-  }
-
-  const payload: unknown = await response.json();
-  if (!isDemoPayload(payload) || !payload.findings.every(isCanonicalFinding)) {
-    throw new Error("Findings API returned an unexpected payload");
-  }
-
-  globalForFindings.liveFindingsCache = { fetchedAt: Date.now(), payload };
-  return payload;
+export function isFindingsPayload(value: unknown): value is DemoFindingsPayload {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    Array.isArray((value as DemoFindingsPayload).findings) &&
+    (value as DemoFindingsPayload).findings.every(isCanonicalFinding)
+  );
 }
 
 function findingHost(finding: CanonicalFinding): string {
@@ -151,12 +171,19 @@ function findingHost(finding: CanonicalFinding): string {
 }
 
 function scopeFindings(findings: CanonicalFinding[], targetHost: string): CanonicalFinding[] {
-  const matching = findings.filter((item) => {
+  return findings.filter((item) => {
     const host = findingHost(item);
     return !host || host === targetHost || host.endsWith(`.${targetHost}`);
   });
-  if (matching.length > 0) return matching;
-  return findings;
+}
+
+/** True when the artifact contains at least one finding for the target or its subdomains. */
+export function payloadCoversTarget(payload: DemoFindingsPayload, target: string): boolean {
+  const host = normalizeHostname(target);
+  return payload.findings.some((item) => {
+    const findingTarget = findingHost(item);
+    return findingTarget === host || findingTarget.endsWith(`.${host}`);
+  });
 }
 
 function titleCaseCategory(category: string | null | undefined): string {
@@ -215,6 +242,21 @@ function owaspLabel(item: unknown): string | null {
     if (id) return id;
   }
   return null;
+}
+
+function owaspIdsFromClassification(finding: CanonicalFinding): string[] {
+  const ids = new Set<string>();
+  for (const item of finding.classification?.owasp ?? []) {
+    if (typeof item === "string" && item.trim()) {
+      ids.add(item.trim());
+      continue;
+    }
+    if (item && typeof item === "object" && "id" in item) {
+      const id = (item as { id: unknown }).id;
+      if (typeof id === "string" && id.trim()) ids.add(id.trim());
+    }
+  }
+  return [...ids];
 }
 
 function frameworkLines(mappings: Record<string, FrameworkMapping[]> | undefined): string[] {
@@ -314,8 +356,8 @@ function probeFromCanonical(finding: CanonicalFinding): FindingProbe | undefined
   };
 }
 
-function mapCanonicalToFindings(findings: CanonicalFinding[]): Finding[] {
-  const scoped = scopeFindings(findings, LIVE_FINDINGS_HOST);
+function mapCanonicalToFindings(findings: CanonicalFinding[], targetHost: string): Finding[] {
+  const scoped = scopeFindings(findings, targetHost);
   const titleCounts = new Map<string, number>();
   for (const item of scoped) {
     titleCounts.set(item.ragnarok.title, (titleCounts.get(item.ragnarok.title) ?? 0) + 1);
@@ -348,6 +390,8 @@ function mapCanonicalToFindings(findings: CanonicalFinding[]): Finding[] {
       })
       .forEach((item, index) => {
         const description = item.ragnarok.description?.trim() || item.ragnarok.title;
+        const summary = item.ragnarok.summary?.trim();
+        const severity = item.ragnarok.severity as FindingSeverity;
         mapped.push({
           id: `${groupId}.${index + 1}`,
           groupId,
@@ -355,8 +399,8 @@ function mapCanonicalToFindings(findings: CanonicalFinding[]): Finding[] {
           name: displayName(item, titleCounts.get(item.ragnarok.title) ?? 1),
           status: statusFromCanonical(item),
           priority: priorityFromSeverity(item.ragnarok.severity),
-          severity: backendSeverityToBand(item.ragnarok.severity),
-          headline: description,
+          severity,
+          headline: summary || description,
           explanation: explanationText(item),
           evidence: evidenceText(item),
           remediation: remediationText(item),
@@ -364,7 +408,7 @@ function mapCanonicalToFindings(findings: CanonicalFinding[]): Finding[] {
           access: "full",
           probe: probeFromCanonical(item),
           riskScore: item.ragnarok.riskScore ?? null,
-          adversarialScore: item.ragnarok.riskScore ?? null,
+          owaspIds: owaspIdsFromClassification(item),
         });
       });
   });
@@ -381,12 +425,54 @@ function technologiesFromPayload(payload: DemoFindingsPayload, isFree: boolean):
 }
 
 function rewriteDemoLabels(value: string, target: string): string {
-  return value.replaceAll("example.com", target);
+  return value.replaceAll("heimdall.demo", target).replaceAll("example.com", target);
+}
+
+function leaksFromPayload(payload: DemoFindingsPayload, tier: ScanTier): CredentialLeak[] {
+  const exposures = payload.darkWeb?.exposures;
+  if (!exposures?.length) return [];
+
+  const seeds: LeakSeed[] = exposures.map((item) => ({
+    id: item.id,
+    identity: item.identity,
+    identityKind: item.identityKind,
+    source: item.source,
+    breachedAt: item.breachedAt,
+    exposed: item.exposed,
+    secretKind: item.secretKind,
+    algorithm: item.algorithm,
+    secret: item.secret,
+  }));
+
+  return withLeakAccess(seeds, tier);
+}
+
+function subdomainsFromPayload(
+  payload: DemoFindingsPayload,
+  tier: ScanTier,
+  target: string,
+  hostHints: string[]
+): string[] | null {
+  if (tier !== "premium") return null;
+
+  const listed = (payload.subdomains?.hosts ?? [])
+    .map((item) => item.hostname)
+    .filter(Boolean);
+  if (listed.length) {
+    return listed.map((host) => rewriteDemoLabels(host, target)).sort((a, b) => a.localeCompare(b));
+  }
+
+  const discovered = subdomainsForTier(tier, hostHints, target);
+  if (discovered === null) return null;
+  if (discovered.length > 0) return discovered;
+
+  const demoHost = ["alleksy.com", "example.com", "heimdall.demo"].includes(apexHostname(target));
+  return demoHost ? sampleSubdomainsFor(target) : [];
 }
 
 function retargetFindings(findings: Finding[], target: string): Finding[] {
   const host = normalizeHostname(target);
-  if (!host || host === "example.com") return findings;
+  if (!host) return findings;
   return findings.map((item) => ({
     ...item,
     name: rewriteDemoLabels(item.name, host),
@@ -407,9 +493,9 @@ function retargetFindings(findings: Finding[], target: string): Finding[] {
 export function resultsFromCanonical(
   payload: DemoFindingsPayload,
   tier: ScanTier,
-  target = LIVE_FINDINGS_HOST
+  target: string
 ): ScanResults {
-  const all = mapCanonicalToFindings(payload.findings);
+  const all = mapCanonicalToFindings(payload.findings, normalizeHostname(target));
   if (all.length === 0) {
     throw new Error("Findings API returned no mappable findings");
   }
@@ -422,23 +508,15 @@ export function resultsFromCanonical(
     const hosts = [item.target?.hostname, item.target?.host, item.target?.url];
     return hosts.filter((value): value is string => Boolean(value));
   });
-  const discovered = subdomainsForTier(tier, hostHints, target);
-  const demoHost = ["alleksy.com", "example.com"].includes(apexHostname(target));
-  const subdomains =
-    discovered === null
-      ? null
-      : discovered.length > 0
-        ? discovered
-        : demoHost
-          ? sampleSubdomainsFor(target)
-          : [];
+  const subdomains = subdomainsFromPayload(payload, tier, target, hostHints);
+  const leaks = leaksFromPayload(payload, tier).map((leak) => ({
+    ...leak,
+    identity: rewriteDemoLabels(leak.identity, target),
+  }));
 
   return {
     ...census,
-    // Population-consistent info count (informational findings), NOT a fallback
-    // to the passed-checks count — a passed check is not an informational finding.
-    info: census.info,
-    dataStatus: "loaded",
+    info: all.filter((item) => item.severity === "info").length,
     technologies: technologiesFromPayload(payload, isFree),
     sslIssues: isFree
       ? null
@@ -447,8 +525,8 @@ export function resultsFromCanonical(
       ? null
       : failed.filter((item) => /header|web security/.test(item.group.toLowerCase())).length,
     subdomains,
-    leaksFound: false,
-    leaks: [],
+    leaksFound: leaks.length > 0 || Boolean(payload.darkWeb?.exposuresFound),
+    leaks,
     findings: retargetFindings(listed, target),
   };
 }

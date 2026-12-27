@@ -17,7 +17,7 @@ export function SubdomainsSection({
     return (
       <section id={anchor} className="scroll-mt-6 border border-neutral-800 bg-neutral-900 rounded-sm overflow-hidden">
         <div className="border-b border-neutral-800 bg-neutral-950 px-4 sm:px-6 py-3 sm:py-4">
-          <h2 className="text-base sm:text-lg text-white">Subdomain discovery</h2>
+          <h2 className="text-base sm:text-lg text-white">Subdomain inventory</h2>
           <p className="text-neutral-500 text-xs mt-1">
             Find related hosts under {target} and scan them with the same checks.
           </p>

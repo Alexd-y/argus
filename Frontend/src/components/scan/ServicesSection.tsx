@@ -5,7 +5,9 @@ interface ServicesSectionProps {
 }
 
 export function ServicesSection({ target, critical, important }: ServicesSectionProps) {
-  const supportHref = `https://svalbard.ca/support?target=${encodeURIComponent(target)}&critical=${critical}&important=${important}`;
+  const supportHref = `https://svalbard.ca/contact?intent=pentest&message=${encodeURIComponent(
+    `Remediation help for ${target}: ${critical} critical / ${important} important findings from Ragnarøk.`,
+  )}`;
 
   return (
     <div className="border border-neutral-800 bg-neutral-900 rounded-sm overflow-hidden">
@@ -29,7 +31,7 @@ export function ServicesSection({ target, critical, important }: ServicesSection
         <div className="text-center">
           <a
             href={supportHref}
-            className="inline-block bg-[#A655F7] text-white px-8 py-3 rounded text-sm font-medium hover:bg-[#b875f8] cursor-pointer"
+            className="inline-block bg-brand-fill text-white px-8 py-3 rounded text-sm font-medium hover:bg-brand-fill-hover cursor-pointer"
           >
             Talk to the Svalbard team
           </a>

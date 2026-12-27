@@ -13,10 +13,10 @@ export async function GET(
   const { id } = await params;
 
   // Real backend path: stream the server-rendered artifact from ARGUS. The
-  // in-memory getScan() store below only holds mock demo scans, so for a real
-  // backend scan it returns null and the request 404s with a JSON body — which
-  // the browser saves as "report.json" ("file not available"). Proxy the actual
-  // PDF instead (the backend handles auth, tier fallback and on-demand regen).
+  // db-backed getScan() below only holds demo scans, so for a real backend
+  // scan it 404s with a JSON body — which the browser saves as
+  // "report.json" ("file not available"). Proxy the actual PDF instead (the
+  // backend handles auth, tier fallback and on-demand regen).
   if (isBackendProxyEnabled()) {
     const { searchParams } = new URL(req.url);
     const format = searchParams.get("format") || "pdf";
@@ -38,8 +38,7 @@ export async function GET(
     );
   }
 
-  // Demo/offline fallback: build the PDF from the in-memory mock scan.
-  const scan = getScan(id);
+  const scan = await getScan(id);
 
   if (!scan) {
     return NextResponse.json({ error: "Scan not found" }, { status: 404 });

@@ -1,12 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { addBonusCredits, attachSubscriptionId } from "@/lib/scan-quota";
-import { getScan, markScanPaid, isScanUnlocked } from "@/lib/scans";
+import { addBonusCredits } from "@/lib/entitlements";
+import { getStoredScan, markScanPaid, isScanUnlocked } from "@/lib/scans";
 import { getStripe, getBaseUrl } from "@/lib/stripe";
+import { billingRefsFromSession, isCheckoutSettled } from "@/lib/stripe-refs";
 
-function subscriptionIdFrom(session: { subscription?: string | { id: string } | null }): string | null {
-  if (!session.subscription) return null;
-  return typeof session.subscription === "string" ? session.subscription : session.subscription.id;
-}
+export const runtime = "nodejs";
 
 export async function GET(req: NextRequest) {
   const sessionId = req.nextUrl.searchParams.get("session_id");
@@ -25,31 +23,23 @@ export async function GET(req: NextRequest) {
       return NextResponse.redirect(`${baseUrl}/?error=invalid_session`);
     }
 
-    const scan = getScan(scanId);
+    const scan = await getStoredScan(scanId);
     if (!scan) {
       return NextResponse.redirect(`${baseUrl}/?error=scan_not_found`);
     }
 
-    const paid = session.payment_status === "paid";
+    const paid = isCheckoutSettled(session);
 
     if (kind === "extra_scan") {
       if (paid) {
-        addBonusCredits(scan, 1, sessionId);
+        await addBonusCredits(scan, 1, sessionId);
       }
-      return NextResponse.redirect(`${baseUrl}/scan/${scanId}${paid ? "?credits=1" : ""}`);
+      return NextResponse.redirect(`${baseUrl}/scan/${scanId}${paid ? "?credits=1" : "?pending=true"}`);
     }
 
-    if (paid) {
-      const subscriptionId = subscriptionIdFrom(session);
-      markScanPaid(scanId, subscriptionId);
-      if (subscriptionId) {
-        attachSubscriptionId(scan.email, scan.target, subscriptionId);
-      }
-    }
-
-    const updated = getScan(scanId);
+    const updated = paid ? await markScanPaid(scanId, billingRefsFromSession(session)) : scan;
     const unlocked = updated ? isScanUnlocked(updated) && updated.tier !== "free" : false;
-    const query = unlocked ? "?unlocked=true" : "";
+    const query = unlocked ? "?unlocked=true" : "?pending=true";
 
     return NextResponse.redirect(`${baseUrl}/scan/${scanId}${query}`);
   } catch (error) {

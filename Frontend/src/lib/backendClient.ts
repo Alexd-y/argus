@@ -9,25 +9,69 @@
  * the server only.
  */
 
-import "server-only";
 import type { ScanTier } from "./scan-tiers";
-import type {
-  CheckPriority,
-  Finding,
-  FindingCompliance,
-  ScanBaseline,
-  ScanBaselineControl,
-  ScanResults,
-  ScanWstg,
-} from "./scan-results";
-import {
-  backendSeverityToBand,
-  censusFromFindings,
-  midgardWriteupId,
-  withTierAccess,
-} from "./scan-results";
+import type { CheckPriority, Finding, ScanResults } from "./scan-results";
+import { midgardWriteupId, withTierAccess } from "./scan-results";
 import type { ScanData, ScanStatus } from "./scan-types";
-import type { ScanProfile } from "./types";
+
+/** Canonical scan profile accepted by backend `POST /api/v1/scans`. */
+export type ScanProfile = "quick" | "light" | "deep";
+
+/**
+ * Canonical qualitative severity band — mirrors the backend ``SeverityBand``
+ * taxonomy. Kept strictly separate from {@link CheckPriority} (remediation
+ * ordering). ``informational`` and ``unknown`` are first-class bands and are
+ * never folded into ``low``.
+ */
+export type SeverityBand = "critical" | "high" | "medium" | "low" | "informational" | "unknown";
+
+/** Map a backend severity string to a canonical band (never coerced to ``low``). */
+function backendSeverityToBand(severity: unknown): SeverityBand {
+  switch (String(severity ?? "").toLowerCase()) {
+    case "critical":
+      return "critical";
+    case "high":
+      return "high";
+    case "medium":
+      return "medium";
+    case "low":
+      return "low";
+    case "info":
+    case "informational":
+    case "none":
+      return "informational";
+    default:
+      return "unknown";
+  }
+}
+
+/**
+ * Band-based severity census for mapped backend findings. Counts only failed
+ * checks (a passed check is not a finding); ``info`` folds the
+ * ``informational`` and ``unknown`` bands so the buckets always sum to
+ * ``totalFindings``.
+ */
+function censusFromBands(findings: Array<{ status: Finding["status"]; band: SeverityBand }>): {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+  passed: number;
+  totalFindings: number;
+} {
+  const failed = findings.filter((item) => item.status === "fail");
+  const inBand = (band: SeverityBand) => failed.filter((item) => item.band === band).length;
+  return {
+    critical: inBand("critical"),
+    high: inBand("high"),
+    medium: inBand("medium"),
+    low: inBand("low"),
+    info: inBand("informational") + inBand("unknown"),
+    passed: findings.filter((item) => item.status === "pass").length,
+    totalFindings: failed.length,
+  };
+}
 
 /** Ragnarök billing tier → canonical scan profile. */
 export function tierToScanProfile(tier: ScanTier): ScanProfile {
@@ -586,19 +630,6 @@ function groupLabelForFinding(bf: BackendFinding): string {
   return owaspGroupLabel(bf.owasp_category);
 }
 
-/** Map backend `compliance` (snake_case) into typed {@link FindingCompliance}. */
-function mapFindingCompliance(bf: BackendFinding): FindingCompliance[] | undefined {
-  if (!Array.isArray(bf.compliance) || bf.compliance.length === 0) return undefined;
-  const out = bf.compliance
-    .filter((c): c is NonNullable<typeof c> => Boolean(c) && Boolean(c.control_id || c.framework))
-    .map((c) => ({
-      framework: String(c.framework ?? ""),
-      controlId: String(c.control_id ?? ""),
-      controlName: String(c.control_name ?? ""),
-    }));
-  return out.length ? out : undefined;
-}
-
 /** Report summary subset the public scan page consumes (mirror of `ReportSummary`). */
 interface BackendReportSummary {
   critical?: number;
@@ -616,68 +647,6 @@ interface BackendReportSummary {
 interface BackendReport {
   summary?: BackendReportSummary;
   technologies?: unknown;
-  baseline?: unknown;
-  wstg?: unknown;
-}
-
-/** Map the backend `report.wstg` dict into the typed {@link ScanWstg}. */
-function mapWstg(raw: unknown): ScanWstg | null {
-  if (!raw || typeof raw !== "object") return null;
-  const w = raw as Record<string, unknown>;
-  const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-  // coverage_pct is null when undefined (zero denominator or integrity violation).
-  const coveragePct =
-    typeof w.coverage_pct === "number" && Number.isFinite(w.coverage_pct)
-      ? (w.coverage_pct as number)
-      : null;
-  const assessment = String(w.assessment_status ?? "");
-  return {
-    version: String(w.wstg_version ?? "4.2"),
-    coveragePct,
-    gatePassed: Boolean(w.gate_passed),
-    coverageGatePassed: Boolean(w.coverage_gate_passed),
-    evidenceIntegrityPassed: Boolean(w.evidence_integrity_passed),
-    assessmentStatus:
-      assessment === "complete" ||
-      assessment === "limited" ||
-      assessment === "incomplete" ||
-      assessment === "invalid"
-        ? assessment
-        : null,
-    counted: num(w.counted),
-    applicable: num(w.denominator ?? w.applicable),
-    catalogSize: num(w.catalog_total ?? w.catalog_size),
-  };
-}
-
-/** Map the backend `report.baseline` dict into the typed {@link ScanBaseline}. */
-function mapBaseline(raw: unknown): ScanBaseline | null {
-  if (!raw || typeof raw !== "object") return null;
-  const b = raw as Record<string, unknown>;
-  const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-  const controlsRaw = Array.isArray(b.controls) ? b.controls : [];
-  const controls: ScanBaselineControl[] = controlsRaw
-    .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === "object")
-    .map((c) => {
-      const status = c.status === "pass" || c.status === "fail" ? c.status : "not_assessed";
-      return {
-        id: String(c.id ?? ""),
-        title: String(c.title ?? c.id ?? ""),
-        category: String(c.category ?? ""),
-        executed: Boolean(c.executed),
-        passed: Boolean(c.passed),
-        status,
-      };
-    });
-  if (controls.length === 0) return null;
-  return {
-    total: num(b.total),
-    executed: num(b.executed),
-    passed: num(b.passed),
-    coverage: num(b.coverage),
-    passRate: num(b.pass_rate),
-    controls,
-  };
 }
 
 /** Backend severity → Ragnarök finding priority bucket. */
@@ -702,8 +671,7 @@ function severityToPriority(severity: unknown): CheckPriority {
 /**
  * Outcome of a findings fetch. ``ok:false`` means the request FAILED (network
  * error or non-2xx) — distinct from a successful fetch that returned an empty
- * list. The scan page uses this to render "couldn't load findings" instead of
- * a misleading clean "0 findings" (see {@link ScanResults.dataStatus}).
+ * list, so a failed load never masquerades as a clean "0 findings" scan.
  */
 export interface ScanFindingsFetch {
   ok: boolean;
@@ -852,8 +820,6 @@ export function emptyScanResults(): ScanResults {
     medium: 0,
     low: 0,
     info: 0,
-    unknown: 0,
-    dataStatus: "empty",
     passed: 0,
     technologies: [],
     sslIssues: null,
@@ -863,8 +829,6 @@ export function emptyScanResults(): ScanResults {
     leaks: [],
     findings: [],
     totalFindings: 0,
-    baseline: null,
-    wstg: null,
   };
 }
 
@@ -878,13 +842,10 @@ export function emptyScanResults(): ScanResults {
 export function mapBackendFindingsToResults(
   raw: BackendFinding[],
   tier: ScanTier,
-  report?: BackendReport | null,
-  opts?: { fetchError?: boolean }
+  report?: BackendReport | null
 ): ScanResults {
-  // A failed findings fetch must NOT masquerade as a clean empty scan: surface
-  // ``dataStatus="error"`` so the UI can distinguish "load failed" from "0 findings".
   if ((!Array.isArray(raw) || raw.length === 0) && !report) {
-    return { ...emptyScanResults(), dataStatus: opts?.fetchError ? "error" : "empty" };
+    return emptyScanResults();
   }
 
   const summary = report?.summary;
@@ -910,6 +871,7 @@ export function mapBackendFindingsToResults(
       severityRank(b.severity) - severityRank(a.severity) ||
       (b.cvss ?? 0) - (a.cvss ?? 0)
   );
+  const bands = sortedRaw.map((bf) => backendSeverityToBand(bf.severity));
   const full: Finding[] = sortedRaw.map((bf, index) => {
     const groupLabel = groupLabelForFinding(bf);
     let groupId = groupIds.get(groupLabel);
@@ -924,23 +886,24 @@ export function mapBackendFindingsToResults(
       name: bf.title || "Untitled finding",
       status: "fail" as const,
       priority: severityToPriority(bf.severity),
-      severity: backendSeverityToBand(bf.severity),
+      // Display severity: ``informational``/``unknown`` bands render as ``info``.
+      severity:
+        bands[index] === "informational" || bands[index] === "unknown"
+          ? "info"
+          : bands[index],
       headline: bf.title || "",
       explanation: bf.description || "",
       evidence: buildEvidence(bf, findingsById),
       remediation: bf.applicability_notes || bf.reproducible_steps || "",
       detailLevel: "full" as const,
       access: "full" as const,
-      // Ordering key (legacy). The two axes below are kept on SEPARATE scales
-      // so the UI never presents an adversarial 0–100 value as if it were CVSS.
+      // Ordering key. Adversarial and CVSS scores stay on SEPARATE scales so
+      // the UI never presents an adversarial 0–100 value as if it were CVSS.
       riskScore: bf.adversarial_score ?? bf.cvss ?? null,
-      adversarialScore: bf.adversarial_score ?? null,
-      cvssScore: bf.cvss ?? null,
-      compliance: mapFindingCompliance(bf),
     };
   });
 
-  const census = censusFromFindings(full);
+  const census = censusFromBands(full.map((f, i) => ({ status: f.status, band: bands[i] })));
   const findings = withTierAccess(full, tier, midgardWriteupId(full));
 
   return {
@@ -949,10 +912,8 @@ export function mapBackendFindingsToResults(
     medium: census.medium,
     low: census.low,
     // Population-consistent: buckets are derived from the same findings list so
-    // critical+high+medium+low+info+unknown === totalFindings.
+    // critical+high+medium+low+info === totalFindings.
     info: census.info,
-    unknown: census.unknown,
-    dataStatus: opts?.fetchError ? "error" : "loaded",
     passed: census.passed,
     technologies,
     sslIssues,
@@ -964,7 +925,5 @@ export function mapBackendFindingsToResults(
     leaks: [],
     findings,
     totalFindings: census.totalFindings,
-    baseline: mapBaseline(report?.baseline),
-    wstg: mapWstg(report?.wstg),
   };
 }

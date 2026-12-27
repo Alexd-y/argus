@@ -2,6 +2,7 @@ import type { ScanRecord } from "./scans";
 import { getTierConfig } from "./scan-tiers";
 import type { Finding } from "./scan-results";
 import { groupFindings } from "./scan-results";
+import { summarizeOwaspTop10 } from "./scan-summary";
 
 // Characters outside Latin-1 that WinAnsiEncoding maps to its 0x80-0x9F block.
 const WIN_ANSI_SPECIALS: Record<string, number> = {
@@ -125,9 +126,10 @@ export function buildReportPdf(scan: ScanRecord): Uint8Array {
   text(`Completed: ${scan.completedAt ?? "—"}`, 11, false, 18);
 
   if (results) {
+    const owasp = summarizeOwaspTop10(results.findings);
     text("COMMAND BOARD", 12, true, 18);
     text(
-      `Findings ${results.totalFindings}    Critical ${results.critical}    Important ${results.high}    Passed ${results.passed}`,
+      `Findings ${results.totalFindings}    Critical ${results.critical}    Important ${results.high}    Passed ${owasp.passed} of ${owasp.total} (OWASP Top 10)`,
       10,
       false,
       16
@@ -146,7 +148,7 @@ export function buildReportPdf(scan: ScanRecord): Uint8Array {
           `Subdomains discovered and scanned (${results.subdomains.length}): ${results.subdomains.join(", ")}`
         );
       } else {
-        body("Subdomain discovery: none found under this apex. The apex host was scanned.");
+        body("Subdomain inventory: none listed under this apex. The apex host was assessed.");
       }
     }
 
@@ -201,7 +203,7 @@ export function buildReportPdf(scan: ScanRecord): Uint8Array {
 
     const leaks = scan.darkWebMonitoring ? (results.leaks ?? []) : [];
     if (leaks.length > 0) {
-      text("DARK WEB EXPOSURE", 12, true, 20);
+      text("CREDENTIAL EXPOSURE", 12, true, 20);
       body(
         `${leaks.length} account${leaks.length === 1 ? "" : "s"} on this domain appear in public breach dumps. Rotate these passwords and enable multi-factor authentication.`
       );
@@ -224,7 +226,7 @@ export function buildReportPdf(scan: ScanRecord): Uint8Array {
   }
 
   y -= 6;
-  text("Need help with remediation? svalbard.ca/support", 9, false, 14);
+  text("Need help with remediation? svalbard.ca/contact", 9, false, 14);
   text("Svalbard Security Inc. — https://svalbard.ca", 9, false, 12);
 
   endPage();

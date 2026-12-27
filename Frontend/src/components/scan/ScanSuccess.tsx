@@ -1,13 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ScanData } from "@/lib/scan-types";
 import { getUnlockBody, getUnlockCtaLabel, getUpgradeTiers, includesSubdomainDiscovery, isScanUnlocked } from "@/lib/scan-tiers";
-import type { Finding } from "@/lib/scan-results";
 import { groupFindings } from "@/lib/scan-results";
+import type { ActiveFindingChange, ScanComparison } from "@/lib/scan-diff";
 import { Reveal } from "@/components/Reveal";
+import { ButtonLink, buttonClass } from "@/components/ui/Button";
 import { CredentialExposure } from "@/components/scan/CredentialExposure";
 import { FindingDossier } from "@/components/scan/FindingDossier";
 import { ScanExecutiveHeader } from "@/components/scan/ScanExecutiveHeader";
@@ -21,15 +21,18 @@ const SUBDOMAINS_ANCHOR = "subdomains";
 interface ScanSuccessProps {
   scan: ScanData;
   sample?: boolean;
+  comparison?: ScanComparison;
+  onSampleRetest?: () => void;
+  sampleRetesting?: boolean;
 }
 
-function defaultOpenIds(findings: Finding[]): string[] {
-  const writeup = findings.find((item) => item.access === "basic" || item.access === "full");
-  const first = writeup ?? findings[0];
-  return first ? [first.id] : [];
-}
-
-export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
+export function ScanSuccess({
+  scan,
+  sample = false,
+  comparison,
+  onSampleRetest,
+  sampleRetesting,
+}: ScanSuccessProps) {
   const router = useRouter();
   const [loadingTier, setLoadingTier] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
@@ -39,7 +42,10 @@ export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
   const needsUnlock = !sample && scan.tier !== "free" && !scan.paid;
   const isUnlocked = sample || isScanUnlocked(scan);
   const findings = results?.findings ?? [];
-  const [openIds, setOpenIds] = useState<string[]>(() => defaultOpenIds(findings));
+  const changeByFinding = new Map<string, ActiveFindingChange>(
+    (comparison?.diff.changes ?? []).map((entry) => [entry.findingId, entry.change])
+  );
+  const [openIds, setOpenIds] = useState<string[]>([]);
 
   const handleUnlock = async () => {
     setUnlocking(true);
@@ -97,17 +103,6 @@ export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
 
   return (
     <div className="space-y-8 sm:space-y-10">
-      {results.dataStatus === "error" && (
-        <Reveal className="border border-red-500/40 bg-red-500/5 rounded-sm px-4 py-4 sm:px-5">
-          <p className="text-sm text-white mb-1">Findings couldn&rsquo;t be loaded</p>
-          <p className="text-xs text-neutral-400 leading-relaxed">
-            The scan completed, but its findings could not be retrieved just now. This is a
-            temporary loading error &mdash; not a clean &ldquo;0 findings&rdquo; result. Refresh to
-            try again.
-          </p>
-        </Reveal>
-      )}
-
       <ScanExecutiveHeader
         scan={scan}
         results={results}
@@ -119,6 +114,9 @@ export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
         findingsAnchor={FINDINGS_ANCHOR}
         leaksAnchor={LEAKS_ANCHOR}
         subdomainsAnchor={SUBDOMAINS_ANCHOR}
+        comparison={comparison}
+        onSampleRetest={onSampleRetest}
+        sampleRetesting={sampleRetesting}
       />
 
       {needsUnlock && (
@@ -131,7 +129,7 @@ export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
             type="button"
             onClick={handleUnlock}
             disabled={unlocking}
-            className="cursor-pointer bg-[#A655F7] px-4 py-2 text-white text-sm font-medium hover:bg-[#b875f8] rounded-sm disabled:opacity-60"
+            className={buttonClass("primary")}
           >
             {unlocking ? "Redirecting..." : getUnlockCtaLabel(scan.tier)}
           </button>
@@ -156,6 +154,7 @@ export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
                     locked={needsUnlock}
                     tier={scan.tier}
                     onToggle={() => toggleFinding(item.id)}
+                    change={changeByFinding.get(item.id)}
                   />
                 </Reveal>
               ))}
@@ -200,7 +199,7 @@ export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
                   }`}
                 >
                   {upgradeTier.popular && (
-                    <div className="bg-[#A655F7] text-white text-[9px] uppercase tracking-wider text-center py-1 font-medium">
+                    <div className="bg-brand-fill text-white text-[9px] uppercase tracking-wider text-center py-1 font-medium">
                       Most popular
                     </div>
                   )}
@@ -225,7 +224,7 @@ export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
                       disabled={loadingTier === upgradeTier.id}
                       className={`w-full py-2.5 rounded-sm text-sm font-medium cursor-pointer disabled:opacity-60 ${
                         upgradeTier.popular
-                          ? "bg-[#A655F7] text-white hover:bg-[#b875f8]"
+                          ? "bg-brand-fill text-white hover:bg-brand-fill-hover"
                           : "bg-neutral-800 text-white hover:bg-neutral-700 border border-neutral-700"
                       }`}
                     >
@@ -255,17 +254,14 @@ export function ScanSuccess({ scan, sample = false }: ScanSuccessProps) {
           <a
             href={`/api/scans/${scan.id}/report`}
             download
-            className="cursor-pointer border border-neutral-700 bg-neutral-900 px-6 py-2.5 text-white font-medium hover:border-[#A655F7]/50 hover:bg-neutral-800 rounded-sm text-sm text-center"
+            className={buttonClass("secondary", "lg")}
           >
             Download PDF
           </a>
         )}
-        <Link
-          href="/"
-          className="cursor-pointer bg-[#A655F7] px-6 py-2.5 text-white font-medium hover:bg-[#b875f8] rounded-sm glitch-hover text-sm text-center"
-        >
+        <ButtonLink href="/start" size="lg">
           {sample ? "Run your own scan" : "Scan Another Target"}
-        </Link>
+        </ButtonLink>
       </Reveal>
     </div>
   );

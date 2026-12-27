@@ -1,53 +1,8 @@
 import type { ScanTier } from "./scan-tiers";
 
 export type CheckStatus = "fail" | "pass" | "warning";
-/** Remediation-priority bucket for a check (an axis SEPARATE from severity). */
 export type CheckPriority = "critical" | "important" | "medium" | "optional";
-
-/**
- * Canonical qualitative severity band — mirrors the backend
- * ``SeverityBand`` taxonomy. This is the impact axis and is kept strictly
- * separate from {@link CheckPriority} (remediation ordering), validation
- * status, and lifecycle. ``informational`` and ``unknown`` are first-class
- * bands and are never folded into ``low``.
- */
-export type SeverityKey = "critical" | "high" | "medium" | "low" | "informational" | "unknown";
-
-const PRIORITY_TO_BAND: Record<CheckPriority, SeverityKey> = {
-  critical: "critical",
-  important: "high",
-  medium: "medium",
-  optional: "low",
-};
-
-/** Severity band of a finding: an explicit band wins; else derived from priority. */
-export function severityBandOf(finding: { severity?: SeverityKey; priority: CheckPriority }): SeverityKey {
-  return finding.severity ?? PRIORITY_TO_BAND[finding.priority];
-}
-
-/**
- * Map a backend severity string to a canonical band. Blank / unrecognised
- * values become ``unknown`` — never silently coerced to ``low`` or ``info``.
- * A CVSS "None" (0.0) surfaces as ``informational`` (documented display).
- */
-export function backendSeverityToBand(severity: unknown): SeverityKey {
-  switch (String(severity ?? "").toLowerCase()) {
-    case "critical":
-      return "critical";
-    case "high":
-      return "high";
-    case "medium":
-      return "medium";
-    case "low":
-      return "low";
-    case "info":
-    case "informational":
-    case "none":
-      return "informational";
-    default:
-      return "unknown";
-  }
-}
+export type FindingSeverity = "critical" | "high" | "medium" | "low" | "info";
 
 export interface FindingProbe {
   port: number;
@@ -60,13 +15,6 @@ export interface FindingProbe {
   extractedResults: string[];
 }
 
-/** ISO 27001 / SOC 2 control a finding maps to (Block 4.2). */
-export interface FindingCompliance {
-  framework: string;
-  controlId: string;
-  controlName: string;
-}
-
 export interface Finding {
   id: string;
   groupId: string;
@@ -74,8 +22,8 @@ export interface Finding {
   name: string;
   status: CheckStatus;
   priority: CheckPriority;
-  /** Canonical severity band (impact). Optional: demo checks derive it from priority. */
-  severity?: SeverityKey;
+  /** Report severity. Prefer this over priority when rendering severity charts. */
+  severity?: FindingSeverity;
   headline: string;
   explanation: string;
   evidence: string;
@@ -83,20 +31,9 @@ export interface Finding {
   detailLevel: "summary" | "full";
   access: "title" | "summary" | "basic" | "full";
   probe?: FindingProbe;
-  /**
-   * Legacy single ordering key. Kept ONLY for stable sort of the public scan
-   * list; it must not be shown as a labelled score because it silently mixes
-   * two different scales. Use {@link Finding.adversarialScore} /
-   * {@link Finding.cvssScore} for display — they are kept on separate scales.
-   * @deprecated Prefer the explicit, separately-scaled scores below.
-   */
   riskScore?: number | null;
-  /** ARGUS adversarial score (0–100 scale). Distinct axis from CVSS. */
-  adversarialScore?: number | null;
-  /** CVSS base score (0.0–10.0 scale). Distinct axis from the adversarial score. */
-  cvssScore?: number | null;
-  /** ISO 27001 / SOC 2 controls this finding maps to. */
-  compliance?: FindingCompliance[];
+  /** Explicit OWASP Top 10 IDs when provided by the canonical finding payload. */
+  owaspIds?: string[];
 }
 
 export type LeakSecretKind = "plaintext" | "hash";
@@ -121,67 +58,13 @@ export interface CredentialLeak {
 
 export type LeakSeed = Omit<CredentialLeak, "access">;
 
-export interface ScanBaselineControl {
-  id: string;
-  title: string;
-  category: string;
-  executed: boolean;
-  passed: boolean;
-  status: "pass" | "fail" | "not_assessed";
-}
-
-/** Baseline scoring (Block 3): coverage = executed/total, passRate = passed/total. */
-export interface ScanBaseline {
-  total: number;
-  executed: number;
-  passed: number;
-  /** Fraction 0..1 of baseline controls that actually ran. */
-  coverage: number;
-  /** Fraction 0..1 of baseline controls that ran AND passed. */
-  passRate: number;
-  controls: ScanBaselineControl[];
-}
-
-/** Overall WSTG assessment verdict (ARGUS-WSTG-COV-1 §Verdict). */
-export type WstgAssessmentStatus = "complete" | "limited" | "incomplete" | "invalid";
-
-/** Evidence-based WSTG v4.2 coverage. Null when the backend did not emit it. */
-export interface ScanWstg {
-  version: string;
-  /**
-   * Coverage percentage of completed, evidence-validated tests over the
-   * applicable denominator. Null when undefined (zero denominator or an
-   * integrity violation) — never a plausible-but-unverified number.
-   */
-  coveragePct: number | null;
-  /** @deprecated Legacy combined signal; use coverageGatePassed + evidenceIntegrityPassed. */
-  gatePassed: boolean;
-  /** Coverage strictly above the threshold. Not a security assurance. */
-  coverageGatePassed: boolean;
-  /** No data-integrity violations were detected. */
-  evidenceIntegrityPassed: boolean;
-  assessmentStatus: WstgAssessmentStatus | null;
-  counted: number;
-  /** Applicable denominator (in-scope minus validated not-applicable). */
-  applicable: number;
-  catalogSize: number;
-}
-
 export interface ScanResults {
   critical: number;
   high: number;
   medium: number;
   low: number;
-  /** Informational observations (CVSS "None"/info). Distinct from unknown. */
   info: number;
-  /** Findings whose severity could not be determined. Never folded into low/info. */
-  unknown: number;
   passed: number;
-  /**
-   * Load state so an API error is not rendered as a clean "0 findings" scan.
-   * ``empty`` = loaded with no findings; ``error`` = fetch failed; absent/``loaded`` = data present.
-   */
-  dataStatus?: "loaded" | "empty" | "error";
   technologies: string[];
   sslIssues: number | null;
   headerIssues: number | null;
@@ -191,10 +74,6 @@ export interface ScanResults {
   leaks?: CredentialLeak[];
   findings: Finding[];
   totalFindings: number;
-  /** Baseline coverage/pass-rate scoring. Null when the backend did not emit it. */
-  baseline?: ScanBaseline | null;
-  /** Strict WSTG v4.2 coverage. Null when the backend did not emit it. */
-  wstg?: ScanWstg | null;
 }
 
 const ALLEKSY_IP = "172.67.204.159";
@@ -798,58 +677,17 @@ export function withTierAccess(findings: Finding[], tier: ScanTier, writeupId: s
 }
 
 export function censusFromFindings(
-  findings: Array<{ status: CheckStatus; priority: CheckPriority; severity?: SeverityKey }>
-): Pick<
-  ScanResults,
-  "critical" | "high" | "medium" | "low" | "info" | "unknown" | "passed" | "totalFindings"
-> {
+  findings: Array<{ status: CheckStatus; priority: CheckPriority }>
+): Pick<ScanResults, "critical" | "high" | "medium" | "low" | "passed" | "totalFindings"> {
   const failed = findings.filter((item) => item.status === "fail");
-  const inBand = (band: SeverityKey) =>
-    failed.filter((item) => severityBandOf(item) === band).length;
   return {
-    critical: inBand("critical"),
-    high: inBand("high"),
-    medium: inBand("medium"),
-    low: inBand("low"),
-    info: inBand("informational"),
-    unknown: inBand("unknown"),
+    critical: failed.filter((item) => item.priority === "critical").length,
+    high: failed.filter((item) => item.priority === "important").length,
+    medium: failed.filter((item) => item.priority === "medium").length,
+    low: failed.filter((item) => item.priority === "optional").length,
     passed: findings.filter((item) => item.status === "pass").length,
-    // Total findings excludes passed checks (a passed check is not a finding).
-    totalFindings: failed.length,
+    totalFindings: findings.length,
   };
-}
-
-/** Hardening posture breakdown (Block 4.5): counts of failed TLS / security-header
- * / DNSSEC / email-auth (SPF/DMARC/DKIM) findings, derived from findings so the
- * Hardening tile is populated whenever such findings exist (not reliant on a
- * possibly-null backend summary). */
-export interface HardeningBreakdown {
-  tls: number;
-  headers: number;
-  dnssec: number;
-  email: number;
-  total: number;
-}
-
-const _TLS_NAME_RE = /\b(tls|ssl|cipher|certificate|hsts)\b/i;
-const _HEADER_NAME_RE = /header|content-security-policy|x-frame-options|clickjacking/i;
-const _DNSSEC_NAME_RE = /dnssec/i;
-const _EMAIL_NAME_RE = /\b(spf|dmarc|dkim)\b/i;
-
-export function hardeningBreakdown(findings: Finding[]): HardeningBreakdown {
-  let tls = 0;
-  let headers = 0;
-  let dnssec = 0;
-  let email = 0;
-  for (const f of findings) {
-    if (f.status !== "fail") continue;
-    const blob = `${f.group} ${f.name} ${f.headline}`;
-    if (f.group === "Transport Security" || _TLS_NAME_RE.test(blob)) tls += 1;
-    else if (_HEADER_NAME_RE.test(blob)) headers += 1;
-    else if (_DNSSEC_NAME_RE.test(blob)) dnssec += 1;
-    else if (_EMAIL_NAME_RE.test(blob)) email += 1;
-  }
-  return { tls, headers, dnssec, email, total: tls + headers + dnssec + email };
 }
 
 function findingsForTier(tier: ScanTier): Finding[] {

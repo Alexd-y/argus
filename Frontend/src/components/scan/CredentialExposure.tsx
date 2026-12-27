@@ -85,7 +85,7 @@ export function CredentialExposure({ leaks, anchor }: CredentialExposureProps) {
 
   return (
     <section id={anchor} className="scroll-mt-6">
-      <h2 className="text-white text-base mb-1">Dark web exposure</h2>
+      <h2 className="text-white text-base mb-1">Credential exposure</h2>
       <p className="text-xs text-neutral-500 mb-4 leading-relaxed">
         Email addresses and usernames tied to this domain that appear in public breach dumps and
         credential-stuffing lists. Anyone can buy these, so any password reused elsewhere is already

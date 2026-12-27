@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import type { ScanTier } from "@/lib/scan-tiers";
 import { SCAN_TIERS } from "@/lib/scan-tiers";
 import { TierComparisonModal } from "@/components/TierComparisonModal";
@@ -12,28 +12,42 @@ interface TierSelectorProps {
 
 export function TierSelector({ selected, onSelect }: TierSelectorProps) {
   const [comparing, setComparing] = useState(false);
+  const groupRef = useRef<HTMLDivElement>(null);
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = (index + step + SCAN_TIERS.length) % SCAN_TIERS.length;
+    onSelect(SCAN_TIERS[next].id);
+    groupRef.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+  };
 
   return (
     <div className="mb-5">
       <div className="mb-4 flex items-baseline justify-between gap-3">
-        <label className="text-xs text-neutral-400 uppercase tracking-wider">
+        <p id="tier-selector-label" className="text-xs text-neutral-400 uppercase tracking-wider">
           Choose scan level
-        </label>
+        </p>
         <button
           type="button"
           onClick={() => setComparing(true)}
-          className="cursor-pointer text-[11px] text-[#A655F7] underline underline-offset-2 hover:text-[#c996fa]"
+          className="cursor-pointer text-[11px] text-brand-text underline underline-offset-2 hover:text-white"
         >
           Help me choose
         </button>
       </div>
-      <div className="grid grid-cols-1 gap-2">
-        {SCAN_TIERS.map((tier) => {
+      <div ref={groupRef} role="radiogroup" aria-labelledby="tier-selector-label" className="grid grid-cols-1 gap-2">
+        {SCAN_TIERS.map((tier, index) => {
           const isSelected = selected === tier.id;
           return (
             <button
               key={tier.id}
               type="button"
+              role="radio"
+              aria-checked={isSelected}
+              tabIndex={isSelected ? 0 : -1}
+              onKeyDown={(e) => handleKeyDown(e, index)}
               onClick={() => onSelect(tier.id)}
               className={`relative cursor-pointer text-left border rounded-sm overflow-hidden transition-all ${
                 isSelected
@@ -42,7 +56,7 @@ export function TierSelector({ selected, onSelect }: TierSelectorProps) {
               }`}
             >
               {tier.popular && (
-                <div className="bg-[#A655F7] text-white text-[9px] uppercase tracking-wider text-center py-1 font-medium">
+                <div className="bg-brand-fill text-white text-[9px] uppercase tracking-wider text-center py-1 font-medium">
                   Most popular
                 </div>
               )}
@@ -51,6 +65,7 @@ export function TierSelector({ selected, onSelect }: TierSelectorProps) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 mb-1">
                       <div
+                        aria-hidden
                         className={`h-3.5 w-3.5 rounded-full border flex-shrink-0 ${
                           isSelected ? "border-[#A655F7] bg-[#A655F7]" : "border-neutral-600"
                         }`}
@@ -61,20 +76,25 @@ export function TierSelector({ selected, onSelect }: TierSelectorProps) {
                       </div>
                       <span className="text-white font-medium text-sm">{tier.name}</span>
                     </div>
-                    <p className="text-[11px] text-neutral-500 leading-relaxed pl-5">{tier.description}</p>
+                    <p className="text-[11px] text-neutral-400 leading-relaxed pl-5">{tier.description}</p>
                     {tier.id !== "free" && (
-                      <p className="text-[10px] text-neutral-600 mt-1.5 pl-5">
-                        {tier.priceLabel} — billed when you unlock the program
+                      <p className="text-[10px] text-neutral-400 mt-1.5 pl-5">
+                        Scan first — {tier.priceLabel} only when you unlock
                       </p>
                     )}
                   </div>
-                  <span
-                    className={`text-sm font-medium flex-shrink-0 pt-0.5 ${
-                      tier.priceCents === null ? "text-emerald-400" : "text-white"
-                    }`}
-                  >
-                    {tier.priceLabel}
-                  </span>
+                  <div className="flex-shrink-0 pt-0.5 text-right">
+                    <span
+                      className={`text-sm font-medium ${
+                        tier.priceCents === null ? "text-emerald-400" : "text-white"
+                      }`}
+                    >
+                      {tier.priceCents === null ? tier.priceLabel : "Scan first"}
+                    </span>
+                    {tier.priceCents !== null && (
+                      <div className="text-[10px] text-neutral-400 mt-0.5">{tier.priceLabel}</div>
+                    )}
+                  </div>
                 </div>
               </div>
             </button>

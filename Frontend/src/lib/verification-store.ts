@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "crypto";
+import { getStore } from "./db/store";
 import {
   normalizeHostname,
   VERIFICATION_TXT_PREFIX,
@@ -28,107 +29,81 @@ export interface DomainVerificationRecord {
 
 const VERIFICATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-const globalForVerification = globalThis as unknown as {
-  verificationStore?: Map<string, DomainVerificationRecord>;
-};
-
-function getStore(): Map<string, DomainVerificationRecord> {
-  if (!globalForVerification.verificationStore) {
-    globalForVerification.verificationStore = new Map();
-  }
-  return globalForVerification.verificationStore;
+function expiryFor(record: DomainVerificationRecord): Date {
+  return new Date(new Date(record.createdAt).getTime() + VERIFICATION_TTL_MS);
 }
 
-function isExpired(record: DomainVerificationRecord): boolean {
-  return Date.now() - new Date(record.createdAt).getTime() > VERIFICATION_TTL_MS;
-}
-
-export function findVerification(target: string, email: string): DomainVerificationRecord | null {
-  const hostname = normalizeHostname(target);
-  const normalizedEmail = email.trim().toLowerCase();
-  for (const record of getStore().values()) {
-    if (record.target === hostname && record.email === normalizedEmail && !isExpired(record)) {
-      return record;
-    }
-  }
-  return null;
-}
-
-export function createVerification(
-  target: string,
-  email: string,
-  existing?: { id: string; token: string }
-): DomainVerificationRecord {
-  const hostname = normalizeHostname(target);
-  const normalizedEmail = email.trim().toLowerCase();
-  const token = expectedVerificationToken(hostname, normalizedEmail);
-
-  const current = findVerification(hostname, normalizedEmail);
-  if (current) {
-    if (current.token === token) return current;
-    const updated = {
-      ...current,
-      token,
-      verified: false,
-      verifiedAt: null,
-    };
-    getStore().set(current.id, updated);
-    return updated;
-  }
-
-  if (existing?.id) {
-    const restored: DomainVerificationRecord = {
-      id: existing.id,
-      target: hostname,
-      email: normalizedEmail,
-      token,
-      recordHost: verificationRecordHost(hostname),
-      verified: false,
-      createdAt: new Date().toISOString(),
-      verifiedAt: null,
-    };
-    getStore().set(restored.id, restored);
-    return restored;
-  }
-
-  const record: DomainVerificationRecord = {
-    id: randomUUID(),
+function newRecord(id: string, hostname: string, email: string): DomainVerificationRecord {
+  return {
+    id,
     target: hostname,
-    email: normalizedEmail,
-    token,
+    email,
+    token: expectedVerificationToken(hostname, email),
     recordHost: verificationRecordHost(hostname),
     verified: false,
     createdAt: new Date().toISOString(),
     verifiedAt: null,
   };
-  getStore().set(record.id, record);
-  return record;
 }
 
-export function getVerification(id: string): DomainVerificationRecord | null {
-  const record = getStore().get(id);
-  if (!record || isExpired(record)) return null;
-  return record;
+export async function findVerification(target: string, email: string): Promise<DomainVerificationRecord | null> {
+  const matches = await getStore().findWhere<DomainVerificationRecord>("verifications", {
+    target: normalizeHostname(target),
+    email: email.trim().toLowerCase(),
+  });
+  if (!matches.length) return null;
+  return matches.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 }
 
-export function markVerificationVerified(id: string): DomainVerificationRecord | null {
-  const record = getStore().get(id);
-  if (!record || isExpired(record)) return null;
-  const updated = { ...record, verified: true, verifiedAt: new Date().toISOString() };
-  getStore().set(id, updated);
-  return updated;
-}
-
-export function isVerificationValid(
-  id: string,
+export async function createVerification(
   target: string,
-  email: string
-): boolean {
-  const record = getVerification(id);
+  email: string,
+  existing?: { id: string; token: string }
+): Promise<DomainVerificationRecord> {
+  const hostname = normalizeHostname(target);
+  const normalizedEmail = email.trim().toLowerCase();
+  const token = expectedVerificationToken(hostname, normalizedEmail);
+  const store = getStore();
+
+  const current = await findVerification(hostname, normalizedEmail);
+  if (current) {
+    if (current.token === token) return current;
+    const updated = await store.update<DomainVerificationRecord>("verifications", current.id, (record) => ({
+      ...record,
+      token,
+      verified: false,
+      verifiedAt: null,
+    }));
+    if (updated) return updated;
+  }
+
+  if (existing?.id) {
+    const restored = newRecord(existing.id, hostname, normalizedEmail);
+    if (await store.insertIfAbsent("verifications", restored.id, restored, expiryFor(restored))) {
+      return restored;
+    }
+  }
+
+  const record = newRecord(randomUUID(), hostname, normalizedEmail);
+  await store.put("verifications", record.id, record, expiryFor(record));
+  return record;
+}
+
+export async function getVerification(id: string): Promise<DomainVerificationRecord | null> {
+  return getStore().get<DomainVerificationRecord>("verifications", id);
+}
+
+export async function markVerificationVerified(id: string): Promise<DomainVerificationRecord | null> {
+  return getStore().update<DomainVerificationRecord>("verifications", id, (record) => ({
+    ...record,
+    verified: true,
+    verifiedAt: new Date().toISOString(),
+  }));
+}
+
+export async function isVerificationValid(id: string, target: string, email: string): Promise<boolean> {
+  const record = await getVerification(id);
   if (!record || !record.verified) return false;
   if (record.token !== expectedVerificationToken(target, email)) return false;
-  return (
-    record.target === normalizeHostname(target) &&
-    record.email === email.trim().toLowerCase()
-  );
+  return record.target === normalizeHostname(target) && record.email === email.trim().toLowerCase();
 }
