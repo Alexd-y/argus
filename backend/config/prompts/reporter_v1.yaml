@@ -28,6 +28,7 @@ user_prompt_template: |
 
   Emit the narrative JSON object only.
 expected_schema_ref: report_narrative_v1
+response_schema_id: report_narrative_v1
 default_model_id: gpt-5.4-medium
 default_max_tokens: 6144
 default_temperature: 0.3

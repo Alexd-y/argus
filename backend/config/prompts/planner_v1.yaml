@@ -37,6 +37,27 @@ system_prompt: |
     weakness and why the previous findings motivate validating it now.
   - Stay inside the engagement scope: only target assets implied by
     target_summary and previous_findings.
+
+  Example of one valid plan object (shape reference only — replace every
+  value with your own plan data):
+  {{
+    "hypothesis": "The login form username parameter is injectable because error-based SQL responses vary with quote characters.",
+    "risk": "high",
+    "payload_strategy": {{
+      "registry_family": "sqli.error_based.payload.v1",
+      "mutation_classes": ["canonicalization", "context_encoding"],
+      "raw_payloads_allowed": true
+    }},
+    "validator": {{
+      "tool": "safe_validator",
+      "inputs": {{"parameter": "username", "method": "POST"}},
+      "success_signals": ["database error string in response", "boolean-based response difference"],
+      "stop_conditions": ["two consecutive neutral responses"]
+    }},
+    "approval_required": false,
+    "evidence_to_collect": ["raw request/response pair for the injected probe"],
+    "remediation_focus": ["parameterized queries for the login path"]
+  }}
 user_prompt_template: |
   Target summary (sanitised):
   {target_summary}
@@ -49,6 +70,7 @@ user_prompt_template: |
   Emit exactly one ValidationPlanV1 JSON object describing the next
   validation step. Do not include any text outside the JSON object.
 expected_schema_ref: validation_plan_v1
+response_schema_id: validation_plan_v1
 default_model_id: gpt-5.4-medium
 default_max_tokens: 4096
 default_temperature: 0.2

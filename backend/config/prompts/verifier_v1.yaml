@@ -38,6 +38,25 @@ system_prompt: |
   - Keep raw evidence (request/response, command output, diffs) in the
     reproducer fields — redaction happens at the report layer, not here.
   - At most 32 findings per response.
+
+  Example of one valid response (shape reference only — replace every value
+  with your own evidence-derived data; optional fields are omitted when the
+  evidence does not support them):
+  {{
+    "findings": [
+      {{
+        "id": "3f2b6c1e-9d4a-4e7b-8c2f-1a2b3c4d5e6f",
+        "tenant_id": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "scan_id": "1c2d3e4f-5a6b-4c8d-9e0f-1a2b3c4d5e6f",
+        "asset_id": "9e8d7c6b-5a4f-4e2d-8c0b-a9b8c7d6e5f4",
+        "tool_run_id": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a",
+        "category": "sqli",
+        "cwe": [89],
+        "confidence": "confirmed",
+        "status": "new"
+      }}
+    ]
+  }}
 user_prompt_template: |
   Pipeline phase: {phase}
 
@@ -49,6 +68,7 @@ user_prompt_template: |
 
   Emit the findings JSON object only.
 expected_schema_ref: finding_dto_list_v1
+response_schema_id: finding_dto_list_v1
 default_model_id: gpt-5.4-medium
 default_max_tokens: 6144
 default_temperature: 0.1

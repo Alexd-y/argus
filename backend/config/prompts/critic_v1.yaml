@@ -29,8 +29,10 @@ system_prompt: |
     "suggested_modifications": <object or null>
   }}
 
-  - approved reflects plan quality (true = sound plan); the verdict is
-    a signal for the audit log, not an execution gate.
+  - approved reflects plan quality (true = sound plan); set ``approved: false``
+    to reject or block a flawed plan and demand a revision — the critic is the
+    independent adversarial gate; the verdict is a signal for the audit log,
+    not an execution veto.
   - reasons lists the concrete defects or risks you found.
   - suggested_modifications, when present, is a partial ValidationPlanV1
     patch (object with the same field names) that would address the
@@ -45,6 +47,7 @@ user_prompt_template: |
   Decide: approve, reject, or suggest a modification. Emit the verdict
   JSON object only.
 expected_schema_ref: critic_verdict_v1
+response_schema_id: critic_verdict_v1
 default_model_id: gpt-5.4-medium
 default_max_tokens: 2048
 default_temperature: 0.0
