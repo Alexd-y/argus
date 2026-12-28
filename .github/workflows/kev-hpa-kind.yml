@@ -124,7 +124,7 @@ jobs:
           wait: 90s
 
       - name: Set up helm ${{ env.HELM_VERSION }} (matches helm-validation.yml)
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
         with:
           version: ${{ env.HELM_VERSION }}
 
